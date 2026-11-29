@@ -22,6 +22,7 @@
 #include "include/video/splash.h"
 #include "include/video/bootlog.h"
 #include "include/storage/write_guard.h"
+#include "include/drivers/virtio_gpu.h"
 #include "include/ui/vector_icons_v2.h"
 #include "fs/vfs.h"
 #include "fs/nxfs.h"
@@ -1248,6 +1249,10 @@ static void boot_apply_loader_flags(const NeolyxBootInfo *info) {
     
     if (flags & NEOLYX_BOOT_FLAG_WRITE_PROTECT) {
         storage_write_guard_enable();
+    }
+    if (flags & NEOLYX_BOOT_FLAG_VIRTIO_GPU) {
+        virtio_gpu_set_enabled(1);
+        serial_puts("[BOOT] virtiogpu.flg: virtio-gpu probe enabled for this boot\n");
     }
     if (flags & NEOLYX_BOOT_FLAG_VERBOSE) {
         bootlog_set_mirror(1);

@@ -175,6 +175,14 @@ void init_hardware_drivers(void) {
         klog("Warning: Hardware drivers initialization failed");
     }
     
+    /* NXGPU G3.1: virtio-gpu probe, after the PCI scan. Does nothing unless
+     * the loader found \EFI\BOOT\virtiogpu.flg; never changes the display. */
+    extern int virtio_gpu_probe(void);
+    int vgpu = virtio_gpu_probe();
+    if (vgpu < 0) {
+        klog("Warning: virtio-gpu probe failed (see [VIRTIO-GPU] log); display unchanged");
+    }
+    
     /* Phase 3: Initialize kdrv drivers */
     klog("Loading kdrv drivers...");
     

@@ -611,12 +611,14 @@ static EFI_STATUS load_desktop(void) {
  * Boot flags word in gBootInfo.reserved[4]. Must match
  * kernel/include/video/bootlog.h:
  *   bits 63..32 magic "FLGS", bits 15..8 GOP pixel format,
- *   bit 1 refuse all disk writes, bit 0 show the boot log on screen.
+ *   bit 2 probe virtio-gpu (virtiogpu.flg), bit 1 refuse all disk writes,
+ *   bit 0 show the boot log on screen.
  * Always filled in, so the kernel knows the real pixel format.
  */
 #define NEOLYX_BOOT_FLAGS_MAGIC        0x53474C46ULL   /* "FLGS" */
 #define NEOLYX_BOOT_FLAG_VERBOSE       0x1ULL
 #define NEOLYX_BOOT_FLAG_WRITE_PROTECT 0x2ULL
+#define NEOLYX_BOOT_FLAG_VIRTIO_GPU    0x4ULL
 
 /*
  * Diagnostics mode is on when \EFI\BOOT\diagnose.flg exists on the boot
@@ -626,6 +628,13 @@ static EFI_STATUS load_desktop(void) {
  * machine with other operating systems cannot change its disks.
  */
 static BOOLEAN gDiagnostics = FALSE;
+
+/*
+ * virtio-gpu probe (NXGPU phase G3) is on only when \EFI\BOOT\virtiogpu.flg
+ * exists on the boot volume. Default off; see
+ * docs/desktop/proposals/virtio-gpu-display.md.
+ */
+static BOOLEAN gVirtioGpu = FALSE;
 
 /* Contiguous free memory from 1 MB, measured before the kernel is loaded
  * (the raw kernel is placed there; see load_kernel). 0 = not measured. */
@@ -666,6 +675,9 @@ static UINT64 boot_flags_word(void) {
     word |= ((UINT64)(gop_pixel_format() & 0xFF)) << 8;
     if (gDiagnostics) {
         word |= NEOLYX_BOOT_FLAG_VERBOSE | NEOLYX_BOOT_FLAG_WRITE_PROTECT;
+    }
+    if (gVirtioGpu) {
+        word |= NEOLYX_BOOT_FLAG_VIRTIO_GPU;
     }
     return word;
 }
@@ -1003,6 +1015,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     gDiagnostics = boot_volume_has_file(L"\\EFI\\BOOT\\diagnose.flg");
     if (gDiagnostics) {
         show_diagnostics();
+    }
+    gVirtioGpu = boot_volume_has_file(L"\\EFI\\BOOT\\virtiogpu.flg");
+    if (gVirtioGpu) {
+        Print(L"    virtiogpu.flg found: the kernel will probe virtio-gpu\n");
     }
     
     /* Load kernel */
