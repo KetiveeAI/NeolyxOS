@@ -32,12 +32,15 @@
  * that predates it (reserved[4] = 0) means "no flags".
  *   bits 63..32  NEOLYX_BOOT_FLAGS_MAGIC ("FLGS")
  *   bits 15..8   UEFI GOP pixel format of the framebuffer (EFI enum value)
+ *   bit 2        NEOLYX_BOOT_FLAG_VIRTIO_GPU: \EFI\BOOT\virtiogpu.flg exists,
+ *                probe the virtio-gpu device (NXGPU G3, default off)
  *   bit 1        NEOLYX_BOOT_FLAG_WRITE_PROTECT: refuse all disk writes
  *   bit 0        NEOLYX_BOOT_FLAG_VERBOSE: show the boot log on screen
  */
 #define NEOLYX_BOOT_FLAGS_MAGIC        0x53474C46u  /* "FLGS" */
 #define NEOLYX_BOOT_FLAG_VERBOSE       (1u << 0)
 #define NEOLYX_BOOT_FLAG_WRITE_PROTECT (1u << 1)
+#define NEOLYX_BOOT_FLAG_VIRTIO_GPU    (1u << 2)
 #define NEOLYX_BOOT_FLAGS_PIXFMT_SHIFT 8
 #define NEOLYX_BOOT_FLAGS_PIXFMT_MASK  0xFFu
 

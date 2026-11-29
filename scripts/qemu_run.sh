@@ -26,6 +26,11 @@
 #   --screenshot        save a PPM screendump of the final screen
 #   --out DIR           output folder (default: build/qemu-run)
 #   --no-net            boot without a network card
+#   --virtio-gpu        add a virtio-gpu-pci device next to the default VGA
+#                       (the VGA stays the boot display)
+#   --flag NAME         write \EFI\BOOT\NAME into the image copy, for the
+#                       loader's opt-in switches (NAME ends in .flg, e.g.
+#                       virtiogpu.flg). Repeatable.
 #
 # Output in --out: serial.log, summary.txt (key=value lines), screen.ppm.
 # summary.txt records the serial.log line range of every phase
@@ -52,7 +57,9 @@ OUT="$ROOT/build/qemu-run"
 IDLE=0
 SHOT=0
 NET=1
+VGPU=0
 RUNS=()
+FLAGS=()
 
 READY_LINE='[DESKTOP] Initial render complete'
 EXIT_WAIT=30   # seconds to wait for a --run program to exit after its result
@@ -71,7 +78,9 @@ while [ $# -gt 0 ]; do
         --screenshot)   SHOT=1; shift ;;
         --out)          [ $# -ge 2 ] || fail "--out needs a folder"; OUT="$2"; shift 2 ;;
         --no-net)       NET=0; shift ;;
-        -h|--help)      sed -n '2,30p' "$0"; exit 0 ;;
+        --virtio-gpu)   VGPU=1; shift ;;
+        --flag)         [ $# -ge 2 ] || fail "--flag needs a file name"; FLAGS+=("$2"); shift 2 ;;
+        -h|--help)      sed -n '2,35p' "$0"; exit 0 ;;
         *)              fail "unknown option: $1 (see --help)" ;;
     esac
 done
@@ -90,6 +99,10 @@ for r in "${RUNS[@]}"; do
         rest="${r#*:}"
         is_uint "${rest%%:*}" || fail "bad timeout in --run $r"
     fi
+done
+for f in "${FLAGS[@]}"; do
+    case "$f" in *[!a-z0-9_.]*|.*|*..*) fail "bad --flag name: '$f'" ;; esac
+    case "$f" in *.flg) ;; *) fail "--flag name must end in .flg: '$f'" ;; esac
 done
 for tool in qemu-system-x86_64 mcopy mmd mdir nc; do
     command -v "$tool" >/dev/null 2>&1 || fail "'$tool' not found"
@@ -128,6 +141,11 @@ mdir -i "$WORK/boot.img" ::/System/Config >/dev/null 2>&1 || mmd -i "$WORK/boot.
 printf '# NeolyxOS first-run setup marker (written by scripts/qemu_run.sh)\n[setup]\n' \
     | mcopy -o -i "$WORK/boot.img" - ::/System/Config/setup_complete.nlc \
     || fail "cannot write the Setup marker into the image copy"
+for f in "${FLAGS[@]}"; do
+    printf 'written by scripts/qemu_run.sh\n' | mcopy -o -i "$WORK/boot.img" - "::/EFI/BOOT/$f" \
+        || fail "cannot write \\EFI\\BOOT\\$f into the image copy"
+    log "flag file \\EFI\\BOOT\\$f added"
+done
 
 # ---- Boot ----
 ACCEL=(-accel tcg)
@@ -138,11 +156,15 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
 fi
 NET_ARGS=()
 [ "$NET" -eq 1 ] && NET_ARGS=(-netdev user,id=net0 -device e1000,netdev=net0)
+GPU_ARGS=()
+[ "$VGPU" -eq 1 ] && GPU_ARGS=(-device virtio-gpu-pci)
 
 log "booting $(basename "$IMAGE"): ${CPUS} CPU, ${MEM} RAM, accel ${ACCEL_NAME}"
 summary accel "$ACCEL_NAME"
 summary cpus "$CPUS"
 summary mem "$MEM"
+summary virtio_gpu "$VGPU"
+summary flags "\"${FLAGS[*]:-}\""
 
 START_NS=$(date +%s%N)
 qemu-system-x86_64 "${ACCEL[@]}" -bios "$OVMF" \
@@ -152,6 +174,7 @@ qemu-system-x86_64 "${ACCEL[@]}" -bios "$OVMF" \
     -device ide-hd,drive=boot,bus=ahci0.0 \
     -m "$MEM" -smp "$CPUS" \
     "${NET_ARGS[@]}" \
+    "${GPU_ARGS[@]}" \
     -display none -serial file:"$SERIAL" \
     -monitor unix:"$MON",server,nowait \
     -no-reboot &

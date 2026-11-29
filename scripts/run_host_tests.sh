@@ -69,7 +69,8 @@ run_test() {
 }
 
 KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxgfx_canvas_test
-       nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test)
+       nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
+       virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -117,6 +118,8 @@ run_test nxwindow_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Isdk/nxw
 run_test pmm_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include -no-pie \
     -Wl,--defsym=_kernel_end=0x200000 tests/host/pmm_test.c
 run_test sched_queue_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sched_queue_test.c
+run_test virtio_proto_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
+    tests/host/virtio_proto_test.c kernel/src/drivers/graphics/virtio_proto.c
 
 # nxgfx_canvas_test needs the host build of the render library first
 if make -C gui/nxrender_c host-test-lib > "$OUT/nxrender_host_lib.log" 2>&1; then

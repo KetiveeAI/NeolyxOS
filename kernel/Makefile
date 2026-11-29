@@ -155,6 +155,9 @@ obj-y += nxaudio_spatial.o
 obj-y += gpu.o
 obj-y += nxgfx_kdrv.o
 obj-y += nxbridge.o
+obj-y += virtio_proto.o
+obj-y += virtio_pci.o
+obj-y += virtio_gpu.o
 
 # Device drivers - USB/Other
 obj-y += usb.o
@@ -423,6 +426,15 @@ nxgfx_kdrv.o: src/drivers/graphics/nxgfx_kdrv.c include/drivers/nxgfx_kdrv.h
 
 nxbridge.o: src/drivers/graphics/nxbridge.c include/drivers/nxbridge.h
 	$(CC) $(CFLAGS) -c src/drivers/graphics/nxbridge.c -o nxbridge.o
+
+virtio_proto.o: src/drivers/graphics/virtio_proto.c include/drivers/virtio_proto.h
+	$(CC) $(CFLAGS) -c src/drivers/graphics/virtio_proto.c -o virtio_proto.o
+
+virtio_pci.o: src/drivers/graphics/virtio_pci.c include/drivers/virtio_pci.h include/drivers/virtio_proto.h
+	$(CC) $(CFLAGS) -c src/drivers/graphics/virtio_pci.c -o virtio_pci.o
+
+virtio_gpu.o: src/drivers/graphics/virtio_gpu.c include/drivers/virtio_gpu.h include/drivers/virtio_pci.h include/drivers/virtio_proto.h
+	$(CC) $(CFLAGS) -c src/drivers/graphics/virtio_gpu.c -o virtio_gpu.o
 
 # Network driver rules
 nxnet_kdrv.o: src/drivers/network/nxnet_kdrv.c include/drivers/nxnet_kdrv.h

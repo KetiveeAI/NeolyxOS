@@ -1,7 +1,8 @@
 # Proposal: virtio-gpu 2D driver as the display backend (NXGPU phase G3)
 
-Status: **proposal, awaiting the project owner's sign-off. No code and no kernel
-change was made with this document.** It touches the kernel, the display path
+Status: **approved by the project owner (PR #72, 2026-11-29). G3.1 (probe only)
+is implemented; see "G3.1 as built" at the end. G3.2 to G3.4 are not started.**
+It touches the kernel, the display path
 and the boot sequence, which `CLAUDE.md` lists as "ask before acting". The
 design adds **no syscall and changes no syscall number or signature**.
 Parent plan: [nxgpu-architecture.md](nxgpu-architecture.md), phase G3.
@@ -198,5 +199,65 @@ a `gpu.*` syscall family, and any real hardware GPU.
 
 Separately, and not blocking G3: the anti-aliasing question at the end of
 `nxgpu-api-and-nxir.md` still decides the rest of G2.
+
+## G3.1 as built (2026-11-29)
+
+Files: `kernel/src/drivers/graphics/virtio_proto.c` (no hardware access:
+capability parsing and bounds, feature choice, ring layout and arithmetic,
+`GET_DISPLAY_INFO` encoding and response checks), `virtio_pci.c` (the
+transport) and `virtio_gpu.c` (the probe). Headers in `kernel/include/drivers/`.
+Host test: `tests/host/virtio_proto_test.c` against a fake device, including
+wrong descriptor id, too-long used length, used index jumping or moving
+backwards, error and short responses, out-of-range sizes and a device that
+never completes. Removing any one of those checks makes the test fail
+(checked by deleting them one at a time).
+
+Switch: the loader sets bit 2 (`NEOLYX_BOOT_FLAG_VIRTIO_GPU`) of the boot flags
+word when `\EFI\BOOT\virtiogpu.flg` exists; the kernel passes it to
+`virtio_gpu_set_enabled`. Without it the probe does nothing at all (not even a
+PCI lookup) and logs one line. The owner approved the new bit on 2026-11-29.
+An old loader leaves the bit at 0, and an old kernel ignores it.
+
+Behaviour: INTx is disabled in the PCI command register, MSI-X stays off, and
+both queues set `VIRTQ_AVAIL_F_NO_INTERRUPT`. Queues hold 16 entries, one page
+each. The wait is 100 ms on the PIT, with a spin cap in case the timer
+is not running. Every failure resets the device. If a reset does not
+complete, bus mastering is turned off and the pages are deliberately not freed.
+On success the PCI command register is restored and the three pages are freed.
+
+`scripts/qemu_run.sh` gained `--virtio-gpu` (adds `-device virtio-gpu-pci`
+next to the default VGA, which stays the boot display) and `--flag NAME`
+(writes `\EFI\BOOT\NAME` into the image copy).
+
+Measured (QEMU with KVM, this machine, 2026-11-29):
+
+```
+[VIRTIO-GPU] found 1AF4:1050 at 00:05.0 rev 1, subsystem 1AF4:1100
+[VIRTIO-GPU] common BAR4+0x0000, notify BAR4+0x3000 (multiplier 4), device config 4096 bytes
+[VIRTIO-GPU] device features 0x0000010130000002
+[VIRTIO-GPU] driver features 0x0000000100000000 (VERSION_1 only), FEATURES_OK
+[VIRTIO-GPU] scanouts 1, capsets 0
+[VIRTIO-GPU] queue 0: size 16 (device max 64), rings at 0x0000000000430000
+[VIRTIO-GPU] queue 1: size 16 (device max 16), rings at 0x0000000000431000
+[VIRTIO-GPU] DRIVER_OK
+[VIRTIO-GPU] GET_DISPLAY_INFO answered in 0 ms, 408 bytes, OK_DISPLAY_INFO
+[VIRTIO-GPU] scanout 0: 1280x800 at 0,0
+[VIRTIO-GPU] device reset, pages freed
+[VIRTIO-GPU] probe complete; display unchanged (GOP framebuffer)
+```
+
+What was and was not verified:
+
+- With the probe off (the normal image, with and without `--virtio-gpu`) the
+  system boots to the desktop and fdtest passes. wintest passes, apart from
+  one check that fails intermittently on unmodified `main` as well (ops #29).
+- The probe itself (log above) ran on a local build with the switch forced
+  on in the kernel, with and without the device. That build was never committed.
+- **Not booted end-to-end: the loader half (flag file to bit 2).** A loader
+  built on this machine (Ubuntu 26.04: gnu-efi 4.0 or 3.0.18 with binutils
+  2.46) faults in `Print` right after loading the kernel, with or without
+  this change, so local runs always use the committed `BOOTX64.EFI` (ops #30).
+  The bit's decoding is covered by `bootlog_test`. CI builds the loader with
+  Ubuntu 24.04's toolchain.
 
 Copyright (c) 2025-2026 KetiveeAI

@@ -219,6 +219,19 @@ int main(void) {
     check(bootlog_boot_flags(0x12345678ULL << 32 | 3, &flags, NULL) == 0 && flags == 0,
           "boot flags: wrong magic ignored");
 
+    /* Bit 2: virtiogpu.flg (NXGPU G3). Must reach the kernel alone, must not
+     * be confused with the pixel format, and must be off for an old loader. */
+    word = ((uint64_t)NEOLYX_BOOT_FLAGS_MAGIC << 32) |
+           ((uint64_t)NEOLYX_PIXFMT_BGRX8 << NEOLYX_BOOT_FLAGS_PIXFMT_SHIFT) |
+           NEOLYX_BOOT_FLAG_VIRTIO_GPU;
+    check(bootlog_boot_flags(word, &flags, &fmt) == 1 && flags == NEOLYX_BOOT_FLAG_VIRTIO_GPU &&
+          fmt == NEOLYX_PIXFMT_BGRX8, "boot flags: virtio-gpu bit alone");
+    word = ((uint64_t)NEOLYX_BOOT_FLAGS_MAGIC << 32) | (0xFFULL << NEOLYX_BOOT_FLAGS_PIXFMT_SHIFT);
+    check(bootlog_boot_flags(word, &flags, &fmt) == 1 && !(flags & NEOLYX_BOOT_FLAG_VIRTIO_GPU) &&
+          fmt == 0xFF, "boot flags: pixel format bits never set virtio-gpu");
+    check(bootlog_boot_flags(NEOLYX_BOOT_FLAG_VIRTIO_GPU, &flags, NULL) == 0 && flags == 0,
+          "boot flags: virtio-gpu bit without the magic is ignored");
+
     printf(g_fail ? "RESULT: FAIL\n" : "RESULT: PASS\n");
     return g_fail;
 }

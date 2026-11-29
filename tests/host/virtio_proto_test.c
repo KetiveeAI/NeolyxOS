@@ -1,0 +1,356 @@
+/*
+ * Host unit test for the virtio protocol logic used by the virtio-gpu driver
+ * (kernel/src/drivers/graphics/virtio_proto.c), NXGPU phase G3.1, see
+ * docs/desktop/proposals/virtio-gpu-display.md section 6.
+ *
+ * A fake device reads the descriptors the driver published and writes the
+ * used ring and the response, honestly or in hostile ways: wrong length,
+ * wrong descriptor id, stale or jumping used index, error responses, short
+ * responses, out-of-range display sizes, and a device that never completes.
+ * Also covers capability parsing and bounds, feature negotiation, queue
+ * sizing and layout.
+ *
+ * Build and run from the repository root:
+ *   gcc -std=c11 -O1 -Wall -Wextra -Ikernel/include \
+ *       -o /tmp/virtio_proto_test tests/host/virtio_proto_test.c \
+ *       kernel/src/drivers/graphics/virtio_proto.c
+ *   /tmp/virtio_proto_test
+ *
+ * Copyright (c) 2025-2026 KetiveeAI
+ */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "drivers/virtio_proto.h"
+
+static int g_fail = 0;
+static int g_checks = 0;
+
+#define CHECK(cond) do { \
+    g_checks++; \
+    if (!(cond)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } \
+} while (0)
+
+/* ============ Fake device ============ */
+
+static _Alignas(4096) uint8_t g_qmem[4096];
+static _Alignas(16) uint8_t g_req[512];
+static _Alignas(16) uint8_t g_resp[512];
+
+typedef struct {
+    uint16_t used_idx;      /* device's used index */
+    uint16_t seen_avail;    /* avail entries consumed */
+} fake_dev_t;
+
+/* Consume one available chain and check it is what the driver should send. */
+static int fake_take(virtq_t *vq, fake_dev_t *d, uint16_t *head,
+                     uint8_t **req, uint32_t *req_len, uint8_t **resp, uint32_t *resp_len) {
+    uint16_t aidx = vq->avail[1];
+    if (aidx == d->seen_avail) return 0;
+    *head = vq->avail[2 + (d->seen_avail & (vq->size - 1))];
+    d->seen_avail++;
+    volatile virtq_desc_t *d0 = &vq->desc[*head];
+    if (!(d0->flags & VIRTQ_DESC_F_NEXT) || (d0->flags & VIRTQ_DESC_F_WRITE)) return -1;
+    volatile virtq_desc_t *d1 = &vq->desc[d0->next];
+    if (!(d1->flags & VIRTQ_DESC_F_WRITE) || (d1->flags & VIRTQ_DESC_F_NEXT)) return -1;
+    *req = (uint8_t *)(uintptr_t)d0->addr;
+    *req_len = d0->len;
+    *resp = (uint8_t *)(uintptr_t)d1->addr;
+    *resp_len = d1->len;
+    return 1;
+}
+
+static void fake_complete(virtq_t *vq, fake_dev_t *d, uint32_t id, uint32_t len, uint16_t advance) {
+    vq->used_ring[d->used_idx & (vq->size - 1)].id = id;
+    vq->used_ring[d->used_idx & (vq->size - 1)].len = len;
+    d->used_idx = (uint16_t)(d->used_idx + advance);
+    vq->used_hdr[1] = d->used_idx;
+}
+
+static void fill_display_info(uint8_t *resp, uint32_t w, uint32_t h) {
+    memset(resp, 0, sizeof(virtio_gpu_resp_display_info_t));
+    virtio_gpu_resp_display_info_t *r = (virtio_gpu_resp_display_info_t *)resp;
+    r->hdr.type = VIRTIO_GPU_RESP_OK_DISPLAY_INFO;
+    r->pmodes[0].r.width = w;
+    r->pmodes[0].r.height = h;
+    r->pmodes[0].enabled = 1;
+}
+
+static int setup(virtq_t *vq, fake_dev_t *d, uint16_t qsize) {
+    memset(d, 0, sizeof(*d));
+    memset(g_qmem, 0xA5, sizeof(g_qmem));          /* pmm pages are not zeroed */
+    return virtq_init(vq, g_qmem, qsize);
+}
+
+static int submit_gdi(virtq_t *vq) {
+    uint32_t n = virtio_gpu_encode_get_display_info(g_req, sizeof(g_req));
+    if (n != sizeof(virtio_gpu_ctrl_hdr_t)) return -100;
+    memset(g_resp, 0, sizeof(g_resp));
+    return virtq_submit(vq, (uint64_t)(uintptr_t)g_req, n,
+                        (uint64_t)(uintptr_t)g_resp, (uint32_t)sizeof(virtio_gpu_resp_display_info_t));
+}
+
+/* ============ Tests ============ */
+
+static void test_caps(void) {
+    uint8_t raw[20] = {0};
+    virtio_cap_t c;
+
+    raw[0] = 0x09; raw[2] = 16; raw[3] = VIRTIO_PCI_CAP_COMMON_CFG; raw[4] = 4;
+    raw[8] = 0x00; raw[9] = 0x10;                   /* offset 0x1000 */
+    raw[12] = 0x38;                                 /* length 0x38 */
+    CHECK(virtio_parse_cap(raw, 16, &c) == VIRTIO_OK);
+    CHECK(c.cfg_type == VIRTIO_PCI_CAP_COMMON_CFG && c.bar == 4);
+    CHECK(c.offset == 0x1000 && c.length == 0x38 && c.notify_mult == 0);
+    CHECK(virtio_cap_fits_bar(&c, 0x4000, VIRTIO_COMMON_CFG_MIN_LEN) == VIRTIO_OK);
+    CHECK(virtio_cap_fits_bar(&c, 0x1030, VIRTIO_COMMON_CFG_MIN_LEN) == VIRTIO_E_CAP);  /* past BAR end */
+    CHECK(virtio_cap_fits_bar(&c, 0, 1) == VIRTIO_E_CAP);                                /* BAR missing */
+    CHECK(virtio_cap_fits_bar(&c, 0x4000, 0x40) == VIRTIO_E_CAP);                        /* too short */
+
+    /* Hostile: offset + length wraps 32 bits; checked in 64 */
+    virtio_cap_t w = c; w.offset = 0xFFFFFF00u; w.length = 0x200;
+    CHECK(virtio_cap_fits_bar(&w, 0x100000000ull, 1) == VIRTIO_E_CAP);
+
+    /* Hostile: wrong vendor byte, bad BAR, short cap_len */
+    raw[0] = 0x05; CHECK(virtio_parse_cap(raw, 16, &c) == VIRTIO_E_CAP); raw[0] = 0x09;
+    raw[4] = 6;    CHECK(virtio_parse_cap(raw, 16, &c) == VIRTIO_E_CAP); raw[4] = 4;
+    raw[2] = 12;   CHECK(virtio_parse_cap(raw, 16, &c) == VIRTIO_E_CAP); raw[2] = 16;
+    CHECK(virtio_parse_cap(raw, 15, &c) == VIRTIO_E_INVAL);
+    CHECK(virtio_parse_cap(NULL, 16, &c) == VIRTIO_E_INVAL);
+
+    /* Notify cap needs 20 bytes */
+    raw[3] = VIRTIO_PCI_CAP_NOTIFY_CFG;
+    CHECK(virtio_parse_cap(raw, 20, &c) == VIRTIO_E_CAP);           /* cap_len still 16 */
+    raw[2] = 20; raw[12] = 0x00; raw[13] = 0x10;                     /* length 0x1000 */
+    raw[16] = 4;                                                     /* multiplier 4 */
+    CHECK(virtio_parse_cap(raw, 16, &c) == VIRTIO_E_CAP);           /* caller gave 16 bytes */
+    CHECK(virtio_parse_cap(raw, 20, &c) == VIRTIO_OK && c.notify_mult == 4);
+
+    uint32_t off = 99;
+    CHECK(virtio_notify_offset(&c, 1, &off) == VIRTIO_OK && off == 4);
+    CHECK(virtio_notify_offset(&c, 0x3FF, &off) == VIRTIO_OK && off == 0xFFC);
+    CHECK(virtio_notify_offset(&c, 0x400, &off) == VIRTIO_E_CAP && off == 0);   /* 0x1000 + 2 > len */
+    c.notify_mult = 0xFFFFFFFFu;                                   /* hostile multiplier */
+    CHECK(virtio_notify_offset(&c, 0xFFFF, &off) == VIRTIO_E_CAP);
+    c.notify_mult = 0;                                             /* all queues share one register */
+    CHECK(virtio_notify_offset(&c, 0xFFFF, &off) == VIRTIO_OK && off == 0);
+    virtio_cap_t notnotify = c; notnotify.cfg_type = VIRTIO_PCI_CAP_COMMON_CFG;
+    CHECK(virtio_notify_offset(&notnotify, 0, &off) == VIRTIO_E_INVAL);
+}
+
+static void test_features(void) {
+    uint64_t drv = 123;
+    CHECK(virtio_negotiate(0, &drv) == VIRTIO_E_FEATURES && drv == 0);
+    CHECK(virtio_negotiate(0xFFFFFFFFull, &drv) == VIRTIO_E_FEATURES);       /* legacy only */
+    CHECK(virtio_negotiate(1ull << 32, &drv) == VIRTIO_OK && drv == (1ull << 32));
+    /* Everything else the device offers (EDID, VIRGL, ...) is declined */
+    CHECK(virtio_negotiate(~0ull, &drv) == VIRTIO_OK && drv == (1ull << 32));
+    CHECK(virtio_negotiate(1ull << 32, NULL) == VIRTIO_E_INVAL);
+}
+
+static void test_layout(void) {
+    CHECK(virtq_pick_size(256, 16) == 16);
+    CHECK(virtq_pick_size(16, 64) == 16);
+    CHECK(virtq_pick_size(1024, 1024) == VIRTQ_MAX_SIZE);
+    CHECK(virtq_pick_size(12, 64) == 8);              /* not a power of two from the device */
+    CHECK(virtq_pick_size(0, 16) == 0);
+    CHECK(virtq_pick_size(16, 0) == 0);
+    CHECK(virtq_pick_size(1, 16) == 1);
+
+    virtq_layout_t l;
+    for (uint16_t q = 1; q <= VIRTQ_MAX_SIZE; q *= 2) {
+        CHECK(virtq_layout(q, &l) == VIRTIO_OK);
+        CHECK(l.desc_off % 16 == 0 && l.avail_off % 2 == 0 && l.used_off % 4 == 0);
+        CHECK(l.avail_off >= l.desc_off + 16u * q);
+        CHECK(l.used_off >= l.avail_off + 6u + 2u * q);
+        CHECK(l.total == l.used_off + 6u + 8u * q && l.total <= VIRTQ_PAGE_SIZE);
+    }
+    CHECK(virtq_layout(0, &l) == VIRTIO_E_QSIZE);
+    CHECK(virtq_layout(3, &l) == VIRTIO_E_QSIZE);
+    CHECK(virtq_layout(128, &l) == VIRTIO_E_QSIZE);
+    CHECK(virtq_layout(16, NULL) == VIRTIO_E_INVAL);
+}
+
+static void test_ring_honest(void) {
+    virtq_t vq;
+    fake_dev_t d;
+    CHECK(setup(&vq, &d, 16) == VIRTIO_OK);
+    CHECK(vq.avail[0] == VIRTQ_AVAIL_F_NO_INTERRUPT);
+    CHECK(vq.avail[1] == 0 && vq.used_hdr[1] == 0);     /* cleared over 0xA5 garbage */
+
+    /* Many rounds, so the 16-bit indices wrap and the ring slot wraps */
+    for (int round = 0; round < 70000; round++) {
+        CHECK(submit_gdi(&vq) == VIRTIO_OK);
+        CHECK(submit_gdi(&vq) == VIRTIO_E_BUSY);        /* one in flight */
+        uint32_t len = 77;
+        CHECK(virtq_poll(&vq, &len) == 0 && len == 0);  /* not done yet */
+
+        uint16_t head; uint8_t *req, *resp; uint32_t rl, sl;
+        int t = fake_take(&vq, &d, &head, &req, &rl, &resp, &sl);
+        CHECK(t == 1);
+        if (t != 1) return;
+        CHECK(req == g_req && resp == g_resp && rl == 24 && sl == sizeof(virtio_gpu_resp_display_info_t));
+        CHECK(((virtio_gpu_ctrl_hdr_t *)req)->type == VIRTIO_GPU_CMD_GET_DISPLAY_INFO);
+        fill_display_info(resp, 1280, 800);
+        fake_complete(&vq, &d, head, sizeof(virtio_gpu_resp_display_info_t), 1);
+
+        CHECK(virtq_poll(&vq, &len) == 1 && len == sizeof(virtio_gpu_resp_display_info_t));
+        CHECK(virtq_poll(&vq, &len) == VIRTIO_E_INVAL);   /* nothing in flight any more */
+        if (g_fail) return;                               /* keep the log short */
+    }
+    CHECK(vq.avail_idx == (uint16_t)70000);
+}
+
+static void test_ring_hostile(void) {
+    virtq_t vq;
+    fake_dev_t d;
+    uint16_t head; uint8_t *req, *resp; uint32_t rl, sl, len;
+
+    /* Wrong descriptor id */
+    setup(&vq, &d, 16); submit_gdi(&vq);
+    fake_take(&vq, &d, &head, &req, &rl, &resp, &sl);
+    fake_complete(&vq, &d, 1, 24, 1);
+    CHECK(virtq_poll(&vq, &len) == VIRTIO_E_USED_ID);
+    fake_complete(&vq, &d, 0xFFFFFFFFu, 24, 0);          /* rewrite the entry in place */
+    vq.used_hdr[1] = 1;
+    CHECK(virtq_poll(&vq, &len) == VIRTIO_E_USED_ID);
+
+    /* Length larger than the response buffer */
+    setup(&vq, &d, 16); submit_gdi(&vq);
+    fake_take(&vq, &d, &head, &req, &rl, &resp, &sl);
+    fake_complete(&vq, &d, head, sl + 1, 1);
+    CHECK(virtq_poll(&vq, &len) == VIRTIO_E_USED_LEN && len == 0);
+
+    /* Used index jumps by more than one */
+    setup(&vq, &d, 16); submit_gdi(&vq);
+    fake_take(&vq, &d, &head, &req, &rl, &resp, &sl);
+    fake_complete(&vq, &d, head, 24, 2);
+    CHECK(virtq_poll(&vq, &len) == VIRTIO_E_USED_IDX);
+
+    /* Used index moves backwards (0xFFFF = -1) */
+    setup(&vq, &d, 16); submit_gdi(&vq);
+    vq.used_hdr[1] = 0xFFFF;
+    CHECK(virtq_poll(&vq, &len) == VIRTIO_E_USED_IDX);
+
+    /* Stale index: device completes, then a second poll sees no new entry */
+    setup(&vq, &d, 16); submit_gdi(&vq);
+    fake_take(&vq, &d, &head, &req, &rl, &resp, &sl);
+    fill_display_info(resp, 640, 480);
+    fake_complete(&vq, &d, head, sizeof(virtio_gpu_resp_display_info_t), 1);
+    CHECK(virtq_poll(&vq, &len) == 1);
+    submit_gdi(&vq);
+    CHECK(virtq_poll(&vq, &len) == 0);                   /* old completion is not reused */
+
+    /* Device that never completes: poll stays 0, never succeeds */
+    setup(&vq, &d, 16); submit_gdi(&vq);
+    int ok = 1;
+    for (int i = 0; i < 100000; i++) if (virtq_poll(&vq, &len) != 0) ok = 0;
+    CHECK(ok);
+
+    /* Bad submit arguments */
+    setup(&vq, &d, 16);
+    CHECK(virtq_submit(&vq, 0, 24, 0x1000, 8) == VIRTIO_E_INVAL);
+    CHECK(virtq_submit(&vq, 0x1000, 0, 0x2000, 8) == VIRTIO_E_INVAL);
+    CHECK(virtq_submit(&vq, 0xFFFFFFFFFFFFFFF0ull, 0x20, 0x2000, 8) == VIRTIO_E_INVAL);
+    CHECK(virtq_submit(NULL, 0x1000, 8, 0x2000, 8) == VIRTIO_E_INVAL);
+    CHECK(virtq_init(&vq, g_qmem, 3) == VIRTIO_E_QSIZE);
+    CHECK(virtq_init(&vq, NULL, 16) == VIRTIO_E_INVAL);
+    virtq_t one; CHECK(virtq_init(&one, g_qmem, 1) == VIRTIO_OK);
+    CHECK(virtq_submit(&one, 0x1000, 8, 0x2000, 8) == VIRTIO_E_INVAL);   /* needs two descriptors */
+}
+
+static void test_display_info(void) {
+    _Alignas(8) uint8_t buf[sizeof(virtio_gpu_resp_display_info_t) + 8];
+    virtio_gpu_resp_display_info_t *r = (virtio_gpu_resp_display_info_t *)buf;
+    virtio_gpu_display_t out;
+    const uint32_t full = sizeof(virtio_gpu_resp_display_info_t);
+
+    fill_display_info(buf, 1280, 800);
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_OK);
+    CHECK(out.enabled_count == 1 && out.enabled_mask == 1);
+    CHECK(out.rect[0].width == 1280 && out.rect[0].height == 800);
+
+    /* Two heads */
+    r->pmodes[1].enabled = 1; r->pmodes[1].r.x = 1280; r->pmodes[1].r.width = 1024; r->pmodes[1].r.height = 768;
+    CHECK(virtio_gpu_check_display_info(buf, full, 2, &out) == VIRTIO_OK && out.enabled_mask == 3);
+    /* ... but the device config said only one scanout exists */
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_DATA);
+    CHECK(out.enabled_count == 0 && out.enabled_mask == 0 && out.rect[0].width == 0);   /* nothing committed */
+
+    /* No enabled scanout is valid (headless) */
+    fill_display_info(buf, 1280, 800); r->pmodes[0].enabled = 0;
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_OK && out.enabled_count == 0);
+
+    /* Short responses */
+    fill_display_info(buf, 1280, 800);
+    CHECK(virtio_gpu_check_display_info(buf, full - 1, 1, &out) == VIRTIO_E_RESP_SHORT);
+    CHECK(virtio_gpu_check_display_info(buf, 23, 1, &out) == VIRTIO_E_RESP_SHORT);
+    CHECK(virtio_gpu_check_display_info(buf, 0, 1, &out) == VIRTIO_E_RESP_SHORT);
+
+    /* Error and wrong-type responses */
+    r->hdr.type = VIRTIO_GPU_RESP_ERR_UNSPEC;
+    CHECK(virtio_gpu_check_display_info(buf, 24, 1, &out) == VIRTIO_E_RESP_ERR);
+    r->hdr.type = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_ERR);
+    r->hdr.type = VIRTIO_GPU_RESP_OK_NODATA;
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_TYPE);
+    r->hdr.type = VIRTIO_GPU_CMD_GET_DISPLAY_INFO;    /* device echoed the request */
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_TYPE);
+
+    /* Out-of-range sizes */
+    fill_display_info(buf, 0, 800);
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_DATA);
+    fill_display_info(buf, 1280, 0);
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_DATA);
+    fill_display_info(buf, VIRTIO_GPU_MAX_DIM + 1, 800);
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_DATA);
+    fill_display_info(buf, VIRTIO_GPU_MAX_DIM, VIRTIO_GPU_MAX_DIM);
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_OK);
+    fill_display_info(buf, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_DATA);
+    fill_display_info(buf, 1280, 800); r->pmodes[0].r.x = 0xFFFFFF00u;    /* x + w wraps */
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_DATA);
+    fill_display_info(buf, 1280, 800); r->pmodes[0].r.y = 0xFFFFFFFFu;
+    CHECK(virtio_gpu_check_display_info(buf, full, 1, &out) == VIRTIO_E_RESP_DATA);
+
+    /* Enabled field other than 1 still counts as enabled and is checked */
+    fill_display_info(buf, 0, 0); r->pmodes[15].enabled = 0xDEADBEEFu;
+    r->pmodes[0].enabled = 0;
+    CHECK(virtio_gpu_check_display_info(buf, full, 16, &out) == VIRTIO_E_RESP_DATA);
+
+    /* Bad num_scanouts from the device config */
+    fill_display_info(buf, 1280, 800);
+    CHECK(virtio_gpu_check_display_info(buf, full, 0, &out) == VIRTIO_E_INVAL);
+    CHECK(virtio_gpu_check_display_info(buf, full, 17, &out) == VIRTIO_E_INVAL);
+    CHECK(virtio_gpu_check_display_info(NULL, full, 1, &out) == VIRTIO_E_INVAL);
+
+    /* Encoding */
+    uint8_t req[24];
+    memset(req, 0xFF, sizeof(req));
+    CHECK(virtio_gpu_encode_get_display_info(req, 23) == 0);
+    CHECK(virtio_gpu_encode_get_display_info(NULL, 24) == 0);
+    CHECK(virtio_gpu_encode_get_display_info(req, 24) == 24);
+    CHECK(req[0] == 0x00 && req[1] == 0x01 && req[2] == 0 && req[3] == 0);   /* 0x0100 little-endian */
+    int zero = 1;
+    for (int i = 4; i < 24; i++) if (req[i]) zero = 0;
+    CHECK(zero);
+
+    CHECK(strcmp(virtio_gpu_resp_name(VIRTIO_GPU_RESP_OK_DISPLAY_INFO), "OK_DISPLAY_INFO") == 0);
+    CHECK(strcmp(virtio_gpu_resp_name(0x9999), "unknown") == 0);
+    CHECK(virtio_strerror(-999) != NULL && virtio_strerror(VIRTIO_E_USED_ID) != NULL);
+    CHECK(virtio_gpu_resp_type(buf, 23) == 0);
+}
+
+int main(void) {
+    test_caps();
+    test_features();
+    test_layout();
+    test_ring_honest();
+    test_ring_hostile();
+    test_display_info();
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    printf("RESULT: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail ? 1 : 0;
+}
