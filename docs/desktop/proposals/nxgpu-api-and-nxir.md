@@ -1,6 +1,6 @@
-# NXGPU API 1.0 and NXIR 1.0 (phases G0 and G1)
+# NXGPU API 1.0 and NXIR 1.0 (phases G0, G1 and G2)
 
-Status: **G0 and G1 delivered, 2026-11-29.** Phase G0 was approved by the
+Status: **G0, G1 and the G2 demo delivered, 2026-11-29.** Phase G0 was approved by the
 project owner on 2026-11-29; G1 was started on the owner's "continue" the same
 day. No kernel change in either. Parent plan:
 [nxgpu-architecture.md](nxgpu-architecture.md).
@@ -12,10 +12,11 @@ What exists after G1:
 | API header | `sdk/nxgpu/nxgpu.h` | Real: compiles as C11 and C++11 (`make -C sdk/nxgpu`) |
 | NXIR format and validator | `sdk/nxgpu/nxir.h`, `nxir_validate.c` | Real, freestanding (no libc, no heap) |
 | NXIR builder | `sdk/nxgpu/nxir_build.h` | Real, header only; assembles modules for tests, tools and the future NXSL compiler |
-| Software backend | `sdk/nxgpu/soft/` | Real on the host. Implements the whole API except what the table in "Software backend (G1)" lists. Not yet built or run on NeolyxOS |
+| Software backend | `sdk/nxgpu/soft/` | Real. Implements the whole API except what the table in "Software backend (G1)" lists. Runs on the host and, since G2, inside a NeolyxOS process (see "Demo on NeolyxOS (G2)") |
 | Validator test | `tests/host/nxir_validate_test.c` | 199 checks |
 | Backend test | `tests/host/nxgpu_soft_test.c` | 8,245 checks, pinned reference-image hash |
 | NXCanvas comparison | `tests/host/nxgpu_vs_nxcanvas_test.c` | 63 checks |
+| Demo program | `tests/userland/nxgpudemo/` | Real: `/apps/nxgpudemo`, a lit, textured, spinning cube in a window, on NeolyxOS in QEMU |
 | Hardware backends, shader compiler | none | G3 onward, and the NXSL work |
 
 ## NXGPU API in one page
@@ -254,6 +255,59 @@ rounded corners or shadows; the reference interpreter in the NXIR test and the
 backend interpreter share one author. The pinned hash only catches change, not
 wrongness, so it depends on the by-eye check and the analytic tests above.
 
+## Demo on NeolyxOS (G2)
+
+`tests/userland/nxgpudemo/` is a separate NeolyxOS process (installed as
+`/apps/nxgpudemo`, launched from the app drawer). It links nxlibc,
+libnxwindow and the software backend sources, opens a 320x240 window, and
+every frame renders a spinning cube with the public NXGPU API only:
+
+- two NXIR shaders built with `nxir_build.h` (the vertex shader multiplies by a
+  4x4 matrix with `DOT`, lights with a normal matrix and a light direction;
+  the fragment shader samples a texture and scales it by the light);
+- a pipeline with depth test, back-face culling, an indexed draw (24 vertices,
+  36 16-bit indices), a uniform block rewritten every frame, a 64x64 texture
+  uploaded through a staging buffer, linear filtering with repeat addressing;
+- a render pass with colour and depth clears, then a texture-to-buffer copy,
+  then a copy of the pixels into the window's shared buffer and a commit
+  (the BGRA8 byte order of the render target equals the window's XRGB8888).
+
+Checked on 2026-11-29, host: Intel i5-13600K, QEMU with KVM, 2 virtual CPUs,
+2 GiB, an image built with `NX_SKIP_REOX_APPS=1 ./build_all.sh --werror` and
+`./rebuild_image.sh`, run with
+`scripts/qemu_run.sh --run "nxgpudemo:240:RESULT: PASS" --screenshot`:
+
+| | Result |
+| --- | --- |
+| Boot to desktop | 3 s |
+| Demo | `RESULT: PASS`: window opened, centre pixel is the cube and the corner is the background (checked in the program at frame 10), 60 frames presented |
+| Frame rate | about 31 fps steady (frames 60 to 450) |
+| Render time per frame (320x240, one cube) | 18 to 20 ms average over 30 frames, worst single frame 21 to 33 ms; the first 30 frames averaged 28 ms (worst 166 ms) while memory and caches warmed up |
+| Present (copy to the window buffer and commit) | under 1 ms (the clock has 1 ms resolution) |
+| Screen capture | the window "NXGPU demo (software backend)" shows the cube on the desktop |
+
+Two things the run found:
+
+- The first QEMU run failed, because of a bug in my demo: it gave the
+  vertex uniform and the fragment texture the same binding number, and the
+  pipeline was refused with "a binding number has different kinds in the two
+  stages". That run also showed the backend working on NeolyxOS up to pipeline
+  creation (device, shader validation, buffers, textures, samplers). Binding
+  numbers are one namespace across the stages; the demo now uses 0, 1 and 2.
+- The same scene rendered on the host (three poses) was checked by eye for
+  orientation, culling and lighting before the second run.
+
+The program is added to `config/image-apps.list` and to the list in
+`scripts/regression.sh`. It is not in the CI boot smoke test (which runs
+`fdtest` and `wintest`), because GitHub runners may have no KVM and this
+renderer is CPU-heavy.
+
+Limits of this result: 31 fps at 320x240 with one object says little about
+a desktop or a game; one machine and one run were used; frame time is the
+program's own clock, not a hardware measurement; the window is a copy path
+(render, readback, memcpy), not a swapchain on a window surface, and it does
+not use `fb.flip_rects` itself (the window server does).
+
 ## What is not done
 
 - **No hardware backend.** Only software. virtio-gpu is G3.
@@ -262,8 +316,12 @@ wrongness, so it depends on the by-eye check and the analytic tests above.
   with `nxir_build.h`.
 - **No kernel interface.** Nothing here needs one. G3 onward does and needs
   the owner's sign-off.
-- **The desktop does not use NXGPU.** NXGFX still draws through NXCanvas. G2
-  moves a demo and the NXGFX 2D calls over.
+- **The desktop does not use NXGPU.** NXGFX still draws through NXCanvas. The
+  second half of G2 (moving the NXGFX 2D calls onto NXGPU) is **not done**: it
+  waits for the anti-aliasing decision (question 1), because the software
+  backend would draw visibly rougher edges than NXCanvas today.
+- **No window surface.** `swapchain_create` still accepts offscreen only; the
+  demo copies pixels into the window buffer itself.
 - **No binding model beyond numbered slots.** There are no bind groups or
   descriptor sets yet; per-draw binding is simple and enough so far. If real
   apps show the cost, a bind-group object can be added without breaking 1.0.
@@ -277,4 +335,6 @@ wrongness, so it depends on the by-eye check and the analytic tests above.
    small bookkeeping cost per submit? It is implemented that way.
 3. Is the 2^22 per-invocation instruction cap acceptable as the 1.0 limit?
    It is a validator constant and can be raised without changing the format.
-4. Start G2 (a demo and the NXGFX 2D calls on NXGPU, in a window)?
+4. After the anti-aliasing decision: move the NXGFX 2D calls onto NXGPU and add
+   a window surface kind to the swapchain (the rest of G2), or go on to G3
+   (virtio-gpu, needs your kernel sign-off)?
