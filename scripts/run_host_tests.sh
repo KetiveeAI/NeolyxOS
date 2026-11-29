@@ -69,7 +69,7 @@ run_test() {
 }
 
 KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxgfx_canvas_test
-       nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test)
+       nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -100,6 +100,8 @@ run_test nx_malloc_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Ikernel
     tests/host/nx_malloc_test.c
 run_test nx_path_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/nx_path_test.c kernel/src/core/nx_path.c
+run_test nxir_validate_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxgpu \
+    tests/host/nxir_validate_test.c sdk/nxgpu/nxir_validate.c -lm
 run_test nxs_damage_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxs_damage_test.c
 run_test nxw_check_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxw_check_test.c
 run_test nxwindow_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Isdk/nxwindow \
