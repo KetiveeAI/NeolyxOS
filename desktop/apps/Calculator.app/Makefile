@@ -57,6 +57,9 @@ HOST_CFLAGS  := -Wall -Wextra -std=c11 -O1 -g \
                 -I$(REOX_SDK_DIR)/nxui -I$(NXRENDER_DIR)/include $(REOX_RUNTIME_INCLUDES)
 HOST_NXRENDER := $(NXRENDER_DIR)/build/host/libnxrender_host.a
 HOST_RX_LIB   ?= $(REOX_RUNTIME_DIR)/librx_linux.a
+# librx_linux.a uses SDL2 when the host has it (the REOX runtime Makefile asks
+# pkg-config the same question), so the test has to link it then.
+HOST_SDL_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
 TEST_BIN := $(REOX_BUILD_DIR)/host/engine_test
 
 .PHONY: test
@@ -68,7 +71,7 @@ $(TEST_BIN): test/engine_test.c $(REOX_GEN_C) $(REOX_SDK_DIR)/nxui/nxui.c $(HOST
 	$(HOST_CC) $(HOST_CFLAGS) -Dmain=calc_main -c $(REOX_GEN_C) -o $(REOX_BUILD_DIR)/host/calculator.o
 	$(HOST_CC) $(HOST_CFLAGS) -c $(REOX_SDK_DIR)/nxui/nxui.c -o $(REOX_BUILD_DIR)/host/nxui.o
 	$(HOST_CC) $(HOST_CFLAGS) test/engine_test.c $(REOX_BUILD_DIR)/host/calculator.o \
-	    $(REOX_BUILD_DIR)/host/nxui.o $(HOST_NXRENDER) $(HOST_RX_LIB) -lm -o $@
+	    $(REOX_BUILD_DIR)/host/nxui.o $(HOST_NXRENDER) $(HOST_RX_LIB) $(HOST_SDL_LIBS) -lm -o $@
 
 $(HOST_RX_LIB):
 	@echo "missing $@: build it with 'make -C $(REOX_RUNTIME_DIR) linux'" >&2
