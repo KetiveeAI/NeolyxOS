@@ -139,8 +139,9 @@ typedef enum {
 
 nxgpu_status_t nxgpu_device_get_queue(nxgpu_device_t *dev, uint32_t queue_type, nxgpu_queue_t **out);
 
-/* A command buffer records commands and is then submitted once. Submitting
- * consumes it: do not use the handle afterwards. Destroy a buffer that was
+/* A command buffer records commands and is then submitted once. A successful
+ * submit consumes it: do not use the handle afterwards. A submit that fails
+ * does not consume it (nothing ran); destroy it. Destroy a buffer that was
  * recorded but never submitted. */
 nxgpu_status_t nxgpu_cmdbuf_create(nxgpu_queue_t *queue, nxgpu_cmdbuf_t **out);
 void           nxgpu_cmdbuf_destroy(nxgpu_cmdbuf_t *cb);

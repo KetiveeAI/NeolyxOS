@@ -1,17 +1,22 @@
-# NXGPU API 1.0 and NXIR 1.0 (phase G0)
+# NXGPU API 1.0 and NXIR 1.0 (phases G0 and G1)
 
-Status: **G0 delivered, 2026-11-29. Phase G0 approved by the project owner
-the same day.** No kernel change. Parent plan:
+Status: **G0 and G1 delivered, 2026-11-29.** Phase G0 was approved by the
+project owner on 2026-11-29; G1 was started on the owner's "continue" the same
+day. No kernel change in either. Parent plan:
 [nxgpu-architecture.md](nxgpu-architecture.md).
 
-What exists after G0:
+What exists after G1:
 
 | Piece | Where | State |
 | --- | --- | --- |
-| API header, all declarations | `sdk/nxgpu/nxgpu.h` | Real: compiles as C11 and C++11 (`make -C sdk/nxgpu`). No implementation yet |
+| API header | `sdk/nxgpu/nxgpu.h` | Real: compiles as C11 and C++11 (`make -C sdk/nxgpu`) |
 | NXIR format and validator | `sdk/nxgpu/nxir.h`, `nxir_validate.c` | Real, freestanding (no libc, no heap) |
-| Validator test | `tests/host/nxir_validate_test.c` | 199 checks, in `scripts/run_host_tests.sh` |
-| A backend that draws | none | G1 (software backend) |
+| NXIR builder | `sdk/nxgpu/nxir_build.h` | Real, header only; assembles modules for tests, tools and the future NXSL compiler |
+| Software backend | `sdk/nxgpu/soft/` | Real on the host. Implements the whole API except what the table in "Software backend (G1)" lists. Not yet built or run on NeolyxOS |
+| Validator test | `tests/host/nxir_validate_test.c` | 199 checks |
+| Backend test | `tests/host/nxgpu_soft_test.c` | 8,245 checks, pinned reference-image hash |
+| NXCanvas comparison | `tests/host/nxgpu_vs_nxcanvas_test.c` | 63 checks |
+| Hardware backends, shader compiler | none | G3 onward, and the NXSL work |
 
 ## NXGPU API in one page
 
@@ -153,23 +158,123 @@ modules. The validator has not been run on shaders from real apps (none
 exist yet). Treat the format as 1.0-draft until the G1 backend has executed
 real shaders through it.
 
+## Software backend (G1)
+
+`sdk/nxgpu/soft/`: `nxgpu_soft.c` (objects, handle checks, recording, submit
+validation, swapchains) and `nxgpu_exec.c` (texel formats, the NXIR
+interpreter, the rasterizer). `make -C sdk/nxgpu` builds `libnxgpu_soft.a` and
+checks that it needs only these libc functions, all declared by `sdk/libc`:
+`malloc calloc realloc free memcpy memmove memset strlen floorf sqrtf powf
+fabsf`.
+
+Execution is synchronous: `nxgpu_queue_submit` validates the whole buffer,
+runs it, signals the fence and returns. There are no threads yet, so there is
+no locking.
+
+### Lifetime and validation as implemented
+
+- Every handle is looked up in a process-wide registry first. A null,
+  garbage, wrong-type, foreign-device or destroyed handle returns
+  `INVALID_ARG`. (A destroyed object's address that is later reused by a new
+  object of the same type is indistinguishable from that new object; that is
+  the usual limit of handle checking.)
+- Recording a command retains the objects it names. Destroying them before
+  the submit is safe, and the submit still works (tested).
+- A recording call that fails marks its command buffer as failed; the submit
+  then returns `INVALID_STATE`, so a command that was not recorded can never
+  silently change what a later submit does.
+- A submit is checked in full first. A buffer that fails runs nothing (tested:
+  a clear recorded before a bad draw does not happen) and is not consumed.
+  A successful submit consumes the buffer.
+- Render-pass state (pipeline, bindings, vertex and index buffers) does not
+  carry from one pass to the next.
+- Vertex fetches outside a buffer read zeros (robust buffer access), because
+  index values are only known when the draw runs.
+
+### Rendering rules (they define the reference image)
+
+Screen origin top-left, y down; NDC +y up. Depth 0 to 1. Triangles are clipped
+against `z >= 0` and `w >= 1e-6`; other planes are handled by the pixel
+bounds. Positions snap to 1/256 pixel. Pixel centres are at +0.5 and edge ties
+follow the top-left rule, so triangles that share an edge cover each pixel
+exactly once. Varyings are perspective correct; depth is linear in screen
+space. Counter-clockwise is judged as seen with NDC +y up. Textures sample mip
+level 0 with the sampler's `mag_filter`.
+
+### Not in the software backend
+
+| Not done | Effect | When |
+| --- | --- | --- |
+| Anti-aliasing / multisampling | Edges are aliased. NXCanvas anti-aliases fractional edges, so the two differ on edge pixels (measured: 114 pixels for one rectangle) | Needs a design decision: MSAA in the API, or analytic coverage for 2D (`NXGFX` keeps using NXCanvas meanwhile) |
+| Line and point topologies | `pipeline_create` returns `UNSUPPORTED` | When a user needs them |
+| Mip selection | NXIR 1.0 has no derivatives; sampling uses level 0 | With derivatives in NXIR 1.1 |
+| Window and display surfaces | `swapchain_create` accepts `OFFSCREEN` only | G2 (window server) and G5 |
+| Threads, timing | No locking; `present` records no timestamps; `fence_wait` never blocks | With kernel threads and a clock |
+| Performance | Measured once: a 1280x720 full-screen fill with trivial shaders takes about 22 ms (42 Mpixel/s) on one core of an i5-13600K | Not a goal of G1. It is a reference and fallback, not a desktop renderer |
+
+### How the backend is tested
+
+`tests/host/nxgpu_soft_test.c` renders real scenes through the public API and
+reads the pixels back:
+
+- exact coverage, winding and culling (six cases), clipping;
+- **watertightness**: 373 random parallelograms (half built so the shared
+  diagonal passes exactly through pixel centres: 713 such centres) drawn with
+  additive blending; no pixel is covered twice, none strictly inside is
+  missed, none strictly outside is drawn;
+- affine interpolation (worst error 0) and perspective-correct interpolation
+  (worst error 5e-8);
+- depth in both draw orders, alpha blending, write masks;
+- nearest and linear texture sampling, repeat addressing, uniforms, viewport
+  and scissor, instancing, indexed draws, `base_vertex`, `first_instance`;
+- formats: RGBA8, BGRA8, sRGB, RGB10A2, R8, RGBA16F, RGBA32F;
+- every submit-time rejection above, handle checks, destroy-while-in-use,
+  fences, swapchains, creation limits, pipeline linking;
+- a reference scene (gradient, depth-hidden triangle, repeating checker
+  texture, translucent quad) whose FNV-1a hash is pinned. The hash is
+  identical at `-O0`, `-O2` and `-O3`. The image was inspected by eye once.
+
+Run under AddressSanitizer, UBSan and the leak checker it passes with no
+reports. Four deliberately broken rasterizers (ties never owned, ties always
+owned, affine instead of perspective-correct, depth test ignored) each fail
+the suite.
+
+`tests/host/nxgpu_vs_nxcanvas_test.c` compares with NXCanvas (premultiplied
+ARGB equals `BGRA8_UNORM` bytes on a little-endian host):
+
+| Case | Result |
+| --- | --- |
+| Opaque pixel-aligned rectangles | identical (0 of 4096 pixels differ) |
+| Alpha-blended pixel-aligned rectangles | within 1 level per channel |
+| Horizontal gradient | identical |
+| Rectangle with fractional edges | interior and outside identical; only the edge pixels differ (114), which is the anti-aliasing gap above |
+
+Limits of this testing: it compares rectangles and a gradient, not text,
+rounded corners or shadows; the reference interpreter in the NXIR test and the
+backend interpreter share one author. The pinned hash only catches change, not
+wrongness, so it depends on the by-eye check and the analytic tests above.
+
 ## What is not done
 
-- **No implementation of the API.** Every `nxgpu_*` function in the header is
-  a declaration. G1 adds the software backend.
+- **No hardware backend.** Only software. virtio-gpu is G3.
 - **No shader compiler.** NXIR is the target; the source language (NXSL) and
   its compiler are separate work. Until then modules are written by hand or
-  by a builder, as in the test.
+  with `nxir_build.h`.
 - **No kernel interface.** Nothing here needs one. G3 onward does and needs
   the owner's sign-off.
+- **The desktop does not use NXGPU.** NXGFX still draws through NXCanvas. G2
+  moves a demo and the NXGFX 2D calls over.
 - **No binding model beyond numbered slots.** There are no bind groups or
-  descriptor sets yet; per-draw binding is simple and enough for G1. If real
+  descriptor sets yet; per-draw binding is simple and enough so far. If real
   apps show the cost, a bind-group object can be added without breaking 1.0.
 
 ## Questions for the owner
 
-1. Start G1 (software backend) next?
+1. Anti-aliasing: add multisampling to the API, or leave 2D to NXCanvas and
+   give NXGPU analytic coverage only for its own 2D path? This decides G2's
+   shape.
 2. Keep "destroy is always safe" (the library holds references), accepting a
-   small bookkeeping cost per submit?
+   small bookkeeping cost per submit? It is implemented that way.
 3. Is the 2^22 per-invocation instruction cap acceptable as the 1.0 limit?
    It is a validator constant and can be raised without changing the format.
+4. Start G2 (a demo and the NXGFX 2D calls on NXGPU, in a window)?
