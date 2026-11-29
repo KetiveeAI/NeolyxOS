@@ -1,7 +1,7 @@
 # Proposal: NXGPU, the native GPU and rendering architecture
 
-Status: **phases G0 to G2 approved by the project owner on 2026-11-29; G0 and
-G1 delivered** (see [nxgpu-api-and-nxir.md](nxgpu-api-and-nxir.md)). Everything
+Status: **phases G0 to G2 approved by the project owner on 2026-11-29; G0, G1
+and the demo half of G2 delivered** (see [nxgpu-api-and-nxir.md](nxgpu-api-and-nxir.md)). Everything
 from G3 on is still a proposal. Every kernel item in it needs the owner's
 sign-off before code lands (see `CLAUDE.md`).
 
