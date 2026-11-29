@@ -188,7 +188,7 @@ not done until its gate passes.
 | **G0** | Write the NXGPU API header and spec (`sdk/nxgpu/`), the NXIR format, and a validator | No | Spec reviewed by the owner; validator rejects a fuzz corpus without crashing |
 | **G1** | Software backend: buffers, textures, pipelines, tiled rasterizer, NXIR execution | No | Host test renders a reference scene; image hash is stable; compared with NXCanvas on 2D cases |
 | **G2** | Move NXGFX and a demo (spinning lit mesh, textured) onto NXGPU/software; swapchain on the existing `fb.flip_rects` | No | Demo runs in a window in QEMU; frame time logged |
-| **G3** | virtio-gpu driver, display `modeset`/`flip`/vblank, hardware cursor | **Yes** | Boots in QEMU with virtio-gpu; real vblank; no tearing; cursor off the CPU path |
+| **G3** | virtio-gpu driver, display `modeset`/`flip`, hardware cursor. Detailed in [virtio-gpu-display.md](virtio-gpu-display.md) (proposal): behind the existing `fb.*` syscalls, no new syscall, GOP kept as fallback, default off at first | **Yes** | Boots in QEMU with virtio-gpu; flush completes with no corruption and its latency is measured; cursor off the CPU path. **Not a vblank:** virtio-gpu has none (see the proposal), so the earlier gate "real vblank; no tearing" is restated |
 | **G4** | GPU memory, contexts, submit, fences; virtio-gpu 3D backend | **Yes** | Same demo on the host GPU via virtio-gpu; scene matches the software backend within a set tolerance |
 | **G5** | Compositor on the GPU; direct scanout for fullscreen; frame pacing | Partly | Fullscreen demo flips with no copy; present timestamps match vblank |
 | **G6** | Threads, SMP, `mmap`, raw input (the engine prerequisites) | **Yes** | A multithreaded benchmark scales with cores; input latency measured |
