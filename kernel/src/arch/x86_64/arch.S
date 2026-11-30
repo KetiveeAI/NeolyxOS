@@ -454,10 +454,17 @@ syscall_msr_init:
     # Bits 32-47: SYSCALL CS and SS (kernel segments)
     # Bits 48-63: SYSRET CS and SS (user segments)
     # Kernel: CS = 0x08, SS = 0x10
-    # User: CS = 0x1B (0x18 | 3), SS = 0x23 (0x20 | 3)
+    # User (64-bit SYSRET): CS = base + 16, SS = base + 8, base = 0x1B.
+    #
+    # The base must carry RPL 3 (0x1B, not 0x18). Intel forces RPL 3 on
+    # both selectors, but AMD only forces it on CS and loads SS as base + 8
+    # unchanged. With base 0x18 an AMD CPU returns to ring 3 with SS = 0x20;
+    # the next interrupt from user mode then pushes SS = 0x20 and its IRETQ
+    # is refused with #GP(0x20), because SS.RPL does not match CS.RPL.
+    # With 0x1B both vendors get CS = 0x2B and SS = 0x23.
     mov $0xC0000081, %ecx
     xor %eax, %eax              # Low 32 bits = 0
-    mov $0x00180008, %edx       # High 32: user_cs_base=0x18, kernel_cs=0x08
+    mov $0x001B0008, %edx       # High 32: user base=0x1B (RPL 3), kernel_cs=0x08
     wrmsr
     
     # IA32_LSTAR (0xC0000082) = SYSCALL entry point

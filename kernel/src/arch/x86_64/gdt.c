@@ -77,7 +77,7 @@ typedef struct {
  *   CS = (STAR[63:48] + 16) | 3
  *   SS = (STAR[63:48] + 8) | 3
  *
- * With STAR[63:48] = 0x18:
+ * With STAR[63:48] = 0x1B (RPL 3 included: AMD does not force it on SS):
  *   SS = 0x23, CS = 0x2B
  *
  *   0: Null descriptor
