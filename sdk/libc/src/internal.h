@@ -76,6 +76,10 @@ void __nxc_stdio_flush_all(void) NXC_HIDDEN;
 /* ---- stdlib ---- */
 void __nxc_run_atexit(void) NXC_HIDDEN;
 
+/* ---- threads (src/thread) ---- */
+/* Runs the calling thread's thread_local and key destructors (exit) */
+void __nxc_thread_at_process_exit(void) NXC_HIDDEN;
+
 /* ---- math: shared extended-precision kernels (src/math) ---- */
 long double __nxc_expl(long double x) NXC_HIDDEN;   /* e^x, |x| <= 11400 */
 long double __nxc_logl(long double x) NXC_HIDDEN;   /* ln x, x > 0 finite */

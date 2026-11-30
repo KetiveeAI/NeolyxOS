@@ -20,6 +20,14 @@
 #                       "RESULT: FAIL", "] FAIL", ": FAIL" or "(FAIL)" in
 #                       its output fails the run.
 #                       Repeat the option to run several programs in order.
+#   --input NAME:READY:CMDS
+#                       after /apps/NAME is launched by --run, wait for the
+#                       fixed string READY in its output, then send CMDS to
+#                       the QEMU monitor: commands separated by ';', each one
+#                       of "sendkey KEY", "mouse_move DX DY" or
+#                       "mouse_button N" (0.4 s apart). Keys go to the
+#                       focused window, the pointer starts at the screen
+#                       centre. For tests that need keyboard and mouse input.
 #   --idle SEC          after boot, before any --run, stay idle SEC seconds
 #                       and record the host CPU QEMU used in that time
 #                       (idle_host_cpu_pct, % of all virtual CPUs)
@@ -63,6 +71,7 @@ NET=1
 VGPU=0
 RUNS=()
 FLAGS=()
+INPUTS=()
 
 READY_LINE='[DESKTOP] Initial render complete'
 EXIT_WAIT=30   # seconds to wait for a --run program to exit after its result
@@ -78,6 +87,7 @@ while [ $# -gt 0 ]; do
         --boot-timeout) [ $# -ge 2 ] || fail "--boot-timeout needs seconds"; BOOT_TIMEOUT="$2"; shift 2 ;;
         --run)          [ $# -ge 2 ] || fail "--run needs a program name"; RUNS+=("$2"); shift 2 ;;
         --idle)         [ $# -ge 2 ] || fail "--idle needs seconds"; IDLE="$2"; shift 2 ;;
+        --input)        [ $# -ge 2 ] || fail "--input needs NAME:READY:CMDS"; INPUTS+=("$2"); shift 2 ;;
         --screenshot)   SHOT=1; shift ;;
         --out)          [ $# -ge 2 ] || fail "--out needs a folder"; OUT="$2"; shift 2 ;;
         --no-net)       NET=0; shift ;;
@@ -107,6 +117,23 @@ for f in "${FLAGS[@]}"; do
     case "$f" in *[!a-z0-9_.]*|.*|*..*) fail "bad --flag name: '$f'" ;; esac
     case "$f" in *.flg) ;; *) fail "--flag name must end in .flg: '$f'" ;; esac
 done
+# --input: NAME:READY:CMDS, with only harmless monitor commands
+for spec in "${INPUTS[@]}"; do
+    in_name="${spec%%:*}"
+    rest="${spec#*:}"
+    [ "$rest" != "$spec" ] && [ "${rest#*:}" != "$rest" ] || fail "--input must be NAME:READY:CMDS: '$spec'"
+    case "$in_name" in ''|*[!A-Za-z0-9_.-]*|.*) fail "bad program name in --input: '$in_name'" ;; esac
+    in_cmds="${rest#*:}"
+    IFS=';' read -r -a in_list <<< "$in_cmds"
+    for c in "${in_list[@]}"; do
+        case "$c" in
+            "sendkey "*|"mouse_move "*|"mouse_button "*) ;;
+            *) fail "--input command not allowed: '$c' (sendkey, mouse_move, mouse_button only)" ;;
+        esac
+        case "$c" in *[!A-Za-z0-9_\ -]*) fail "bad characters in --input command: '$c'" ;; esac
+    done
+done
+
 for tool in qemu-system-x86_64 mcopy mmd mdir nc; do
     command -v "$tool" >/dev/null 2>&1 || fail "'$tool' not found"
 done
@@ -302,6 +329,27 @@ for r in "${RUNS[@]}"; do
         continue
     fi
     t0=$(date +%s)
+    for spec in "${INPUTS[@]}"; do
+        [ "${spec%%:*}" = "$name" ] || continue
+        rest="${spec#*:}"
+        ready="${rest%%:*}"
+        in_cmds="${rest#*:}"
+        sent=0
+        while [ $(( $(date +%s) - t0 )) -lt "$limit" ]; do
+            if tail -n +"$((lines_before + 1))" "$SERIAL" | tr -d '\r' | grep -qF -- "$ready"; then
+                sleep 1
+                IFS=';' read -r -a in_list <<< "$in_cmds"
+                for c in "${in_list[@]}"; do mon "$c"; sleep 0.4; done
+                log "$name: sent ${#in_list[@]} input command(s) after \"$ready\""
+                sent=1
+                break
+            fi
+            alive || break
+            fatal && break
+            sleep 1
+        done
+        [ "$sent" -eq 1 ] || log "$name: \"$ready\" never appeared; no input sent"
+    done
     result=timeout
     while [ $(( $(date +%s) - t0 )) -lt "$limit" ]; do
         new=$(tail -n +"$((lines_before + 1))" "$SERIAL" | tr -d '\r')

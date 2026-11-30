@@ -133,11 +133,27 @@ fi
 # A missing toolchain stops the build: an image without its apps is not a
 # NeolyxOS image. NX_SKIP_REOX_APPS=1 leaves them out on purpose, with a
 # warning, for kernel or desktop work on a machine without REOX.
+# C++ apps (their Makefile includes sdk/cxx/nxcxx.mk) need g++ 15 (g++ or
+# g++-15 on PATH). NX_SKIP_CXX_APPS=1 leaves them out on purpose, with a
+# warning, on a machine without it (CI's Ubuntu 24.04 has GCC 13).
 REOX_RUNTIME_BUILT=0
 SKIP_DESTS=()
+have_gxx15() {
+    [ "$(g++ -dumpversion 2>/dev/null | cut -d. -f1)" = "15" ] || command -v g++-15 >/dev/null 2>&1
+}
 for i in "${!IMAGE_APP_DESTS[@]}"; do
     dir="${IMAGE_APP_DIRS[$i]}"
     file="${IMAGE_APP_FILES[$i]}"
+    if grep -q 'sdk/cxx/nxcxx.mk' "$dir/Makefile" 2>/dev/null && ! have_gxx15; then
+        if [ "${NX_SKIP_CXX_APPS:-0}" = "1" ]; then
+            echo "      WARNING: NX_SKIP_CXX_APPS=1: ${IMAGE_APP_DESTS[$i]} is NOT on this image (no g++ 15)"
+            SKIP_DESTS+=("${IMAGE_APP_DESTS[$i]}")
+            continue
+        fi
+        echo "ERROR: $dir is a C++ app and needs g++ 15 (g++ or g++-15 on PATH)."
+        echo "       Install GCC 15, or set NX_SKIP_CXX_APPS=1 to build an image without the C++ apps."
+        exit 1
+    fi
     if grep -q '^REOX_SRCS' "$dir/Makefile" 2>/dev/null; then
         if [ "${NX_SKIP_REOX_APPS:-0}" = "1" ]; then
             echo "      WARNING: NX_SKIP_REOX_APPS=1: ${IMAGE_APP_DESTS[$i]} is NOT on this image"

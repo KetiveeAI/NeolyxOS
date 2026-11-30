@@ -21,11 +21,13 @@
 #ifndef NXLIBC_ASSERT_H
 #define NXLIBC_ASSERT_H
 
+#include <nx/cdefs.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-_Noreturn void __nxc_assert_fail(const char *expr, const char *file, int line, const char *func);
+__NXC_NORETURN void __nxc_assert_fail(const char *expr, const char *file, int line, const char *func);
 
 #ifdef __cplusplus
 }

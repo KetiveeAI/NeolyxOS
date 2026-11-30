@@ -41,6 +41,7 @@ SRCS := \
     src/stdlib/qsort.c \
     src/stdlib/misc.c \
     src/stdlib/exit.c \
+    src/stdlib/multibyte.c \
     src/stdio/file.c \
     src/stdio/printf.c \
     src/stdio/printf_fp.c \
@@ -48,8 +49,10 @@ SRCS := \
     src/time/time.c \
     src/math/kernels.c \
     src/math/math.c \
-    src/assert/assert.c
-ASRCS := src/setjmp/setjmp.S
+    src/assert/assert.c \
+    src/thread/thread.c \
+    src/locale/locale.c
+ASRCS := src/setjmp/setjmp.S src/thread/switch.S
 
 OBJS := $(SRCS:src/%.c=$(BUILD)/obj/%.o) $(ASRCS:src/%.S=$(BUILD)/obj/%.o)
 

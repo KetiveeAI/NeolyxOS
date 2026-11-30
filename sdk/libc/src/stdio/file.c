@@ -41,6 +41,7 @@ enum { FK_FD = 0, FK_LOG = 1, FK_NULL = 2 };
 #define F_STATIC    0x0080u     /* stdin/stdout/stderr: never freed */
 #define F_STDFD     0x0100u     /* std stream on fd 0-2: fall back to the log on EBADF */
 #define F_USED      0x0200u     /* I/O happened: setvbuf no longer allowed */
+#define F_TMPFILE   0x0400u     /* tmpfile(): remove tmp_path when closed */
 
 #define SMALL_BUF   64
 
@@ -55,6 +56,7 @@ struct __nxc_file {
     size_t         wlen;        /* buf[0..wlen) waiting to be written */
     int            ungot;       /* pushed-back character, or -1 */
     struct __nxc_file *next;    /* list of open streams */
+    char          *tmp_path;    /* tmpfile(): the file to remove at fclose */
     unsigned char  small[SMALL_BUF];    /* used when no buffer can be had */
 };
 
@@ -374,7 +376,7 @@ static int open_path(const char *path, const char *mode, unsigned *fflags) {
 static void stream_reset(FILE *f, int fd, unsigned fflags) {
     f->kind = FK_FD;
     f->fd = fd;
-    f->flags = fflags | (f->flags & (F_STATIC | F_OWNBUF));
+    f->flags = fflags | (f->flags & (F_STATIC | F_OWNBUF | F_TMPFILE));
     f->rpos = f->rend = f->wlen = 0;
     f->ungot = -1;
 }
@@ -438,8 +440,47 @@ int fclose(FILE *f) {
     }
     unlink_stream(f);
     if (f->flags & F_OWNBUF) free(f->buf);
+    if ((f->flags & F_TMPFILE) && f->tmp_path) {
+        if (remove(f->tmp_path) != 0) {
+            __nxc_log("nxlibc: tmpfile: could not remove ");
+            __nxc_log(f->tmp_path);
+            __nxc_log("\n");
+        }
+        free(f->tmp_path);
+    }
     free(f);
     return rc;
+}
+
+/* tmpfile: a new file under /tmp, opened "w+b" and removed when it is
+ * closed (by fclose or exit). The name is /tmp/.nxtmp-<pid>-<uptime>-<n>;
+ * the kernel has no exclusive create, so an existing name is skipped
+ * before the open (fopen "wx" semantics). A program that ends without
+ * exit() (a crash) leaves the file behind. */
+FILE *tmpfile(void) {
+    static unsigned g_tmp_counter;
+    char path[64];
+    for (int attempt = 0; attempt < 32; attempt++) {
+        unsigned n = ++g_tmp_counter;
+        snprintf(path, sizeof(path), "/tmp/.nxtmp-%ld-%llu-%u",
+                 nxsys_getpid(), (unsigned long long)nxsys_time(), n);
+        FILE *f = fopen(path, "w+xb");
+        if (!f) {
+            if (errno == EEXIST) continue;
+            return NULL;
+        }
+        f->tmp_path = strdup(path);
+        if (!f->tmp_path) {
+            fclose(f);
+            remove(path);
+            errno = ENOMEM;
+            return NULL;
+        }
+        f->flags |= F_TMPFILE;
+        return f;
+    }
+    errno = EEXIST;
+    return NULL;
 }
 
 FILE *freopen(const char *restrict path, const char *restrict mode, FILE *restrict f) {

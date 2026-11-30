@@ -19,6 +19,8 @@
 #ifndef NXLIBC_TIME_H
 #define NXLIBC_TIME_H
 
+#include <nx/cdefs.h>
+
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -58,10 +60,10 @@ char      *asctime(const struct tm *tm);
 char      *ctime(const time_t *t);
 struct tm *gmtime(const time_t *t);
 struct tm *localtime(const time_t *t);
-struct tm *gmtime_r(const time_t *restrict t, struct tm *restrict out);
-struct tm *localtime_r(const time_t *restrict t, struct tm *restrict out);
-size_t     strftime(char *restrict buf, size_t size, const char *restrict fmt,
-                    const struct tm *restrict tm);
+struct tm *gmtime_r(const time_t *__NXC_RESTRICT t, struct tm *__NXC_RESTRICT out);
+struct tm *localtime_r(const time_t *__NXC_RESTRICT t, struct tm *__NXC_RESTRICT out);
+size_t     strftime(char *__NXC_RESTRICT buf, size_t size, const char *__NXC_RESTRICT fmt,
+                    const struct tm *__NXC_RESTRICT tm);
 
 #ifdef __cplusplus
 }

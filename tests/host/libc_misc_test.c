@@ -18,6 +18,8 @@
 #include <assert.h>
 #include <nx/sys.h>
 #include <nx/libc.h>
+#include <locale.h>
+#include <wchar.h>
 #include "libc_test.h"
 
 static void test_mem(void) {
@@ -330,7 +332,47 @@ static void handler_last(void) {
 }
 static void handler_first(void) { g_handler_order = 1; }
 
+/* The "C" locale and its one-byte multibyte encoding */
+static void test_locale_multibyte(void) {
+    CHECK_STR(setlocale(LC_ALL, NULL), "C");
+    CHECK_STR(setlocale(LC_ALL, ""), "C");
+    CHECK_STR(setlocale(LC_NUMERIC, "POSIX"), "C");
+    CHECK(setlocale(LC_ALL, "en_US.UTF-8") == NULL);
+    CHECK(setlocale(99, "C") == NULL);
+    CHECK_STR(localeconv()->decimal_point, ".");
+    CHECK_INT(localeconv()->frac_digits, CHAR_MAX);
+
+    wchar_t wc = 0;
+    CHECK_INT(mblen(NULL, 0), 0);
+    CHECK_INT(mblen("a", 1), 1);
+    CHECK_INT(mblen("", 1), 0);
+    CHECK_INT(mbtowc(&wc, "\xE9", 1), 1);
+    CHECK_INT(wc, 0xE9);
+    CHECK_INT(mbtowc(&wc, "x", 0), -1);
+    char mb[4];
+    CHECK_INT(wctomb(mb, L'Z'), 1);
+    CHECK_INT(mb[0], 'Z');
+    errno = 0;
+    CHECK_INT(wctomb(mb, (wchar_t)0x263A), -1);
+    CHECK_INT(errno, EILSEQ);
+    wchar_t wide[8];
+    CHECK_INT(mbstowcs(wide, "abc", 8), 3);
+    CHECK_INT(wide[2], 'c');
+    CHECK_INT(wide[3], 0);
+    CHECK_INT(mbstowcs(NULL, "hello", 0), 5);
+    char back[8];
+    CHECK_INT(wcstombs(back, wide, sizeof(back)), 3);
+    CHECK_STR(back, "abc");
+    CHECK_INT(wcstombs(back, wide, 2), 2);      /* no room for the NUL: not terminated */
+    const wchar_t bad[] = { 'a', 0x1F600, 0 };
+    CHECK_INT((long)wcstombs(back, bad, sizeof(back)), -1);
+    mbstate_t st;
+    memset(&st, 0, sizeof(st));
+    CHECK(WEOF != (wint_t)0);
+}
+
 int main(void) {
+    test_locale_multibyte();
     test_mem();
     test_str();
     test_ctype();

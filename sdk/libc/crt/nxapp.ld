@@ -45,6 +45,15 @@ SECTIONS
         *(COMMON)
     }
 
+    /* NeolyxOS has no TLS segment support yet (the kernel neither maps
+     * PT_TLS nor keeps a per-thread FS base), so thread_local and __thread
+     * variables would fault on first use. Collect them here and refuse
+     * the link instead (docs/ZEPRA_SUPPORT.md). */
+    .tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) }
+    .tbss  : { *(.tbss .tbss.* .gnu.linkonce.tb.*) }
+    ASSERT(SIZEOF(.tdata) == 0 && SIZEOF(.tbss) == 0,
+           "thread_local/__thread is not supported on NeolyxOS yet (no TLS segment); see docs/ZEPRA_SUPPORT.md")
+
     /DISCARD/ : {
         *(.comment)
         *(.note*)

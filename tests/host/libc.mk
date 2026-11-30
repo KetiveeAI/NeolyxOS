@@ -16,6 +16,14 @@
 ROOT    := $(abspath ../..)
 LIBC    := $(ROOT)/sdk/libc
 include $(LIBC)/nxlibc.mk
+# The C++ runtime tests need g++ 15; on older compilers they are skipped
+NXCXX_OPTIONAL := 1
+include $(ROOT)/sdk/cxx/nxcxx.mk
+ifeq ($(NXCXX_AVAILABLE),1)
+CXX_TESTS := cxx_runtime_test cxx_rbtree_test
+else
+CXX_TESTS :=
+endif
 
 CC ?= gcc
 LD ?= ld
@@ -27,12 +35,12 @@ TEST_CFLAGS := $(NXLIBC_CFLAGS) -O1 -Wall -Wextra -Wno-format-truncation \
                -Werror=int-conversion -Werror=incompatible-pointer-types
 
 TESTS := libc_printf_test libc_strtod_test libc_malloc_test libc_stdio_test \
-         libc_time_test libc_misc_test
+         libc_time_test libc_misc_test libc_thread_test
 
 .PHONY: run lib clean-libc
 .SUFFIXES:
 
-run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test
+run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test $(CXX_TESTS:%=$(OUT)/%)
 	@$(OUT)/libc_abi_check
 	@$(OUT)/libc_math_test
 	@echo "== allocator misuse must abort (status 134)"
@@ -44,6 +52,14 @@ run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test
 	    echo "== $$t (S3 FILEIO ABI)"; \
 	    (cd $(OUT) && NXC_TEST_FILEIO=1 ./$$t 2>&1); \
 	done
+ifeq ($(NXCXX_AVAILABLE),1)
+	@echo "== cxx_runtime_test (C++20 library on nxlibc, sdk/cxx)"
+	@(cd $(OUT) && ./cxx_runtime_test 2>&1)
+	@echo "== cxx_rbtree_test (std::map/std::set tree, sdk/cxx/src/tree.cc)"
+	@(cd $(OUT) && ./cxx_rbtree_test 2>&1)
+else
+	@echo "== SKIP cxx_runtime_test, cxx_rbtree_test: no g++ 15 (sdk/cxx needs libstdc++ 15)"
+endif
 	@echo "nxlibc host tests: ALL PASS"
 
 lib:
@@ -95,3 +111,14 @@ $(OUT)/nx_math.o: lib
 
 $(OUT)/libc_math_test: libc_math_test.c $(OUT)/nx_math.o
 	$(CC) -std=gnu11 -O1 -Wall -Wextra -fno-pie -no-pie -o $@ $< $(OUT)/nx_math.o -lm
+
+# C++ runtime (sdk/cxx): the C++20 standard library on nxlibc and libnxcxx,
+# with the same syscall shim as the C tests.
+$(OUT)/cxx_%.o: cxx_%.cc nxcxx-libs
+	@mkdir -p $(OUT)
+	$(CXX) $(NXCXX_CXXFLAGS) -O1 -Wall -Wextra -c $< -o $@
+
+$(OUT)/cxx_%: $(OUT)/cxx_%.o $(OUT)/libc_host_sys.o $(OUT)/libnxc_host.a nxcxx-libs
+	$(LD) -nostdlib -static -no-pie -z noexecstack -T $(LIBC)/crt/nxapp.ld \
+	      -o $@ $(OUT)/libc_host_sys.o $< \
+	      --start-group $(NXCXX_LIB) $(OUT)/libnxc_host.a $(NXCXX_LIBGCC) --end-group

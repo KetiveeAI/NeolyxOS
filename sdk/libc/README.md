@@ -68,11 +68,18 @@ the Beta ABI batch: `docs/sdk/proposals/nxlibc-public-headers.md`).
 | `time.h` | `time`, `clock`, `difftime`, `mktime`, `gmtime(_r)`, `localtime(_r)`, `strftime`, `asctime`, `ctime`, `timespec_get` |
 | `nx/sys.h` | `nxsys_*`: one function per registered syscall, the kernel structures (`nxsys_*_t`), syscall numbers (`NXSYS_*`), ABI flags |
 | `nx/libc.h` | nxlibc extras: `nxc_version`, heap statistics and checks, `nxc_debugf` (print to the kernel log) |
+| `nx/thread.h` | threads, mutexes, condition variables, once, thread-specific storage (user-level, cooperative until the kernel has threads) |
+| `nx/cdefs.h` | `restrict`/`_Noreturn`/`_Static_assert` spellings for C and C++ (every header is valid C++) |
+| `locale.h` | the `"C"` locale only |
+| `wchar.h` | `mbstate_t`, `wint_t`, `WEOF` (no wide functions yet) |
 
-Not provided: wide characters and multibyte conversion (`wchar.h`,
-`uchar.h`, `mblen`...), `locale.h`, `signal.h`, threads, `complex.h`,
-`fenv.h`, `tmpfile`/`tmpnam`. `system()` reports `ENOSYS` until there is a
-shell to run.
+Also: `mblen`, `mbtowc`, `wctomb`, `mbstowcs`, `wcstombs` for the one-byte
+"C" locale, `tmpfile()` (a `/tmp` file removed on close), and
+`__cxa_atexit`/`__cxa_finalize`/`__dso_handle` for C++ static destructors.
+
+Not provided: wide-character functions, `uchar.h`, `signal.h`, `complex.h`,
+`fenv.h`, `tmpnam`. `system()` reports `ENOSYS` until there is a shell to
+run. C++ programs use `sdk/cxx` on top of nxlibc.
 
 ## How it behaves on NeolyxOS
 
@@ -100,6 +107,17 @@ and fail with `ENOSYS` when it is missing. They never guess.
 **Files.** Paths are at most 255 bytes (`FILENAME_MAX` 256), and a
 process can have 16 files open (`FOPEN_MAX`). Apps may write only under
 `/tmp`, `/Users` and `/home` (the kernel's System Integrity Protection).
+
+**Threads.** `nx/thread.h` runs every thread of a process on its one
+kernel thread (NeolyxOS has no kernel threads yet): threads switch only
+when they block in that API or yield, a blocking syscall stops them all,
+and `errno` is saved per thread. Programs must still lock correctly; the
+API keeps its contract when kernel threads arrive.
+
+**Exit.** `exit()` runs the calling thread's thread-specific and
+`thread_local` destructors, then `atexit` and `__cxa_atexit` handlers in
+reverse order of registration (no limit on their number), flushes and
+closes every stream.
 
 **Memory.** `malloc` and friends use a heap on the kernel's `brk` (64 MB per
 process today). Every block carries a checked header: freeing a pointer
@@ -144,6 +162,8 @@ calls. No host C library is linked into them.
 | `libc_math_test` | accuracy and ISO special cases (host program, long double reference) |
 | `libc_time_test` | calendar against an independent implementation, `mktime` normalisation, `strftime` |
 | `libc_misc_test` | strings, ctype, qsort, strtol, setjmp, atexit |
+| `libc_thread_test` | threads, mutex hand-off order, timed locks, condition variables, once, keys, thread exit destructors, emulated TLS, 255 threads, producer/consumer stress |
+| `cxx_runtime_test`, `cxx_rbtree_test` | the C++ SDK (`sdk/cxx`); skipped without g++ 15 |
 
 On NeolyxOS: `tests/userland/libctest` (install as `/apps/libctest`)
 prints `[LIBCTEST] RESULT: PASS`; `examples/hello` and

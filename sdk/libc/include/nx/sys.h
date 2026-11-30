@@ -35,6 +35,8 @@
 #ifndef NXLIBC_NX_SYS_H
 #define NXLIBC_NX_SYS_H
 
+#include <nx/cdefs.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -160,7 +162,7 @@ uint16_t nxsys_abi_flags(void);                 /* 0 if abi.query failed */
 #define NXSYS_ARGV_MAX       16     /* arguments the kernel copies (PROCESS_ARGV_MAX) */
 #define NXSYS_ARG_LEN        256    /* bytes per argument, with the NUL (PROCESS_ARG_LEN) */
 
-_Noreturn void nxsys_exit(int code);
+__NXC_NORETURN void nxsys_exit(int code);
 long     nxsys_sleep(uint32_t ms);
 uint64_t nxsys_time(void);                      /* milliseconds since boot */
 long     nxsys_yield(void);
@@ -530,18 +532,18 @@ long nxsys_net_if_list(nxsys_net_if_info_t *buf, uint32_t cap, uint32_t elem_siz
 long nxsys_call(long num, long a1, long a2, long a3, long a4, long a5);
 
 /* Layout checks: these layouts are part of the kernel ABI */
-_Static_assert(sizeof(nxsys_abi_info_t) == 24, "nxsys_abi_info_t");
-_Static_assert(sizeof(nxsys_stat_t) == 56, "nxsys_stat_t");
-_Static_assert(sizeof(nxsys_dirent_t) == 280, "nxsys_dirent_t");
-_Static_assert(sizeof(nxsys_sockaddr_in_t) == 16, "nxsys_sockaddr_in_t");
-_Static_assert(sizeof(nxsys_fb_info_t) == 40, "nxsys_fb_info_t");
-_Static_assert(sizeof(nxsys_input_event_t) == 16, "nxsys_input_event_t");
-_Static_assert(sizeof(nxsys_fb_rect_t) == 16, "nxsys_fb_rect_t");
-_Static_assert(sizeof(nxsys_rtc_time_t) == 8, "nxsys_rtc_time_t");
-_Static_assert(sizeof(nxsys_chan_msg_t) == 32, "nxsys_chan_msg_t");
-_Static_assert(sizeof(nxsys_wait_item_t) == 16, "nxsys_wait_item_t");
-_Static_assert(sizeof(nxsys_mem_stats_t) == 80, "nxsys_mem_stats_t");
-_Static_assert(sizeof(nxsys_net_if_info_t) == 120, "nxsys_net_if_info_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_abi_info_t) == 24, "nxsys_abi_info_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_stat_t) == 56, "nxsys_stat_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_dirent_t) == 280, "nxsys_dirent_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_sockaddr_in_t) == 16, "nxsys_sockaddr_in_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_fb_info_t) == 40, "nxsys_fb_info_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_input_event_t) == 16, "nxsys_input_event_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_fb_rect_t) == 16, "nxsys_fb_rect_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_rtc_time_t) == 8, "nxsys_rtc_time_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_chan_msg_t) == 32, "nxsys_chan_msg_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_wait_item_t) == 16, "nxsys_wait_item_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_mem_stats_t) == 80, "nxsys_mem_stats_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_net_if_info_t) == 120, "nxsys_net_if_info_t");
 
 #ifdef __cplusplus
 }

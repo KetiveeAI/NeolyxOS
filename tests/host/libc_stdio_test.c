@@ -246,8 +246,29 @@ static void test_std_streams(void) {
     CHECK(puts("") >= 0);
 }
 
+/* tmpfile: a working read/write stream, removed by fclose */
+static void test_tmpfile(void) {
+    FILE *f = tmpfile();
+    CHECK(f != NULL);
+    if (!f) return;
+    CHECK(fputs("scratch data", f) >= 0);
+    rewind(f);
+    char buf[32] = { 0 };
+    CHECK(fgets(buf, sizeof(buf), f) != NULL);
+    CHECK_STR(buf, "scratch data");
+    FILE *g = tmpfile();
+    CHECK(g != NULL && g != f);
+    CHECK_INT(fclose(f), 0);
+    if (g) CHECK_INT(fclose(g), 0);
+    /* the names are unique per call; a third one still works */
+    FILE *h = tmpfile();
+    CHECK(h != NULL);
+    if (h) CHECK_INT(fclose(h), 0);
+}
+
 int main(void) {
     test_write_read();
+    test_tmpfile();
     test_modes();
     test_rename_remove();
     test_big_file();

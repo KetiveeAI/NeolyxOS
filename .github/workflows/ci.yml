@@ -61,6 +61,8 @@ jobs:
       - name: Build everything
         env:
           REOX_ROOT: ${{ github.workspace }}/.reox
+          # C++ apps (sdk/cxx) need g++ 15; Ubuntu 24.04 has GCC 13
+          NX_SKIP_CXX_APPS: "1"
         run: ./build_all.sh --werror
       - name: Build the boot image
         run: ./rebuild_image.sh

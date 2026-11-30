@@ -67,11 +67,19 @@ TESTS=(
     nettest:240 tlstest:240
     wintest:300 nxwtest:300
     nxgpudemo:300
+    cxxhello:300
     "nxuitest:300:window open: click the buttons"
     memprobe:60
     "cpuhog:120:kloops in 20 s"
     "memstress:600:[MEMSTRESS] done:"
     memprobe:60
+)
+
+# Keyboard and pointer input for tests that need it (qemu_run.sh --input).
+# cxxhello: three keys and a click in its window (centred under the
+# pointer), then a click on its close button (209,-200 from there).
+INPUTS=(
+    "cxxhello:[CXXHELLO] ready for input:sendkey h;sendkey i;sendkey x;mouse_move 12 8;mouse_button 1;mouse_button 0;mouse_move 100 -100;mouse_move 109 -100;mouse_button 1;mouse_button 0"
 )
 
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -155,6 +163,7 @@ for p in $PROFILES; do
         for x in $SKIP_TESTS; do [ "${t%%:*}" = "$x" ] && skip=1; done
         [ $skip -eq 0 ] && args+=(--run "$t")
     done
+    for i in "${INPUTS[@]}"; do args+=(--input "$i"); done
     log "VM profile $p: $cpus vCPU, $mem"
     if scripts/qemu_run.sh "${args[@]}" > "$OUT/vm-$p.log" 2>&1; then vm=PASS; else vm=FAIL; STATUS=1; fi
     s="$dir/summary.txt"
