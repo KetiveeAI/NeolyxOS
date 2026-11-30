@@ -1,79 +1,204 @@
-# NeolyxOS Package Format Specification (.nxpkg)
+# NeolyxOS Application Package Format (.nxpkg)
 
-Version: 1.0
+Format version: 2
 
-## Overview
+Reference implementation: `sdk/nxpkg/` (freestanding C, shared by the build
+host and NeolyxOS). Host tool: `sdk/tools/nxpkg/`. Tests:
+`tests/host/nxpkg_test.c`.
 
-`.nxpkg` is the official package format for distributing NeolyxOS applications.
+## Names
 
-## File Extension Convention
+Each name means one thing.
 
-| Extension | Use                           |
-| --------- | ----------------------------- |
-| `.nxpkg`  | Distributable package archive |
-| `.app/`   | Installed application bundle  |
-| `.npa`    | Package manifest (JSON)       |
+| Name                     | Meaning                                                    |
+| ------------------------ | ---------------------------------------------------------- |
+| `Name.app/`              | Application bundle: a folder with the program and its files |
+| `manifest.npa`           | The JSON manifest at the top of a bundle                    |
+| `.npa`                   | Manifest files only. It is never an archive                 |
+| `.nxpkg`                 | One file that carries a whole bundle, for distribution      |
+| `/Applications/Name.app` | Where an installed bundle lives                             |
+| `/apps`                  | Test and system programs shipped in the image, not bundles  |
 
-## Binary Format
+The kernel's older "NPA1" archive (`kernel/src/fs/npa_archive.c`,
+`kernel/src/core/npa_manager.c`) is not this format and is not used for
+applications. It is kept until its callers are moved.
+
+## Bundle layout
 
 ```
-Offset 0x00: Header (16 bytes)
-├── magic[4]      = "NXPK"
-├── version[2]    = 0x0001
-├── flags[2]      = Reserved
-├── manifest_off  = Offset to manifest.npa
-└── payload_off   = Offset to ZIP payload
-
-Offset manifest_off: Manifest
-├── size[4]       = JSON length
-└── data[size]    = manifest.npa content
-
-Offset payload_off: Payload
-└── data[...]     = ZIP-compressed .app directory
+Name.app/
+├── manifest.npa        required
+├── bin/<program>       required, named by "binary"
+├── resources/          optional: icons, themes, data
+├── lib/                optional
+├── LICENSE             optional
+└── README.md           optional
 ```
+
+A package carries exactly these parts: `manifest.npa`, the program, the
+icon, everything under `resources/` and `lib/`, and `LICENSE` and
+`README.md` when present. Sources, build output and tests are not packaged.
+Hidden files are skipped. Symbolic links are refused.
 
 ## Manifest (manifest.npa)
 
+A JSON object. Fields the system does not know are allowed and ignored.
+
+| Field         | Required | Rule                                                        |
+| ------------- | -------- | ----------------------------------------------------------- |
+| `name`        | yes      | 1-63 characters: letters, digits, space, `.`, `_`, `-`       |
+| `version`     | yes      | `MAJOR.MINOR.PATCH`, digits only                             |
+| `bundle_id`   | yes      | Reverse-DNS, at least three parts of `[a-z0-9-]`             |
+| `category`    | yes      | One of the categories below                                  |
+| `binary`      | yes      | Path of the program inside the bundle                        |
+| `permissions` | yes      | Array of permission names below; may be empty                |
+| `icon`        | no       | Path of the icon inside the bundle                           |
+| `language`    | no       | Source language, for example `reox` or `c`                   |
+
+Paths are relative, use `/`, and have no empty, `.` or `..` part, no
+backslash, no colon and no control character. The manifest is at most 64 KB.
+A field may appear once. Escape sequences are not allowed in the fields
+above.
+
 ```json
 {
-  "name": "AppName",
-  "version": "1.0.0",
-  "bundle_id": "com.developer.appname",
+  "name": "Calculator",
+  "version": "2.0.0",
+  "bundle_id": "com.neolyx.calculator",
   "category": "Utilities",
-  "author": "Developer Name",
-  "description": "Application description",
-  "binary": "bin/appname",
-  "icon": "resources/icon.nxi",
-  "size": 4200000,
-  "permissions": ["filesystem.read", "network"]
+  "language": "reox",
+  "binary": "bin/calculator",
+  "icon": "resources/calculator.nxi",
+  "permissions": []
 }
 ```
 
-## Permissions
+### Categories
 
-| Permission         | Description            |
-| ------------------ | ---------------------- |
-| `filesystem.read`  | Read user files        |
-| `filesystem.write` | Write user files       |
-| `network`          | Network access         |
-| `camera`           | Camera access          |
-| `microphone`       | Microphone access      |
-| `location`         | Location services      |
-| `bluetooth`        | Bluetooth access       |
-| `system.registry`  | Modify system registry |
+`Utilities`, `System`, `Games`, `Productivity`, `Development`, `Graphics`,
+`Media`
+
+### Permissions
+
+| Permission          | Description                 |
+| ------------------- | --------------------------- |
+| `filesystem.read`   | Read user files             |
+| `filesystem.write`  | Write user files            |
+| `filesystem.delete` | Delete user files           |
+| `storage.volumes`   | See and manage disk volumes |
+| `network`           | Network access              |
+| `camera`            | Camera access               |
+| `microphone`        | Microphone access           |
+| `location`          | Location services           |
+| `bluetooth`         | Bluetooth access            |
+| `clipboard`         | Read and write the clipboard |
+| `process.spawn`     | Start other programs        |
+| `pty.create`        | Create a terminal session   |
+| `pty.read`          | Read from a terminal session |
+| `pty.write`         | Write to a terminal session |
+| `system.registry`   | Modify the system registry  |
+
+A name outside this table is an error. These names are declarations: the
+system does not enforce them yet.
+
+## Binary format
+
+All integers are little-endian. The sections follow each other with no gap.
+
+```
++--------------------+ 0
+| header (48 bytes)  |
++--------------------+ manifest_off = 48
+| manifest.npa bytes |
++--------------------+ table_off
+| file entries       |  file_count * 272 bytes, sorted by path
++--------------------+ data_off
+| file data          |  concatenated in table order
++--------------------+ total_size
+```
+
+### Header (48 bytes)
+
+| Offset | Type | Field         | Value                                    |
+| ------ | ---- | ------------- | ---------------------------------------- |
+| 0      | 4    | magic         | `NXPK`                                   |
+| 4      | u16  | version       | 2                                        |
+| 6      | u16  | flags         | 0. No flag is defined in this version    |
+| 8      | u32  | header_size   | 48                                       |
+| 12     | u32  | total_size    | Size of the whole package                |
+| 16     | u32  | manifest_off  | 48                                       |
+| 20     | u32  | manifest_size | 1 to 65536                               |
+| 24     | u32  | table_off     | manifest_off + manifest_size             |
+| 28     | u32  | file_count    | 0 to 4096                                |
+| 32     | u32  | data_off      | table_off + file_count * 272             |
+| 36     | u32  | data_size     | total_size - data_off                    |
+| 40     | u32  | meta_crc      | CRC-32 of the manifest, then the table   |
+| 44     | u32  | header_crc    | CRC-32 of header bytes 0 to 43           |
+
+### File entry (272 bytes)
+
+| Offset | Type | Field    | Value                                   |
+| ------ | ---- | -------- | --------------------------------------- |
+| 0      | 256  | path     | NUL-terminated, zero padded             |
+| 256    | u32  | offset   | From data_off                           |
+| 260    | u32  | size     |                                         |
+| 264    | u32  | crc32    | CRC-32 of the file contents             |
+| 268    | u16  | mode     | 0 = data file, 1 = executable program   |
+| 270    | u16  | reserved | 0                                       |
+
+CRC-32 is the IEEE 802.3 one (as in zlib). It detects damage; it is not a
+signature and gives no protection against a deliberately altered package.
+
+### What a reader must refuse
+
+- A wrong magic, a version other than 2, a non-zero flag
+- A header, manifest or table that fails its checksum
+- Any offset or size outside the file, any gap or overlap between sections
+- A path that breaks the path rules, paths not in strictly ascending byte
+  order (so duplicates are impossible), a path field with non-zero padding
+- File data that is not contiguous in table order, or an unknown mode
+- Before using a file's contents: contents that fail their CRC-32
+- A package whose `manifest.npa` entry differs from the manifest section,
+  or that lacks the program named by `binary` (which must be executable)
+  or the icon named by `icon`
+
+### Reproducibility
+
+The writer stores no time stamps and no host details and sorts files by
+path. Equal bundles give byte-identical packages.
+
+## Version history
+
+- **2**: this document. File table with a checksum per file, no
+  compression.
+- **1**: header followed by a "ZIP payload". Never implemented
+  consistently; no version 1 package exists. Readers refuse it.
+
+Compression and signatures are not part of version 2. Each would be added
+as a new version or a defined flag.
 
 ## Tools
 
-- `nxpkg-pack` - Create .nxpkg from .app
-- `Installer.app` - Install .nxpkg to system
-
-## CLI Integration
-
 ```bash
-sys pkg install app.nxpkg    # Install package
-sys pkg remove bundle_id     # Uninstall
-pkg info app.nxpkg           # Show manifest
+make app-check                              # in an app that includes sdk/package.mk
+make app-package                            # writes build/Name.nxpkg and verifies it
+
+sdk/tools/nxpkg/nxpkg check  Name.app
+sdk/tools/nxpkg/nxpkg pack   Name.app -o Name.nxpkg
+sdk/tools/nxpkg/nxpkg verify Name.nxpkg
+sdk/tools/nxpkg/nxpkg info   Name.nxpkg
+sdk/tools/nxpkg/nxpkg list   Name.nxpkg
+sdk/tools/nxpkg/nxpkg unpack Name.nxpkg -d DIR    # writes DIR/Name.app/
 ```
+
+## Not done yet
+
+- Installing a package on NeolyxOS itself. `Installer.app` still reads the
+  version 1 header and does not extract files; it has to move to
+  `sdk/nxpkg/`.
+- The app drawer and dock do not read `/Applications/Name.app` bundles yet;
+  the image ships bare programs in `/apps`.
+- Permissions are declared but not enforced.
 
 ---
 

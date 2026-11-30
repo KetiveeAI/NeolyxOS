@@ -3,6 +3,12 @@
  * 
  * High-level package management: install, remove, list, search, verify.
  * Works with NXFS filesystem for package storage.
+ *
+ * LEGACY NAME: this manager and its "NPA1" archive predate the application package format.
+ * Applications are distributed as .nxpkg files (System/Library/Specs/nxpkg.md,
+ * reference code in sdk/nxpkg/), and ".npa" now means only the JSON manifest
+ * inside a bundle (manifest.npa). Do not build new features on this archive;
+ * it is kept until its callers are moved and will then be renamed or removed.
  * 
  * Package Database Location: /System/packages.db
  * Package Install Path:      /apps/packages/<name>/

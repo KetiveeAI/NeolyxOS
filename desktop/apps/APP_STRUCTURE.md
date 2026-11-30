@@ -36,6 +36,11 @@ AppName.app/
 
 ## Manifest Format (manifest.npa)
 
+> The rules for `manifest.npa` (required fields, categories, permission names) and the
+> `.nxpkg` package format are in `System/Library/Specs/nxpkg.md`. Check a bundle with
+> `make app-check` (apps that include `sdk/package.mk`) or `sdk/tools/nxpkg/nxpkg check Name.app`.
+> The manifest must be JSON; the example below shows the common fields.
+
 ```json
 {
     "name": "AppName",
