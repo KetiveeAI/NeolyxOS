@@ -23,7 +23,7 @@
 #
 # Usage: scripts/regression.sh [--out DIR] [--profiles "low normal"]
 #                              [--skip-build] [--skip "test ..."]
-#   --skip   leave tests out, for example "nettest" on a host without
+#   --skip   leave tests out, for example "nettest tlstest" on a host without
 #            outside DNS; skipped tests are listed in the report
 # Exit status: 0 when everything passed, 1 otherwise.
 #
@@ -64,7 +64,7 @@ log() { echo "[REGRESSION] $*"; }
 TESTS=(
     memprobe:60
     fdtest:120 shmtest:120 ipc_test:120 fbtest:120 classtest:300
-    nettest:240
+    nettest:240 tlstest:240
     wintest:300 nxwtest:300
     nxgpudemo:300
     "nxuitest:300:window open: click the buttons"
