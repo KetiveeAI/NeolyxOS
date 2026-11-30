@@ -9,6 +9,8 @@
 #include "net/netinfra.h"
 #include "net/tcpip.h"
 #include "mm/kheap.h"
+#include "core/syscall.h"   /* errno values */
+#include "core/nx_sock.h"
 
 /* ============ External Dependencies ============ */
 
@@ -339,17 +341,93 @@ int dns_add_server(ipv4_addr_t address, int priority) {
 }
 
 /*
- * Resolve an A record. Asks the DNS servers DHCP gave the default
- * interface, then any configured with netinfra (dns_servers list), each
- * twice with a 2 s timeout. Returns 0 and the address in *result, or -1.
+ * DNS stub resolver (A records), behind net.resolve (134) and
+ * dns_resolve(). Spec: docs/desktop/proposals/net.md, "net.resolve".
+ *
+ *   - Asks the servers DHCP gave the default interface, then the static
+ *     ones (dns_servers), 2 tries each, inside one time budget.
+ *   - Every query has a random id and goes out from a random port; a
+ *     reply counts only if it comes from the server's address and port 53,
+ *     carries the id and repeats the question byte for byte.
+ *   - Up to NX_RESOLVE_MAX_ADDRS addresses per name are cached for their
+ *     record TTL (at most 1 hour) in DNS_CACHE_SIZE entries. Failures are
+ *     not cached.
+ *   - Returns the number of addresses, or -ENETUNREACH (no configured
+ *     interface), -ENOENT (no such name, or no A record), -ETIMEDOUT (no
+ *     server answered), -EIO (every server failed), -EINVAL (bad name).
  * Must not be called on the network input path.
  */
-#define DNS_TIMEOUT_MS  2000u
-#define DNS_TRIES       2
+#define DNS_TRY_TIMEOUT_MS  2000u
+#define DNS_TRIES           2
+#define DNS_CACHE_SIZE      32
+#define DNS_TTL_MAX_S       3600u
 
-static int dns_build_query(const char *hostname, uint16_t txid, uint8_t *q, int cap) {
+typedef struct {
+    char        name[NX_RESOLVE_MAX_NAME + 1];   /* lower case, no trailing dot */
+    uint8_t     count;
+    ipv4_addr_t addrs[NX_RESOLVE_MAX_ADDRS];
+    uint64_t    expires_ms;                       /* 0 = empty */
+} dns_cache_entry_t;
+
+static dns_cache_entry_t dns_cache[DNS_CACHE_SIZE];
+
+/*
+ * Check a host name and copy it, lower-cased and without a trailing dot,
+ * into out (NX_RESOLVE_MAX_NAME + 1 bytes). Labels are 1-63 bytes of
+ * A-Z a-z 0-9 '-', not starting or ending with '-'. Returns the length
+ * or -EINVAL.
+ */
+int dns_normalize_name(const char *in, uint32_t len, char *out) {
+    if (!in || !out) return -EINVAL;
+    if (len > 0 && in[len - 1] == '.') len--;
+    if (len == 0 || len > NX_RESOLVE_MAX_NAME) return -EINVAL;
+
+    uint32_t label = 0;
+    for (uint32_t i = 0; i < len; i++) {
+        char c = in[i];
+        if (c == '.') {
+            if (label == 0 || out[i - 1] == '-') return -EINVAL;
+            label = 0;
+        } else {
+            int alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9');
+            if (!alnum && c != '-') return -EINVAL;
+            if (c == '-' && label == 0) return -EINVAL;
+            if (++label > 63) return -EINVAL;
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        }
+        out[i] = c;
+    }
+    if (label == 0 || out[len - 1] == '-') return -EINVAL;
+    out[len] = '\0';
+    return (int)len;
+}
+
+/* "a.b.c.d" with each part 0-255 and no leading zeros beyond "0" */
+static int dns_parse_literal(const char *name, ipv4_addr_t *out) {
+    int part = 0, digits = 0;
+    uint32_t v = 0;
+    for (const char *p = name; ; p++) {
+        if (*p >= '0' && *p <= '9') {
+            if (digits > 0 && v == 0) return 0;     /* leading zero */
+            v = v * 10 + (uint32_t)(*p - '0');
+            if (++digits > 3 || v > 255) return 0;
+        } else if (*p == '.' || *p == '\0') {
+            if (digits == 0 || part > 3) return 0;
+            out->bytes[part++] = (uint8_t)v;
+            v = 0;
+            digits = 0;
+            if (*p == '\0') break;
+        } else {
+            return 0;
+        }
+    }
+    return part == 4;
+}
+
+static int dns_build_query(const char *name, uint16_t txid, uint8_t *q, int cap) {
     int pos = 0;
-    if (cap < 12 + 2 + 4) return -1;
+    if (cap < 12 + NX_RESOLVE_MAX_NAME + 2 + 4) return -1;
     q[pos++] = (uint8_t)(txid >> 8);
     q[pos++] = (uint8_t)txid;
     q[pos++] = 0x01;    /* RD */
@@ -357,31 +435,15 @@ static int dns_build_query(const char *hostname, uint16_t txid, uint8_t *q, int 
     q[pos++] = 0x00; q[pos++] = 0x01;   /* QDCOUNT 1 */
     for (int i = 0; i < 6; i++) q[pos++] = 0;
 
-    const char *p = hostname;
-    int total = 0;
+    const char *p = name;
     while (*p) {
         const char *dot = p;
-        int label_len = 0;
-        while (*dot && *dot != '.') {
-            char c = *dot;
-            int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                     (c >= '0' && c <= '9') || c == '-' || c == '_';
-            if (!ok) return -1;
-            dot++;
-            label_len++;
-        }
-        if (label_len == 0 || label_len > 63) return -1;
-        total += label_len + 1;
-        if (total > 253 || pos + label_len + 1 + 5 > cap) return -1;
+        while (*dot && *dot != '.') dot++;
+        int label_len = (int)(dot - p);
         q[pos++] = (uint8_t)label_len;
         for (int i = 0; i < label_len; i++) q[pos++] = (uint8_t)p[i];
-        p = dot;
-        if (*p == '.') {
-            p++;
-            if (*p == '\0') break;  /* trailing dot */
-        }
+        p = (*dot == '.') ? dot + 1 : dot;
     }
-    if (total == 0) return -1;
     q[pos++] = 0x00;
     q[pos++] = 0x00; q[pos++] = 0x01;   /* QTYPE A */
     q[pos++] = 0x00; q[pos++] = 0x01;   /* QCLASS IN */
@@ -401,98 +463,217 @@ static int dns_skip_name(const uint8_t *r, int len, int pos) {
     return -1;
 }
 
-static int dns_parse_a(const uint8_t *r, int len, uint16_t txid, ipv4_addr_t *out) {
-    if (len < 12) return -1;
-    if (r[0] != (uint8_t)(txid >> 8) || r[1] != (uint8_t)txid) return -1;
-    if (!(r[2] & 0x80)) return -1;                 /* not a response */
-    if ((r[3] & 0x0F) != 0) {
+/*
+ * Parse a reply to query q (qlen bytes). Returns the number of A
+ * addresses copied (> 0), -ENOENT, or -EIO. *ttl_s gets the smallest TTL.
+ * A records anywhere in the answer section count: recursive servers put
+ * the CNAME chain and its addresses there.
+ */
+static int dns_parse_reply(const uint8_t *r, int len, const uint8_t *q, int qlen,
+                           ipv4_addr_t *out, int cap, uint32_t *ttl_s) {
+    if (len < 12 || qlen < 12) return -EIO;
+    if (r[0] != q[0] || r[1] != q[1]) return -EIO;          /* id */
+    if (!(r[2] & 0x80) || (r[2] & 0x78) != 0) return -EIO;  /* response, opcode 0 */
+    int rcode = r[3] & 0x0F;
+    if (rcode == 3) return -ENOENT;                          /* NXDOMAIN */
+    if (rcode != 0) {
         serial_puts("[DNS] Server returned error code ");
-        serial_putc((char)('0' + (r[3] & 0x0F)));
+        serial_putc((char)('0' + (rcode % 10)));
         serial_puts("\n");
-        return -1;
+        return -EIO;
     }
     int qd = (r[4] << 8) | r[5];
     int an = (r[6] << 8) | r[7];
+    if (qd != 1) return -EIO;
 
-    int pos = 12;
-    for (int i = 0; i < qd; i++) {
-        pos = dns_skip_name(r, len, pos);
-        if (pos < 0 || pos + 4 > len) return -1;
-        pos += 4;
+    /* The question must come back exactly as asked */
+    int qbody = qlen - 12;
+    if (12 + qbody > len) return -EIO;
+    for (int i = 0; i < qbody; i++) {
+        if (r[12 + i] != q[12 + i]) return -EIO;
     }
+
+    int pos = 12 + qbody;
+    int count = 0;
+    uint32_t ttl_min = DNS_TTL_MAX_S;
     for (int i = 0; i < an; i++) {
         pos = dns_skip_name(r, len, pos);
-        if (pos < 0 || pos + 10 > len) return -1;
+        if (pos < 0 || pos + 10 > len) return count > 0 ? count : -EIO;
         uint16_t type = (uint16_t)((r[pos] << 8) | r[pos + 1]);
         uint16_t klass = (uint16_t)((r[pos + 2] << 8) | r[pos + 3]);
+        uint32_t ttl = ((uint32_t)r[pos + 4] << 24) | ((uint32_t)r[pos + 5] << 16) |
+                       ((uint32_t)r[pos + 6] << 8) | r[pos + 7];
         uint16_t rdlen = (uint16_t)((r[pos + 8] << 8) | r[pos + 9]);
         pos += 10;
-        if (pos + rdlen > len) return -1;
-        if (type == 1 && klass == 1 && rdlen == 4) {
-            for (int k = 0; k < 4; k++) out->bytes[k] = r[pos + k];
-            return 0;
+        if (pos + rdlen > len) return count > 0 ? count : -EIO;
+        if (type == 1 && klass == 1 && rdlen == 4 && count < cap) {
+            for (int k = 0; k < 4; k++) out[count].bytes[k] = r[pos + k];
+            count++;
+            if (ttl < ttl_min) ttl_min = ttl;
         }
         pos += rdlen;   /* CNAME and others: keep looking */
     }
-    return -1;
+    if (count == 0) return -ENOENT;                          /* no A record */
+    *ttl_s = ttl_min;
+    return count;
 }
 
-static int dns_ask(net_interface_t *iface, ipv4_addr_t server, const char *hostname,
-                   ipv4_addr_t *result) {
-    uint8_t query[300];
+/* One server, up to DNS_TRIES queries, within the deadline. */
+static int dns_ask(net_interface_t *iface, ipv4_addr_t server, const char *name,
+                   uint64_t deadline, ipv4_addr_t *out, int cap, uint32_t *ttl_s) {
+    uint8_t query[12 + NX_RESOLVE_MAX_NAME + 2 + 4];
     uint8_t resp[512];
+    int result = -ETIMEDOUT;
 
     for (int attempt = 0; attempt < DNS_TRIES; attempt++) {
+        uint64_t now = network_now_ms();
+        if (now >= deadline) break;
+        uint32_t wait = (uint32_t)(deadline - now);
+        if (wait > DNS_TRY_TIMEOUT_MS) wait = DNS_TRY_TIMEOUT_MS;
+
         uint16_t txid = (uint16_t)net_random32();
-        int qlen = dns_build_query(hostname, txid, query, sizeof(query));
-        if (qlen < 0) {
-            serial_puts("[DNS] Invalid host name\n");
-            return -1;
-        }
+        int qlen = dns_build_query(name, txid, query, sizeof(query));
+        if (qlen < 0) return -EINVAL;
+
         int n = net_udp_query(iface, server, PORT_DNS, query, (uint32_t)qlen,
-                              resp, sizeof(resp), DNS_TIMEOUT_MS);
+                              resp, sizeof(resp), wait);
+        if (n == -EBUSY) {          /* another lookup holds the query slot */
+            network_wait(5);
+            attempt--;
+            continue;
+        }
         if (n > 0) {
-            return dns_parse_a(resp, n, txid, result);
+            result = dns_parse_reply(resp, n, query, qlen, out, cap, ttl_s);
+            if (result > 0 || result == -ENOENT) return result;
+        } else if (n < 0) {
+            return n == -ENXIO ? -ENETUNREACH : n;
         }
     }
-    serial_puts("[DNS] No answer from ");
-    serial_ip(server);
-    serial_puts("\n");
-    return -1;
+    if (result == -ETIMEDOUT) {
+        serial_puts("[DNS] No answer from ");
+        serial_ip(server);
+        serial_puts("\n");
+    }
+    return result;
+}
+
+static dns_cache_entry_t *dns_cache_find(const char *name) {
+    uint64_t now = network_now_ms();
+    for (int i = 0; i < DNS_CACHE_SIZE; i++) {
+        dns_cache_entry_t *e = &dns_cache[i];
+        if (e->expires_ms == 0) continue;
+        if (now >= e->expires_ms) { e->expires_ms = 0; continue; }
+        if (ni_strcmp(e->name, name) == 0) return e;
+    }
+    return NULL;
+}
+
+static void dns_cache_put(const char *name, const ipv4_addr_t *addrs, int count,
+                          uint32_t ttl_s) {
+    if (ttl_s == 0 || count <= 0) return;
+    if (ttl_s > DNS_TTL_MAX_S) ttl_s = DNS_TTL_MAX_S;
+    dns_cache_entry_t *slot = &dns_cache[0];
+    for (int i = 0; i < DNS_CACHE_SIZE; i++) {
+        if (dns_cache[i].expires_ms == 0) { slot = &dns_cache[i]; break; }
+        if (dns_cache[i].expires_ms < slot->expires_ms) slot = &dns_cache[i];
+    }
+    ni_strcpy(slot->name, name, sizeof(slot->name));
+    slot->count = (uint8_t)count;
+    for (int i = 0; i < count; i++) slot->addrs[i] = addrs[i];
+    slot->expires_ms = network_now_ms() + (uint64_t)ttl_s * 1000u;
+}
+
+static void dns_log_result(const char *name, const ipv4_addr_t *addrs, int r,
+                           const char *how) {
+    serial_puts("[DNS] ");
+    serial_puts(name);
+    if (r > 0) {
+        serial_puts(" -> ");
+        serial_ip(addrs[0]);
+        if (r > 1) {
+            serial_puts(" (+");
+            serial_putc((char)('0' + (r - 1)));
+            serial_puts(")");
+        }
+        serial_puts(how);
+        serial_puts("\n");
+        return;
+    }
+    switch (r) {
+        case -ENOENT:      serial_puts(": no such name or no A record\n"); break;
+        case -ETIMEDOUT:   serial_puts(": no server answered\n"); break;
+        case -ENETUNREACH: serial_puts(": no configured interface\n"); break;
+        default:           serial_puts(": every server failed\n"); break;
+    }
+}
+
+int dns_resolve_all(const char *name_in, uint32_t name_len, ipv4_addr_t *out,
+                    int cap, uint32_t timeout_ms) {
+    char name[NX_RESOLVE_MAX_NAME + 1];
+    if (!out || cap < 1 || cap > NX_RESOLVE_MAX_ADDRS) return -EINVAL;
+    if (timeout_ms < 1 || timeout_ms > NX_RESOLVE_TIMEOUT_MAX) return -EINVAL;
+
+    /* A literal may arrive before validation would accept it as a name */
+    if (name_len > 0 && name_len <= 15) {
+        char lit[16];
+        uint32_t i;
+        for (i = 0; i < name_len; i++) lit[i] = name_in[i];
+        lit[i] = '\0';
+        if (dns_parse_literal(lit, &out[0])) return 1;
+    }
+    if (dns_normalize_name(name_in, name_len, name) < 0) return -EINVAL;
+    if (ni_strcmp(name, "localhost") == 0) {
+        out[0].bytes[0] = 127; out[0].bytes[1] = 0; out[0].bytes[2] = 0; out[0].bytes[3] = 1;
+        return 1;
+    }
+
+    dns_cache_entry_t *hit = dns_cache_find(name);
+    if (hit) {
+        int n = hit->count < cap ? hit->count : cap;
+        for (int i = 0; i < n; i++) out[i] = hit->addrs[i];
+        dns_log_result(name, out, n, " (cached)");
+        return n;
+    }
+
+    net_interface_t *iface = network_default_iface();
+    if (!iface) {
+        dns_log_result(name, out, -ENETUNREACH, "");
+        return -ENETUNREACH;
+    }
+
+    ipv4_addr_t found[NX_RESOLVE_MAX_ADDRS];
+    uint32_t ttl_s = 0;
+    uint64_t deadline = network_now_ms() + timeout_ms;
+    int r = -ETIMEDOUT;
+    int any_failed = 0;
+
+    for (int i = 0; i < iface->dns_count && i < 3 && r <= 0 && r != -ENOENT; i++) {
+        r = dns_ask(iface, iface->dns_servers[i], name, deadline, found,
+                    NX_RESOLVE_MAX_ADDRS, &ttl_s);
+        if (r == -EIO) any_failed = 1;
+    }
+    for (dns_server_t *d = dns_servers; d && r <= 0 && r != -ENOENT; d = d->next) {
+        if (network_now_ms() >= deadline) break;
+        r = dns_ask(iface, d->address, name, deadline, found, NX_RESOLVE_MAX_ADDRS, &ttl_s);
+        if (r == -EIO) any_failed = 1;
+    }
+    if (r == -ETIMEDOUT && any_failed) r = -EIO;
+
+    if (r > 0) {
+        dns_cache_put(name, found, r, ttl_s);
+        int n = r < cap ? r : cap;
+        for (int i = 0; i < n; i++) out[i] = found[i];
+        r = n;
+    }
+    dns_log_result(name, out, r, "");
+    return r;
 }
 
 int dns_resolve(const char *hostname, ipv4_addr_t *result) {
     if (!hostname || !result) return -1;
-
-    net_interface_t *iface = network_default_iface();
-    if (!iface) {
-        serial_puts("[DNS] No configured network interface\n");
-        return -1;
-    }
-
-    serial_puts("[DNS] Resolving ");
-    serial_puts(hostname);
-    serial_puts("\n");
-
-    for (int i = 0; i < iface->dns_count && i < 3; i++) {
-        if (dns_ask(iface, iface->dns_servers[i], hostname, result) == 0) goto resolved;
-    }
-    for (dns_server_t *d = dns_servers; d; d = d->next) {
-        if (dns_ask(iface, d->address, hostname, result) == 0) goto resolved;
-    }
-
-    serial_puts("[DNS] Could not resolve ");
-    serial_puts(hostname);
-    serial_puts("\n");
-    return -1;
-
-resolved:
-    serial_puts("[DNS] ");
-    serial_puts(hostname);
-    serial_puts(" -> ");
-    serial_ip(*result);
-    serial_puts("\n");
-    return 0;
+    uint32_t len = 0;
+    while (hostname[len] && len <= NX_RESOLVE_MAX_NAME + 1) len++;
+    return dns_resolve_all(hostname, len, result, 1, 8000) > 0 ? 0 : -1;
 }
 
 /* ============ Routing API ============ */

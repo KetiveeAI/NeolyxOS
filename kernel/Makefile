@@ -111,6 +111,10 @@ obj-y += task_port_protection.o
 
 # Network security (firewall / IDS)
 obj-y += firewall.o
+# Kernel CSPRNG (random.get, docs/kernel/proposals/random.md) and the
+# lib/nxcrypto primitives it uses, compiled with the kernel's flags
+obj-y += random.o
+obj-y += nxc_sha256.o nxc_sha512.o nxc_chacha20.o nxc_util.o
 # obj-y += ids.o  # TEMPORARILY DISABLED FOR DEBUG
 
 # Fault Tolerance Subsystem (kernel never crashes, never reboots)
@@ -174,6 +178,7 @@ obj-y += print.o
 obj-y += network_core.o
 obj-y += tcpip.o
 obj-y += netinfra.o
+obj-y += nx_sock.o
 obj-y += ethernet.o
 # wifi.o removed - already included as wifi_drv.o
 
@@ -552,11 +557,14 @@ print.o: src/drivers/print.c
 network_core.o: src/net/network.c
 	$(CC) $(CFLAGS) -c src/net/network.c -o network_core.o
 
-tcpip.o: src/net/tcpip.c
+tcpip.o: src/net/tcpip.c include/net/tcpip.h include/net/network.h include/core/nx_sock.h include/core/syscall.h include/security/random.h
 	$(CC) $(CFLAGS) -c src/net/tcpip.c -o tcpip.o
 
-netinfra.o: src/net/netinfra.c
+netinfra.o: src/net/netinfra.c include/net/tcpip.h include/net/network.h include/core/nx_sock.h include/core/syscall.h include/net/netinfra.h
 	$(CC) $(CFLAGS) -c src/net/netinfra.c -o netinfra.o
+
+nx_sock.o: src/net/nx_sock.c include/net/tcpip.h include/net/network.h include/core/nx_sock.h include/core/syscall.h include/net/netinfra.h
+	$(CC) $(CFLAGS) -c src/net/nx_sock.c -o nx_sock.o
 
 # Filesystem - NXFS
 nxfs.o: src/fs/nxfs.c
@@ -671,6 +679,15 @@ task_port_protection.o: src/security/task_port_protection.c include/security/tas
 # Network Security - Firewall with rate limiting, connection tracking
 firewall.o: src/security/firewall.c include/security/firewall.h
 	$(CC) $(CFLAGS) -I../config -c src/security/firewall.c -o firewall.o
+
+NXCRYPTO_DIR = ../lib/nxcrypto
+NXC_CFLAGS = $(CFLAGS) -O2 -mgeneral-regs-only -I$(NXCRYPTO_DIR)/include
+
+random.o: src/security/random.c include/security/random.h include/core/nx_random.h include/core/syscall.h
+	$(CC) $(NXC_CFLAGS) -c src/security/random.c -o random.o
+
+nxc_%.o: $(NXCRYPTO_DIR)/src/%.c
+	$(CC) $(NXC_CFLAGS) -c $< -o $@
 
 # Network Security - Intrusion Detection System
 ids.o: src/security/ids.c include/security/ids.h

@@ -9,10 +9,15 @@
  *     are processed by network_poll() (net/network.c) and syscalls run
  *     with interrupts masked, so no locks are needed. Code on the input
  *     path never waits for more input (network_in_input()).
- *   - TCP: active open (connect) with retransmission (go-back-N from the
- *     oldest unacknowledged byte), in-order receive, flow control from
- *     both windows, orderly close. Passive open (listen/accept) is not
- *     implemented: a SYN to any port gets RST.
+ *   - TCP: active open (connect, blocking or non-blocking) with
+ *     retransmission (go-back-N from the oldest unacknowledged byte on a
+ *     timeout, one segment after three duplicate ACKs), an RTO from
+ *     measured round trips (RFC 6298), out-of-order segments kept in the
+ *     receive buffer until the gap fills, flow control from both windows,
+ *     orderly close. Passive open (listen/accept) is not implemented: a
+ *     SYN to any port gets RST.
+ *   - Per-socket connect, send and receive timeouts (sock.setopt) and a
+ *     readiness wait over several sockets (sock.poll); core/nx_sock.h.
  *   - Sockets belong to the process that created them; other processes
  *     get -EBADF. A process's sockets are released when it exits.
  *   - No IP fragmentation or reassembly: fragments are dropped, and sends
@@ -42,8 +47,8 @@ extern void serial_putc(char c);
 #define IP_MAX_PAYLOAD          (ETH_MTU - IPV4_HEADER_LEN)     /* 1480 */
 #define UDP_MAX_PAYLOAD         (IP_MAX_PAYLOAD - UDP_HEADER_LEN)
 
-#define SOCK_MAX_TOTAL          64
-#define SOCK_MAX_PER_PROCESS    16
+#define SOCK_MAX_TOTAL          64          /* ~48 KB of buffers each (16 MB heap) */
+#define SOCK_MAX_PER_PROCESS    32
 #define UDP_RX_CAPACITY         8192u
 #define TCP_RX_CAPACITY         32768u
 #define TCP_TX_CAPACITY         16384u
@@ -51,11 +56,12 @@ extern void serial_putc(char c);
 #define TCP_MSS_LOCAL           (IP_MAX_PAYLOAD - TCP_HEADER_LEN)  /* 1460 */
 #define TCP_MSS_DEFAULT         536
 #define TCP_RTO_INITIAL_MS      1000u
+#define TCP_RTO_MIN_MS          300u
 #define TCP_RTO_MAX_MS          30000u
 #define TCP_SYN_RETRIES         4           /* ~1+2+4+8 s, then -ETIMEDOUT */
 #define TCP_DATA_RETRIES        8
-#define TCP_CONNECT_TIMEOUT_MS  16000u
-#define TCP_SEND_WAIT_MS        5000u
+#define TCP_CONNECT_TIMEOUT_MS  NX_SO_CONNECT_TIMEOUT_DEFAULT_MS
+#define TCP_SEND_WAIT_MS        NX_SO_SEND_TIMEOUT_DEFAULT_MS
 #define TCP_TIME_WAIT_MS        2000u       /* shortened 2*MSL for an end host */
 #define TCP_FIN_WAIT_2_MS       30000u
 
@@ -67,7 +73,6 @@ extern void serial_putc(char c);
 static socket_t *sockets = NULL;
 static int socket_count = 0;
 static int next_socket_fd = 3;  /* 0,1,2 reserved for stdin/stdout/stderr */
-static uint16_t next_ephemeral_port = EPHEMERAL_FIRST;
 static uint16_t ip_ident = 1;
 
 typedef struct {
@@ -384,13 +389,14 @@ int ip_send(net_interface_t *iface, ipv4_addr_t dst, uint8_t proto,
     if (broadcast) {
         for (int i = 0; i < 6; i++) dst_mac.bytes[i] = 0xFF;
     } else {
-        if (ip_is_zero(iface->ip)) return -ENXIO;          /* not configured yet */
+        if (ip_is_zero(iface->ip)) return -ENETUNREACH;    /* not configured yet */
         ipv4_addr_t next_hop = dst;
         if (!ip_same_subnet(iface, dst)) {
-            if (ip_is_zero(iface->gateway)) return -ENXIO; /* no route */
+            if (ip_is_zero(iface->gateway)) return -ENETUNREACH; /* no route */
             next_hop = iface->gateway;
         }
         int r = arp_resolve(iface, next_hop, &dst_mac);
+        if (r == -ETIMEDOUT) return -EHOSTUNREACH;          /* next hop silent */
         if (r != 0) return r;
     }
 
@@ -523,11 +529,18 @@ static int port_in_use(uint16_t port, int proto) {
     return 0;
 }
 
+/* Every ephemeral port is drawn at random (DNS and TCP spoofing
+ * resistance, docs/desktop/proposals/net.md); a linear scan from a random
+ * point is the fallback when the random draws keep hitting used ports. */
 static uint16_t alloc_ephemeral_port(int proto) {
     uint32_t range = EPHEMERAL_LAST - EPHEMERAL_FIRST + 1;
+    for (int tries = 0; tries < 32; tries++) {
+        uint16_t p = (uint16_t)(EPHEMERAL_FIRST + net_random32() % range);
+        if (!port_in_use(p, proto)) return p;
+    }
+    uint32_t start = net_random32() % range;
     for (uint32_t i = 0; i < range; i++) {
-        uint16_t p = next_ephemeral_port;
-        next_ephemeral_port = (p == EPHEMERAL_LAST) ? EPHEMERAL_FIRST : (uint16_t)(p + 1);
+        uint16_t p = (uint16_t)(EPHEMERAL_FIRST + (start + i) % range);
         if (!port_in_use(p, proto)) return p;
     }
     return 0;
@@ -561,7 +574,7 @@ int udp_send(socket_t *sock, const void *data, uint32_t len) {
     if (ip_is_zero(sock->remote_ip) || sock->remote_port == 0) return -EINVAL;
 
     if (!sock->iface) sock->iface = network_default_iface();
-    if (!sock->iface) return -ENXIO;
+    if (!sock->iface) return -ENETUNREACH;
     if (sock->local_port == 0) {
         sock->local_port = alloc_ephemeral_port(IP_PROTO_UDP);
         if (sock->local_port == 0) return -EBUSY;
@@ -725,8 +738,30 @@ static void tcp_send_reset(net_interface_t *iface, ipv4_header_t *ip, tcp_header
 }
 
 static void tcp_arm_timer(socket_t *s) {
-    if (s->rto_ms == 0) s->rto_ms = TCP_RTO_INITIAL_MS;
+    if (s->rto_ms == 0) s->rto_ms = s->rto_base_ms ? s->rto_base_ms : TCP_RTO_INITIAL_MS;
     s->rto_deadline_ms = network_now_ms() + s->rto_ms;
+}
+
+/* RFC 6298 estimator; called with one round-trip sample in ms */
+static void tcp_rtt_sample(socket_t *s, uint32_t r) {
+    if (r == 0) r = 1;
+    if (s->srtt_ms == 0) {
+        s->srtt_ms = r;
+        s->rttvar_ms = r / 2;
+    } else {
+        uint32_t diff = s->srtt_ms > r ? s->srtt_ms - r : r - s->srtt_ms;
+        s->rttvar_ms = (3 * s->rttvar_ms + diff) / 4;
+        s->srtt_ms = (7 * s->srtt_ms + r) / 8;
+    }
+    uint32_t var4 = 4 * s->rttvar_ms;
+    uint32_t rto = s->srtt_ms + (var4 > 10 ? var4 : 10);
+    if (rto < TCP_RTO_MIN_MS) rto = TCP_RTO_MIN_MS;
+    if (rto > TCP_RTO_MAX_MS) rto = TCP_RTO_MAX_MS;
+    s->rto_base_ms = rto;
+}
+
+static uint32_t tcp_rto_base(socket_t *s) {
+    return s->rto_base_ms ? s->rto_base_ms : TCP_RTO_INITIAL_MS;
 }
 
 /* Send whatever the windows allow, then a FIN if close() asked for one */
@@ -757,6 +792,11 @@ static void tcp_push(socket_t *s) {
         if (r < 0 && r != -EAGAIN) break;
         /* -EAGAIN: next hop not resolved yet; count it as sent and let
          * the retransmission timer resend it. */
+        if (!s->rtt_active && r >= 0) {
+            s->rtt_active = 1;
+            s->rtt_seq = s->seq_num + n;
+            s->rtt_start_ms = network_now_ms();
+        }
         s->seq_num += n;
         if (s->rto_deadline_ms == 0) tcp_arm_timer(s);
         if (r < 0) break;
@@ -770,7 +810,9 @@ static void tcp_push(socket_t *s) {
     }
 }
 
-static void tcp_set_closed(socket_t *s, const char *why) {
+/* End the connection. err: 0 for an orderly end, or ECONNREFUSED,
+ * ECONNRESET or ETIMEDOUT, which recv/send/connect then report. */
+static void tcp_set_closed(socket_t *s, int err, const char *why) {
     if (why) {
         serial_puts("[TCP] ");
         serial_endpoint(s->remote_ip, s->remote_port);
@@ -778,9 +820,15 @@ static void tcp_set_closed(socket_t *s, const char *why) {
         serial_puts(why);
         serial_puts("\n");
     }
+    if (err) {
+        s->rst_seen = 1;
+        if (s->sock_err == 0) s->sock_err = err;
+    }
     s->tcp_state = TCP_CLOSED;
     s->rto_deadline_ms = 0;
     s->connected = 0;
+    s->ooo_count = 0;
+    s->ooo_fin = 0;
 }
 
 static socket_t *tcp_find(ipv4_addr_t src, uint16_t sport, uint16_t dport) {
@@ -794,21 +842,29 @@ static socket_t *tcp_find(ipv4_addr_t src, uint16_t sport, uint16_t dport) {
     return NULL;
 }
 
+/* Error for send() on a socket that cannot send */
+static int tcp_send_error(socket_t *s) {
+    if (s->sock_err) return -s->sock_err;
+    if (!s->connect_started) return -ENOTCONN;
+    if (s->tcp_state == TCP_SYN_SENT) return -EAGAIN;
+    return -EPIPE;
+}
+
 int tcp_send(socket_t *sock, const void *data, uint32_t len) {
     if (!sock || sock->type != SOCK_STREAM) return -EINVAL;
-    if (sock->rst_seen) return -EPIPE;
     if (sock->tcp_state != TCP_ESTABLISHED && sock->tcp_state != TCP_CLOSE_WAIT) {
-        return sock->tcp_state == TCP_SYN_SENT ? -EAGAIN : -EPIPE;
+        return tcp_send_error(sock);
     }
     if (len == 0) return 0;
 
-    /* Wait (bounded) for room in the send buffer */
-    uint64_t deadline = network_now_ms() + TCP_SEND_WAIT_MS;
+    /* Wait (bounded by the send timeout; 0 never waits) for room */
+    uint64_t deadline = network_now_ms() + sock->send_timeout_ms;
     while (sock->tx_len >= sock->tx_capacity) {
         if (network_now_ms() >= deadline) return -EAGAIN;
         network_wait(2);
-        if (sock->rst_seen || (sock->tcp_state != TCP_ESTABLISHED &&
-                               sock->tcp_state != TCP_CLOSE_WAIT)) return -EPIPE;
+        if (sock->tcp_state != TCP_ESTABLISHED && sock->tcp_state != TCP_CLOSE_WAIT) {
+            return tcp_send_error(sock);
+        }
     }
 
     uint32_t room = sock->tx_capacity - sock->tx_len;
@@ -818,6 +874,117 @@ int tcp_send(socket_t *sock, const void *data, uint32_t len) {
 
     tcp_push(sock);
     return (int)n;
+}
+
+/* Bytes of out-of-order data stored past rx_len (the highest range end) */
+static uint32_t tcp_ooo_extent(socket_t *s) {
+    uint32_t ext = 0;
+    for (int i = 0; i < s->ooo_count; i++) {
+        uint32_t e = s->ooo_end[i] - s->ack_num;
+        if (e > ext) ext = e;
+    }
+    return ext;
+}
+
+static void tcp_ooo_remove(socket_t *s, int i) {
+    s->ooo_count--;
+    s->ooo_start[i] = s->ooo_start[s->ooo_count];
+    s->ooo_end[i] = s->ooo_end[s->ooo_count];
+}
+
+/*
+ * Keep a segment that starts past ack_num. Its bytes go to their final
+ * place in rx_buffer; the range list remembers what is there. Segments
+ * that do not fit the buffer, or would need a fifth separate range, are
+ * dropped (the peer retransmits them).
+ */
+static void tcp_ooo_store(socket_t *s, uint32_t seq, const uint8_t *data, uint32_t len,
+                          int fin) {
+    uint32_t off = seq - s->ack_num;           /* > 0 by the caller's check */
+    uint32_t room = s->rx_capacity - s->rx_len;
+    if (off >= room) return;
+    if (len > room - off) { len = room - off; fin = 0; }
+    if (len == 0 && !fin) return;
+
+    uint32_t start = seq, end = seq + len;
+    if (len) {
+        /* Merge with every range it overlaps or touches */
+        int merged = 0;
+        for (int i = 0; i < s->ooo_count; i++) {
+            if (seq_leq(start, s->ooo_end[i]) && seq_leq(s->ooo_start[i], end)) {
+                if (seq_lt(s->ooo_start[i], start)) start = s->ooo_start[i];
+                if (seq_lt(end, s->ooo_end[i])) end = s->ooo_end[i];
+                tcp_ooo_remove(s, i);
+                i--;
+                merged = 1;
+            }
+        }
+        if (!merged && s->ooo_count >= TCP_OOO_MAX) return;
+        tcpip_memcpy(s->rx_buffer + s->rx_len + off, data, len);
+        s->ooo_start[s->ooo_count] = start;
+        s->ooo_end[s->ooo_count] = end;
+        s->ooo_count++;
+    }
+    if (fin) {
+        s->ooo_fin = 1;
+        s->ooo_fin_seq = seq + len;
+    }
+}
+
+/* After ack_num advanced: absorb ranges that now continue the stream */
+static void tcp_ooo_advance(socket_t *s) {
+    int progress = 1;
+    while (progress) {
+        progress = 0;
+        for (int i = 0; i < s->ooo_count; i++) {
+            if (seq_leq(s->ooo_end[i], s->ack_num)) {      /* already covered */
+                tcp_ooo_remove(s, i);
+                progress = 1;
+                break;
+            }
+            if (seq_leq(s->ooo_start[i], s->ack_num)) {    /* continues the stream */
+                uint32_t n = s->ooo_end[i] - s->ack_num;
+                s->rx_len += n;
+                s->ack_num += n;
+                tcp_ooo_remove(s, i);
+                progress = 1;
+                break;
+            }
+        }
+    }
+}
+
+static void tcp_enter_fin(socket_t *s) {
+    s->ack_num++;
+    s->peer_fin = 1;
+    s->ooo_fin = 0;
+    switch (s->tcp_state) {
+        case TCP_ESTABLISHED:
+            s->tcp_state = TCP_CLOSE_WAIT;
+            break;
+        case TCP_FIN_WAIT_1:
+            s->tcp_state = TCP_CLOSING;
+            break;
+        case TCP_FIN_WAIT_2:
+            s->tcp_state = TCP_TIME_WAIT;
+            s->state_deadline_ms = network_now_ms() + TCP_TIME_WAIT_MS;
+            break;
+        default:
+            break;
+    }
+}
+
+/* Resend the first unacknowledged segment (fast retransmit) */
+static void tcp_resend_first(socket_t *s) {
+    uint32_t n = s->tx_len;
+    uint16_t mss = tcp_mss(s);
+    if (n > mss) n = mss;
+    if (n > 0) {
+        tcp_output(s, TCP_ACK | TCP_PSH, s->snd_una, s->tx_buffer, n);
+    } else if (s->fin_sent) {
+        tcp_output(s, TCP_FIN | TCP_ACK, s->snd_una, NULL, 0);
+    }
+    s->rtt_active = 0;      /* Karn: no sample across a retransmission */
 }
 
 void tcp_input(net_interface_t *iface, ipv4_header_t *ip, void *data, uint32_t len) {
@@ -853,10 +1020,7 @@ void tcp_input(net_interface_t *iface, ipv4_header_t *ip, void *data, uint32_t l
             return;
         }
         if (flags & TCP_RST) {
-            if (flags & TCP_ACK) {
-                s->rst_seen = 1;
-                tcp_set_closed(s, "connection refused");
-            }
+            if (flags & TCP_ACK) tcp_set_closed(s, ECONNREFUSED, "connection refused");
             return;
         }
         if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK)) {
@@ -873,12 +1037,17 @@ void tcp_input(net_interface_t *iface, ipv4_header_t *ip, void *data, uint32_t l
                 }
                 o += o[1];
             }
+            /* SYN round trip, if the SYN was never resent */
+            if (s->retries == 0) {
+                tcp_rtt_sample(s, (uint32_t)(network_now_ms() - s->rtt_start_ms));
+            }
+            s->rtt_active = 0;
             s->ack_num = seq + 1;
             s->snd_una = ack;
             s->snd_wnd = ntohs(tcp->window);
             s->tcp_state = TCP_ESTABLISHED;
             s->rto_deadline_ms = 0;
-            s->rto_ms = TCP_RTO_INITIAL_MS;
+            s->rto_ms = tcp_rto_base(s);
             s->retries = 0;
             tcp_output(s, TCP_ACK, s->seq_num, NULL, 0);
             serial_puts("[TCP] Connected to ");
@@ -896,8 +1065,7 @@ void tcp_input(net_interface_t *iface, ipv4_header_t *ip, void *data, uint32_t l
 
     if (flags & TCP_RST) {
         if (seq_leq(s->ack_num, seq) && seq_lt(seq, s->ack_num + (rcv_wnd ? rcv_wnd : 1))) {
-            s->rst_seen = 1;
-            tcp_set_closed(s, "connection reset by peer");
+            tcp_set_closed(s, ECONNRESET, "connection reset by peer");
         }
         return;
     }
@@ -910,14 +1078,14 @@ void tcp_input(net_interface_t *iface, ipv4_header_t *ip, void *data, uint32_t l
 
     if (flags & TCP_SYN) {
         /* SYN inside the connection: peer restarted; treat as reset */
-        s->rst_seen = 1;
-        tcp_set_closed(s, "unexpected SYN, connection aborted");
+        tcp_set_closed(s, ECONNRESET, "unexpected SYN, connection aborted");
         return;
     }
 
     if (!(flags & TCP_ACK)) return;
 
     /* ACK processing */
+    uint32_t old_wnd = s->snd_wnd;
     if (seq_lt(s->snd_una, ack) && seq_leq(ack, s->seq_num)) {
         uint32_t acked = ack - s->snd_una;
         uint32_t data_acked = acked > s->tx_len ? s->tx_len : acked;
@@ -925,10 +1093,15 @@ void tcp_input(net_interface_t *iface, ipv4_header_t *ip, void *data, uint32_t l
             tcpip_memmove(s->tx_buffer, s->tx_buffer + data_acked, s->tx_len - data_acked);
             s->tx_len -= data_acked;
         }
+        if (s->rtt_active && seq_leq(s->rtt_seq, ack)) {
+            tcp_rtt_sample(s, (uint32_t)(network_now_ms() - s->rtt_start_ms));
+            s->rtt_active = 0;
+        }
         int fin_acked = s->fin_sent && ack == s->seq_num;
         s->snd_una = ack;
         s->retries = 0;
-        s->rto_ms = TCP_RTO_INITIAL_MS;
+        s->dup_acks = 0;
+        s->rto_ms = tcp_rto_base(s);
         if (s->snd_una == s->seq_num) s->rto_deadline_ms = 0;
         else tcp_arm_timer(s);
 
@@ -940,53 +1113,50 @@ void tcp_input(net_interface_t *iface, ipv4_header_t *ip, void *data, uint32_t l
                 s->tcp_state = TCP_TIME_WAIT;
                 s->state_deadline_ms = network_now_ms() + TCP_TIME_WAIT_MS;
             } else if (s->tcp_state == TCP_LAST_ACK) {
-                tcp_set_closed(s, NULL);
+                tcp_set_closed(s, 0, NULL);
                 return;
             }
         }
+    } else if (ack == s->snd_una && payload_len == 0 && !(flags & TCP_FIN) &&
+               s->snd_una != s->seq_num && ntohs(tcp->window) == old_wnd) {
+        /* Duplicate ACK (RFC 5681): three in a row mean a lost segment */
+        if (++s->dup_acks == 3) tcp_resend_first(s);
     }
     if (seq_leq(s->snd_una, ack)) s->snd_wnd = ntohs(tcp->window);
 
     /* Data */
     int need_ack = 0;
-    if (payload_len > 0) {
+    int fin = (flags & TCP_FIN) != 0;
+    int may_receive = s->tcp_state == TCP_ESTABLISHED || s->tcp_state == TCP_FIN_WAIT_1 ||
+                      s->tcp_state == TCP_FIN_WAIT_2;
+    if (payload_len > 0 || fin) {
         need_ack = 1;
-        if (s->tcp_state == TCP_ESTABLISHED || s->tcp_state == TCP_FIN_WAIT_1 ||
-            s->tcp_state == TCP_FIN_WAIT_2) {
-            uint32_t skip = seq_lt(seq, s->ack_num) ? s->ack_num - seq : 0;
-            if (skip < payload_len && seq_leq(seq, s->ack_num)) {
+        if (may_receive && seq_lt(s->ack_num, seq)) {
+            /* Past a gap: keep it, ACK what we still expect (a duplicate
+             * ACK, which tells the sender something was lost) */
+            tcp_ooo_store(s, seq, payload, payload_len, fin);
+            fin = 0;
+        } else if (may_receive && payload_len > 0) {
+            uint32_t skip = s->ack_num - seq;      /* seq <= ack_num here */
+            if (skip < payload_len) {
                 uint32_t n = payload_len - skip;
                 uint32_t room = s->rx_capacity - s->rx_len;
-                if (n > room) n = room;     /* the rest is retransmitted later */
+                if (n > room) { n = room; fin = 0; }   /* the rest is retransmitted later */
                 tcpip_memcpy(s->rx_buffer + s->rx_len, payload + skip, n);
                 s->rx_len += n;
                 s->ack_num += n;
-                if (n < payload_len - skip) flags &= (uint8_t)~TCP_FIN;  /* FIN not reached */
-            } else {
-                flags &= (uint8_t)~TCP_FIN;     /* out of order: wait for the gap */
+                tcp_ooo_advance(s);
             }
         }
     }
 
     /* FIN: only once every byte before it has arrived */
-    if ((flags & TCP_FIN) && seq + payload_len == s->ack_num) {
-        s->ack_num++;
-        s->peer_fin = 1;
+    if (fin && seq + payload_len == s->ack_num) {
+        tcp_enter_fin(s);
         need_ack = 1;
-        switch (s->tcp_state) {
-            case TCP_ESTABLISHED:
-                s->tcp_state = TCP_CLOSE_WAIT;
-                break;
-            case TCP_FIN_WAIT_1:
-                s->tcp_state = TCP_CLOSING;
-                break;
-            case TCP_FIN_WAIT_2:
-                s->tcp_state = TCP_TIME_WAIT;
-                s->state_deadline_ms = network_now_ms() + TCP_TIME_WAIT_MS;
-                break;
-            default:
-                break;
-        }
+    } else if (s->ooo_fin && s->ooo_fin_seq == s->ack_num && !s->peer_fin) {
+        tcp_enter_fin(s);
+        need_ack = 1;
     }
 
     if (need_ack) tcp_output(s, TCP_ACK, s->seq_num, NULL, 0);
@@ -997,10 +1167,10 @@ void tcp_input(net_interface_t *iface, ipv4_header_t *ip, void *data, uint32_t l
 
 static void tcp_retransmit(socket_t *s) {
     s->retries++;
+    s->rtt_active = 0;      /* Karn's rule */
     int limit = (s->tcp_state == TCP_SYN_SENT) ? TCP_SYN_RETRIES : TCP_DATA_RETRIES;
     if (s->retries > limit) {
-        s->rst_seen = 1;
-        tcp_set_closed(s, "no response, connection timed out");
+        tcp_set_closed(s, ETIMEDOUT, "no response, connection timed out");
         return;
     }
 
@@ -1067,6 +1237,9 @@ int socket_create(socket_type_t type, int protocol) {
     sock->protocol = (type == SOCK_STREAM) ? IP_PROTO_TCP : IP_PROTO_UDP;
     sock->tcp_state = TCP_CLOSED;
     sock->owner_pid = pid;
+    sock->connect_timeout_ms = TCP_CONNECT_TIMEOUT_MS;
+    sock->send_timeout_ms = TCP_SEND_WAIT_MS;
+    sock->recv_timeout_ms = 0;          /* recv never waits unless asked */
     sock->rx_capacity = (type == SOCK_STREAM) ? TCP_RX_CAPACITY : UDP_RX_CAPACITY;
     sock->rx_buffer = (uint8_t *)kmalloc(sock->rx_capacity);
     if (type == SOCK_STREAM) {
@@ -1102,7 +1275,7 @@ int socket_bind(int fd, sockaddr_in_t *addr) {
         port = alloc_ephemeral_port(sock->protocol);
         if (port == 0) return -EBUSY;
     } else if (port_in_use(port, sock->protocol)) {
-        return -EBUSY;
+        return -EADDRINUSE;
     }
 
     sock->local_ip = addr->addr;
@@ -1127,18 +1300,37 @@ int socket_accept(int fd, sockaddr_in_t *addr) {
     return -ENOSYS;
 }
 
-int socket_connect(int fd, sockaddr_in_t *addr) {
+/* Outcome of a TCP connect that already started (async connect polling) */
+static int tcp_connect_result(socket_t *sock) {
+    if (sock->tcp_state == TCP_SYN_SENT) return -EALREADY;
+    if (sock->sock_err && !sock->connect_reported) return -sock->sock_err;
+    if (!sock->connect_reported && sock->tcp_state != TCP_CLOSED) {
+        sock->connect_reported = 1;
+        return 0;
+    }
+    if (sock->sock_err) return -sock->sock_err;
+    return -EISCONN;
+}
+
+int socket_connect(int fd, sockaddr_in_t *uaddr) {
     socket_t *sock = socket_find(fd);
     if (!sock) return -EBADF;
-    if (!addr || addr->family != AF_INET) return -EINVAL;
+    if (!uaddr) return -EINVAL;
 
-    ipv4_addr_t rip = addr->addr;
-    uint16_t rport = ntohs(addr->port);
+    sockaddr_in_t addr = *uaddr;    /* read the caller's struct once */
+    if (addr.family != AF_INET) return -EINVAL;
+
+    ipv4_addr_t rip = addr.addr;
+    uint16_t rport = ntohs(addr.port);
     if (ip_is_zero(rip) || rport == 0) return -EINVAL;
     if (rip.bytes[0] >= 224 && sock->type == SOCK_STREAM) return -EINVAL;  /* multicast/broadcast */
 
+    if (sock->type == SOCK_STREAM && sock->connect_started) {
+        return tcp_connect_result(sock);
+    }
+
     net_interface_t *iface = network_default_iface();
-    if (!iface) return -ENXIO;      /* no configured interface (yet) */
+    if (!iface) return -ENETUNREACH;    /* no configured interface (yet) */
 
     if (sock->type == SOCK_DGRAM) {
         sock->iface = iface;
@@ -1146,16 +1338,15 @@ int socket_connect(int fd, sockaddr_in_t *addr) {
         sock->remote_port = rport;
         if (sock->local_port == 0) {
             sock->local_port = alloc_ephemeral_port(IP_PROTO_UDP);
-            if (sock->local_port == 0) return -EBUSY;
+            if (sock->local_port == 0) return -EADDRINUSE;
         }
         sock->connected = 1;
         return 0;
     }
 
-    if (sock->tcp_state != TCP_CLOSED || sock->connected) return -EINVAL;
     if (sock->local_port == 0) {
         sock->local_port = alloc_ephemeral_port(IP_PROTO_TCP);
-        if (sock->local_port == 0) return -EBUSY;
+        if (sock->local_port == 0) return -EADDRINUSE;
     }
 
     sock->iface = iface;
@@ -1166,28 +1357,31 @@ int socket_connect(int fd, sockaddr_in_t *addr) {
     sock->seq_num = iss + 1;
     sock->tcp_state = TCP_SYN_SENT;
     sock->rst_seen = 0;
+    sock->sock_err = 0;
     sock->retries = 0;
     sock->rto_ms = TCP_RTO_INITIAL_MS;
     sock->connected = 1;
+    sock->rtt_start_ms = network_now_ms();
 
     int r = tcp_output(sock, TCP_SYN, iss, NULL, 0);
     if (r < 0 && r != -EAGAIN) {
-        tcp_set_closed(sock, NULL);
-        return r;
+        tcp_set_closed(sock, 0, NULL);
+        if (r == -ENXIO) r = -ENETUNREACH;
+        return r;       /* -ENETUNREACH or -EHOSTUNREACH: may be retried */
     }
+    sock->connect_started = 1;
+    sock->connect_deadline_ms = network_now_ms() + sock->connect_timeout_ms;
     tcp_arm_timer(sock);
 
-    uint64_t deadline = network_now_ms() + TCP_CONNECT_TIMEOUT_MS;
-    while (sock->tcp_state == TCP_SYN_SENT && network_now_ms() < deadline) {
+    if (sock->nonblock_connect) return -EINPROGRESS;
+
+    while (sock->tcp_state == TCP_SYN_SENT && network_now_ms() < sock->connect_deadline_ms) {
         network_wait(2);
     }
-
-    if (sock->tcp_state == TCP_ESTABLISHED) return 0;
-
-    int was_refused = sock->rst_seen && sock->retries <= TCP_SYN_RETRIES;
-    if (sock->tcp_state == TCP_SYN_SENT) tcp_set_closed(sock, "connect timed out");
-    sock->connected = 0;
-    return was_refused ? -EIO : -ETIMEDOUT;
+    if (sock->tcp_state == TCP_SYN_SENT) {
+        tcp_set_closed(sock, ETIMEDOUT, "connect timed out");
+    }
+    return tcp_connect_result(sock);
 }
 
 int socket_send(int fd, const void *data, uint32_t len) {
@@ -1198,17 +1392,12 @@ int socket_send(int fd, const void *data, uint32_t len) {
     if (sock->type == SOCK_STREAM) {
         return tcp_send(sock, data, len);
     }
+    if (!sock->connected) return -ENOTCONN;
     return udp_send(sock, data, len);
 }
 
-int socket_recv(int fd, void *buf, uint32_t len) {
-    socket_t *sock = socket_find(fd);
-    if (!sock || !sock->rx_buffer) return -EBADF;
-    if (!buf || len == 0) return -EINVAL;
-
-    /* Pick up anything that arrived since the service thread last ran */
-    network_poll();
-
+/* One non-waiting receive attempt */
+static int socket_recv_once(socket_t *sock, void *buf, uint32_t len) {
     if (sock->type == SOCK_DGRAM) {
         if (sock->rx_len < 2) return -EAGAIN;
         uint32_t dlen = ((uint32_t)sock->rx_buffer[0] << 8) | sock->rx_buffer[1];
@@ -1221,8 +1410,10 @@ int socket_recv(int fd, void *buf, uint32_t len) {
     }
 
     if (sock->rx_len == 0) {
-        if (sock->rst_seen) return -EIO;
+        if (sock->sock_err) return -sock->sock_err;         /* after the data */
         if (sock->peer_fin) return 0;                       /* end of stream */
+        if (!sock->connect_started) return -ENOTCONN;
+        if (sock->tcp_state == TCP_SYN_SENT) return -EAGAIN;
         if (sock->tcp_state != TCP_ESTABLISHED && sock->tcp_state != TCP_FIN_WAIT_1 &&
             sock->tcp_state != TCP_FIN_WAIT_2) return -EPIPE;
         return -EAGAIN;
@@ -1230,9 +1421,10 @@ int socket_recv(int fd, void *buf, uint32_t len) {
 
     uint32_t window_before = tcp_rx_window(sock);
     uint32_t to_copy = len < sock->rx_len ? len : sock->rx_len;
+    uint32_t stored = sock->rx_len + tcp_ooo_extent(sock);  /* keep OOO bytes in place */
     tcpip_memcpy(buf, sock->rx_buffer, to_copy);
     sock->rx_len -= to_copy;
-    tcpip_memmove(sock->rx_buffer, sock->rx_buffer + to_copy, sock->rx_len);
+    tcpip_memmove(sock->rx_buffer, sock->rx_buffer + to_copy, stored - to_copy);
 
     /* Window update when the reader frees a meaningful amount of space */
     if (window_before < tcp_mss(sock) && tcp_rx_window(sock) >= tcp_mss(sock) &&
@@ -1243,13 +1435,94 @@ int socket_recv(int fd, void *buf, uint32_t len) {
     return (int)to_copy;
 }
 
+int socket_recv(int fd, void *buf, uint32_t len) {
+    socket_t *sock = socket_find(fd);
+    if (!sock || !sock->rx_buffer) return -EBADF;
+    if (!buf || len == 0) return -EINVAL;
+
+    /* Pick up anything that arrived since the service thread last ran */
+    network_poll();
+
+    uint64_t deadline = network_now_ms() + sock->recv_timeout_ms;
+    for (;;) {
+        int r = socket_recv_once(sock, buf, len);
+        if (r != -EAGAIN || sock->recv_timeout_ms == 0 || network_now_ms() >= deadline) {
+            return r;
+        }
+        network_wait(2);
+        /* The socket stays ours while we wait: only its owner frees it */
+    }
+}
+
+int socket_setopt(int fd, uint32_t name, uint32_t value) {
+    socket_t *sock = socket_find(fd);
+    if (!sock) return -EBADF;
+
+    switch (name) {
+        case NX_SO_CONNECT_TIMEOUT_MS:
+            if (value < 1 || value > NX_SO_TIMEOUT_MAX_MS) return -EINVAL;
+            sock->connect_timeout_ms = value;
+            return 0;
+        case NX_SO_SEND_TIMEOUT_MS:
+            if (value > NX_SO_TIMEOUT_MAX_MS) return -EINVAL;
+            sock->send_timeout_ms = value;
+            return 0;
+        case NX_SO_RECV_TIMEOUT_MS:
+            if (value > NX_SO_TIMEOUT_MAX_MS) return -EINVAL;
+            sock->recv_timeout_ms = value;
+            return 0;
+        case NX_SO_NONBLOCK_CONNECT:
+            if (value > 1) return -EINVAL;
+            if (sock->type != SOCK_STREAM) return -EINVAL;
+            sock->nonblock_connect = (uint8_t)value;
+            return 0;
+        default:
+            return -EINVAL;
+    }
+}
+
+/* Readiness bits of one socket (NX_POLL_*) */
+static uint16_t socket_ready(socket_t *s) {
+    uint16_t r = 0;
+    if (s->type == SOCK_DGRAM) {
+        if (s->rx_len >= 2) r |= NX_POLL_IN;
+        if (s->connected) r |= NX_POLL_OUT;
+        return r;
+    }
+    if (s->rx_len > 0) r |= NX_POLL_IN;
+    if (s->peer_fin) r |= NX_POLL_IN | NX_POLL_HUP;
+    if (s->sock_err) r |= NX_POLL_IN | NX_POLL_ERR;
+    if ((s->tcp_state == TCP_ESTABLISHED || s->tcp_state == TCP_CLOSE_WAIT) &&
+        s->tx_len < s->tx_capacity) r |= NX_POLL_OUT;
+    return r;
+}
+
+int socket_poll(nx_sock_pollfd_t *fds, uint32_t count, uint32_t timeout_ms) {
+    if (!fds || count == 0 || count > NX_POLL_MAX) return -EINVAL;
+
+    network_poll();
+    uint64_t deadline = network_now_ms() + timeout_ms;
+    for (;;) {
+        int ready = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            socket_t *s = socket_find(fds[i].fd);
+            uint16_t want = fds[i].events & (NX_POLL_IN | NX_POLL_OUT);
+            uint16_t r = s ? socket_ready(s) : NX_POLL_ERR;
+            fds[i].revents = (uint16_t)(r & (want | NX_POLL_ERR | NX_POLL_HUP));
+            if (fds[i].revents) ready++;
+        }
+        if (ready || timeout_ms == 0 || network_now_ms() >= deadline) return ready;
+        network_wait(2);
+    }
+}
+
 int socket_sendto(int fd, const void *data, uint32_t len, sockaddr_in_t *addr) {
     socket_t *sock = socket_find(fd);
     if (!sock) return -EBADF;
     if (sock->type != SOCK_DGRAM || !addr || addr->family != AF_INET) return -EINVAL;
 
     net_interface_t *iface = sock->iface ? sock->iface : network_default_iface();
-    if (!iface) return -ENXIO;
+    if (!iface) return -ENETUNREACH;
     if (sock->local_port == 0) {
         sock->local_port = alloc_ephemeral_port(IP_PROTO_UDP);
         if (sock->local_port == 0) return -EBUSY;
@@ -1325,13 +1598,17 @@ void tcpip_timers(void) {
         socket_t *next = s->next;
 
         if (s->protocol == IP_PROTO_TCP) {
+            if (s->tcp_state == TCP_SYN_SENT && s->connect_deadline_ms &&
+                now >= s->connect_deadline_ms) {
+                tcp_set_closed(s, ETIMEDOUT, "connect timed out");
+            }
             if (s->rto_deadline_ms && now >= s->rto_deadline_ms &&
                 s->tcp_state != TCP_CLOSED && s->tcp_state != TCP_TIME_WAIT) {
                 tcp_retransmit(s);
             }
             if ((s->tcp_state == TCP_TIME_WAIT || s->tcp_state == TCP_FIN_WAIT_2) &&
                 s->state_deadline_ms && now >= s->state_deadline_ms) {
-                tcp_set_closed(s, NULL);
+                tcp_set_closed(s, 0, NULL);
             }
             if (s->user_closed && s->tcp_state == TCP_CLOSED) {
                 socket_free(s);
@@ -1373,8 +1650,6 @@ void tcpip_init(void) {
     tcpip_memset(&udp_query, 0, sizeof(udp_query));
     sockets = NULL;
     socket_count = 0;
-    next_ephemeral_port = (uint16_t)(EPHEMERAL_FIRST +
-                                     net_random32() % (EPHEMERAL_LAST - EPHEMERAL_FIRST));
 
     serial_puts("[TCP/IP] Ready\n");
 }

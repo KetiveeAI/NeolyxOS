@@ -449,6 +449,11 @@ void nx_kernel_start(void) {
             static const char *const desktop_argv[1] = { "desktop" };
             int32_t desktop_pid = -1;
             
+            /* Seed the kernel CSPRNG before the first user process
+             * (random.get, TCP sequence numbers, DNS ids) */
+            extern int random_init(void);
+            (void)random_init();
+
             if (boot_desktop_image_get(&desktop_image, &desktop_image_size) != 0) {
                 serial_puts("[KERNEL] ERROR: no desktop image (\\EFI\\BOOT\\desktop.elf missing or invalid)\n");
             } else {

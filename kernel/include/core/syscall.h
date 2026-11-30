@@ -92,6 +92,9 @@
 #define SYS_CLOSESOCK   47  /* int sys_closesock(int fd) */
 
 /* --- N: Networking (48-49: socket options or poll) --- */
+/* Beta ABI batch, awaiting owner sign-off. Types: core/nx_sock.h */
+#define SYS_SOCK_SETOPT 48  /* int sys_sock_setopt(int fd, uint32_t name, uint32_t value) */
+#define SYS_SOCK_POLL   49  /* int sys_sock_poll(nx_sock_pollfd_t *fds, uint32_t count, uint32_t timeout_ms) */
 
 /* System Information */
 #define SYS_INFO        50  /* int sys_info(struct sysinfo* info) */
@@ -99,6 +102,8 @@
 #define SYS_UNAME       51  /* int sys_uname(struct utsname* buf) */
 
 /* --- S6: Crypto, TLS and HTTP (57: random.get) --- */
+/* Beta ABI batch, awaiting owner sign-off. Spec: docs/kernel/proposals/random.md */
+#define SYS_RANDOM_GET  57  /* int64_t sys_random_get(void *buf, uint64_t len, uint32_t flags) */
 
 /* --- S3: Kernel process, file and terminal (58-69: spares, PTY 60-67) --- */
 
@@ -162,6 +167,8 @@
 /* --- N: Networking (133-139) --- */
 /* ============ Network Status (ABI v1.4, core/nx_net.h) ============ */
 #define SYS_NET_IF_LIST         133 /* int sys_net_if_list(nx_net_if_info_t *buf, uint32_t cap, uint32_t elem_size) */
+/* Beta ABI batch, awaiting owner sign-off. Types: core/nx_sock.h */
+#define SYS_NET_RESOLVE         134 /* int sys_net_resolve(const char *name, uint32_t len, uint8_t (*out)[4], uint32_t cap, uint32_t timeout_ms) */
 
 /* ============ Handles, Shared Memory and IPC (ABI v1.1) ============ */
 /* Spec: docs/desktop/proposals/kernel-shm-ipc.md. Types: core/nx_ipc.h.
@@ -233,7 +240,16 @@
 #define ENOTEMPTY       39  /* Directory not empty */
 #define ERANGE          40  /* Math result not representable */
 #define EMSGSIZE        90  /* Message too long / receive buffer too small */
+#define EADDRINUSE      98  /* Address already in use */
+#define ENETUNREACH     101 /* No configured interface or no route */
+#define ECONNRESET      104 /* Connection reset by peer */
+#define EISCONN         106 /* Socket already connected */
+#define ENOTCONN        107 /* Socket not connected */
 #define ETIMEDOUT       110 /* Wait timed out */
+#define ECONNREFUSED    111 /* Connection refused (RST in reply to SYN) */
+#define EHOSTUNREACH    113 /* Next hop did not answer ARP */
+#define EALREADY        114 /* Non-blocking connect still in progress */
+#define EINPROGRESS     115 /* Non-blocking connect started */
 
 /* ============ Privilege Levels ============ */
 
