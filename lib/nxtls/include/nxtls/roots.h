@@ -22,6 +22,10 @@
 #include <stdint.h>
 #include "nxtls/x509_verify.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     size_t loaded;          /* certificates parsed into the array */
     size_t skipped;         /* blocks that did not parse (unsupported key, SHA-1, ...) */
@@ -39,5 +43,9 @@ typedef struct {
  */
 int nxt_roots_load(uint8_t *buf, size_t len, nxt_x509_cert *certs, size_t cap,
                    nxt_roots_report *report);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXTLS_ROOTS_H */

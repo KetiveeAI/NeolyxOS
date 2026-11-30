@@ -14,6 +14,10 @@
 
 #include "nxcrypto/sha2.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     nxc_hash_ctx inner;
     nxc_hash_ctx outer;
@@ -49,5 +53,9 @@ int nxc_hkdf_expand(nxc_hash_alg_t alg,
                     const uint8_t *prk, size_t prk_len,
                     const void *info, size_t info_len,
                     uint8_t *okm, size_t okm_len);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXCRYPTO_HMAC_H */

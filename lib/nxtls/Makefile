@@ -62,11 +62,29 @@ $(OBJDIR)/host/%: $(TESTDIR)/%.c $(SRCS) $(CRYPTO_SRCS) $(HDRS) $(TESTDIR)/crypt
 	@mkdir -p $(OBJDIR)/host
 	$(HOSTCC) $(CFLAGS_HOST) $(TEST_DEFS) -o $@ $< $(SRCS) $(CRYPTO_SRCS)
 
-test: $(LIB) $(TESTS:%=$(OBJDIR)/host/%)
+# C++ callers (apps such as Zepra): the headers must compile as C++ and
+# the C symbols must link unmangled. The C sources are compiled as C by
+# HOSTCC into CXX_OBJS, the test itself by HOSTCXX.
+HOSTCXX  ?= g++
+CXX_SRCS  = $(SRCS) $(CRYPTO_SRCS)
+CXX_OBJS  = $(addprefix $(OBJDIR)/host/cxx/,$(subst /,_,$(CXX_SRCS:.c=.o)))
+
+define cxx_obj_rule
+$(OBJDIR)/host/cxx/$(subst /,_,$(1:.c=.o)): $(1) $(HDRS)
+	@mkdir -p $(OBJDIR)/host/cxx
+	$(HOSTCC) $(CFLAGS_HOST) -c $(1) -o $$@
+endef
+$(foreach f,$(CXX_SRCS),$(eval $(call cxx_obj_rule,$(f))))
+
+$(OBJDIR)/host/crypto_cxx_link_test: $(TESTDIR)/crypto_cxx_link_test.cpp $(CXX_OBJS)
+	$(HOSTCXX) -std=c++20 -O2 -Wall -Wextra -Werror $(INCS) -o $@ $< $(CXX_OBJS)
+
+test: $(LIB) $(TESTS:%=$(OBJDIR)/host/%) $(OBJDIR)/host/crypto_cxx_link_test
 	@if nm $(LIB) | grep -q nxt__tls_test; then \
 	    echo "ERROR: test hooks were built into $(LIB)"; exit 1; fi
 	@set -e; V=$$($(TESTDIR)/crypto_fetch_vectors.sh); \
-	for t in $(TESTS); do $(OBJDIR)/host/$$t "$$V"; done
+	for t in $(TESTS); do $(OBJDIR)/host/$$t "$$V"; done; \
+	$(OBJDIR)/host/crypto_cxx_link_test
 
 clean:
 	rm -rf $(OBJDIR)

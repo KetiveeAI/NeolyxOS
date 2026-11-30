@@ -46,6 +46,10 @@
 #include <stdint.h>
 #include "nxtls/x509_verify.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Result codes. 0 is success, failures are negative and each names one
  * reason, so a log line can say exactly why a connection failed. */
 typedef enum {
@@ -197,5 +201,9 @@ int nxt_tls_close(nxt_tls_conn *conn);
 
 /* Information about the handshake (see nxt_tls_info). Never NULL. */
 const nxt_tls_info *nxt_tls_get_info(const nxt_tls_conn *conn);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXTLS_TLS_H */

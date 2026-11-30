@@ -39,6 +39,10 @@
 
 #include "nxtls/x509.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define NXT_X509_MAX_DEPTH      8u    /* certificates on a path, not counting the anchor */
 #define NXT_X509_MAX_CHAIN      64u   /* certificates the server may send */
 #define NXT_X509_MAX_SIG_CHECKS 64u   /* signature checks per verification */
@@ -79,5 +83,9 @@ int nxt_x509_verify_server(const nxt_x509_cert *chain, size_t chain_len,
  * if host is not a valid DNS name or IP address.
  */
 int nxt_x509_check_host(const nxt_x509_cert *cert, const char *host);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXTLS_X509_VERIFY_H */

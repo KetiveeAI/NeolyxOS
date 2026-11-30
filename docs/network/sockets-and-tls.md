@@ -217,6 +217,42 @@ browser can connect non-blocking, wait for `NX_POLL_OUT`, then run the
 handshake; while one handshake runs, other sockets wait. The connection
 needs the current time (`rtc.unix`, 132) for certificate validity.
 
+## Mapping for Zepra's `zepra::os` net layer
+
+Zepra's `source/platform/include/zepra/os/net.h` (branch
+`claude/neolyxos-port` of the Zepra repository) maps onto these calls as
+follows. Check `nxsys_abi_has(NXSYS_ABI_FLAG_NET)` and keep today's
+fallbacks for `-ENOSYS` until the batch is signed off.
+
+| `zepra::os` | NeolyxOS |
+|---|---|
+| `tcpConnect(addr, port, timeoutMs, err)` | `nxsys_socket`; `nxsys_sock_setopt(fd, NXSYS_SO_CONNECT_TIMEOUT_MS, timeoutMs)` (when > 0); `nxsys_connect`. Error text from the code: `-ECONNREFUSED`, `-ETIMEDOUT`, `-ENETUNREACH`, `-EHOSTUNREACH`. For many connections at once, set `NXSYS_SO_NONBLOCK_CONNECT` and finish with `nxsys_sock_poll` + a second `nxsys_connect`. |
+| `send` | `nxsys_send` (may queue fewer bytes than asked; `-EAGAIN` after the send timeout) |
+| `recv` (-2 = nothing yet) | `nxsys_recv` with the default receive timeout 0: `-EAGAIN` maps to -2, 0 is end of stream, `-ECONNRESET` is a cut connection |
+| `close` | `nxsys_closesock` |
+| `waitReadable(s, timeoutMs)` | `nxsys_sock_poll(&(nxsys_sock_pollfd_t){ s, NXSYS_POLL_IN, 0 }, 1, timeoutMs)`: 1 with `POLL_IN`/`HUP`/`ERR`, 0 on timeout. No more 1 ms sleep loop. |
+| `resolve(host, out, timeoutMs)` | `nxsys_net_resolve(host, len, out, 8, timeoutMs)` (literals and `localhost` included, cached by the kernel). Keep the UDP client in `dns_message.h` only for `-ENOSYS`. |
+| `dnsServers()` | `nxsys_net_if_list` (unchanged) |
+| `randomBytes(out, n)` | `nxsys_random_get` in chunks of at most 4096, when `NXSYS_ABI_FLAG_RANDOM` is set |
+| `unixSeconds()` | `nxsys_rtc_unix` (nxtls needs it for certificate dates) |
+
+**Waiting on window input and sockets together.** Socket numbers are not
+handles yet, so `obj.wait` cannot cover them; that is phase 4 of
+`docs/network/ARCHITECTURE.md` (sockets as handles). Until then, an event
+loop can call `nxsys_sock_poll` with a timeout of one frame (for example
+16 ms) and check window events between calls.
+
+**C++.** The nxtls and nxcrypto headers have `extern "C"` guards, and
+`tests/host/crypto_cxx_link_test.cpp` compiles them as C++20 and links
+the C libraries. Link `lib/nxtls/build/libnxtls.a` and
+`lib/nxcrypto/build/libnxcrypto.a` (built freestanding with
+`-mgeneral-regs-only`, so they are safe in any NeolyxOS process).
+
+**Limits Zepra should plan for:** TLS 1.3 with X25519 only (a server
+that insists on TLS 1.2, or on a P-256-only key exchange, fails with
+`NXT_TLS_ERR_PROTOCOL_VERSION` or `NXT_TLS_ERR_HANDSHAKE_FAILURE`), IPv4
+only, a blocking handshake, and no shipped root store (D5).
+
 ## Verified in QEMU
 
 `scripts/qemu_run.sh --run nettest:240 --run tlstest:240`, e1000 on QEMU

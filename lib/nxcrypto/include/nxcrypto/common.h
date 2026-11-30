@@ -20,6 +20,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Every function that can fail returns one of these. 0 is success,
  * failures are negative, so "if (rc != NXC_OK)" and "if (rc < 0)" both work.
@@ -50,5 +54,9 @@ void nxc_memzero(void *p, size_t len);
  * signature comparison.
  */
 int nxc_ct_equal(const void *a, const void *b, size_t len);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXCRYPTO_COMMON_H */

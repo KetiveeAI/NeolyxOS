@@ -24,6 +24,10 @@
 
 #include "nxcrypto/common.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define NXC_CHACHA20_KEY_LEN    32u
 #define NXC_CHACHA20_NONCE_LEN  12u
 #define NXC_POLY1305_KEY_LEN    32u
@@ -116,5 +120,9 @@ int nxc_gcm_open(const nxc_gcm_ctx *ctx, uint8_t *out,
                  const void *aad, size_t aad_len,
                  const uint8_t *in, size_t len,
                  const uint8_t tag[NXC_AEAD_TAG_LEN]);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXCRYPTO_AEAD_H */

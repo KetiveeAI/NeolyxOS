@@ -37,6 +37,12 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+#define NX_SOCK_STATIC_ASSERT(c, m) static_assert(c, m)
+#else
+#define NX_SOCK_STATIC_ASSERT(c, m) _Static_assert(c, m)
+#endif
+
 #define NX_AF_INET        2
 #define NX_SOCK_STREAM    1      /* TCP */
 #define NX_SOCK_DGRAM     2      /* UDP */
@@ -49,7 +55,7 @@ typedef struct {
     uint8_t  zero[8];            /* must be zero */
 } nx_sockaddr_in_t;
 
-_Static_assert(sizeof(nx_sockaddr_in_t) == 16, "nx_sockaddr_in_t is 16 bytes");
+NX_SOCK_STATIC_ASSERT(sizeof(nx_sockaddr_in_t) == 16, "nx_sockaddr_in_t is 16 bytes");
 
 /* ---- sock.setopt (48) names. Values are uint32_t, passed by value. ---- */
 
@@ -87,7 +93,7 @@ typedef struct {
     uint16_t revents;            /* written by the kernel */
 } nx_sock_pollfd_t;
 
-_Static_assert(sizeof(nx_sock_pollfd_t) == 8, "nx_sock_pollfd_t is 8 bytes");
+NX_SOCK_STATIC_ASSERT(sizeof(nx_sock_pollfd_t) == 8, "nx_sock_pollfd_t is 8 bytes");
 
 /* ---- net.resolve (134) ---- */
 

@@ -15,6 +15,10 @@
 
 #include "nxcrypto/common.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define NXC_X25519_KEY_LEN        32u
 #define NXC_ED25519_SEED_LEN      32u   /* the private key */
 #define NXC_ED25519_PUBLIC_LEN    32u
@@ -58,5 +62,9 @@ int nxc_ed25519_sign(uint8_t sig[NXC_ED25519_SIGNATURE_LEN],
 int nxc_ed25519_verify(const uint8_t sig[NXC_ED25519_SIGNATURE_LEN],
                        const void *msg, size_t msg_len,
                        const uint8_t pub[NXC_ED25519_PUBLIC_LEN]);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXCRYPTO_CURVE25519_H */
