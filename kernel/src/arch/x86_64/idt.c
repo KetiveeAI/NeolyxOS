@@ -210,13 +210,14 @@ void idt_init(void) {
         handlers[i] = 0;
     }
     
-    /* Configure critical exceptions to use IST1 (dedicated stack)
-     * This prevents triple faults when exceptions occur from userspace
-     * with potentially corrupt stack pointers */
-    idt_set_gate_ist(8, isr_stub_table[8], 0x08, IDT_GATE_INTERRUPT, 1);   /* Double Fault */
-    idt_set_gate_ist(13, isr_stub_table[13], 0x08, IDT_GATE_INTERRUPT, 1); /* GPF */
-    idt_set_gate_ist(14, isr_stub_table[14], 0x08, IDT_GATE_INTERRUPT, 1); /* Page Fault */
-    serial_puts("[IDT] Configured IST1 for critical exceptions (8, 13, 14)\n");
+    /* Fatal exceptions run on their own emergency stacks (TSS IST, set up
+     * in tss_init), one stack per vector: a fault raised inside one of
+     * these handlers must not overwrite the frame of the fault being
+     * handled, and a double fault must always find a usable stack. */
+    idt_set_gate_ist(8, isr_stub_table[8], 0x08, IDT_GATE_INTERRUPT, 1);   /* Double Fault: IST1 */
+    idt_set_gate_ist(13, isr_stub_table[13], 0x08, IDT_GATE_INTERRUPT, 2); /* GPF: IST2 */
+    idt_set_gate_ist(14, isr_stub_table[14], 0x08, IDT_GATE_INTERRUPT, 3); /* Page Fault: IST3 */
+    serial_puts("[IDT] Emergency stacks: #DF on IST1, #GP on IST2, #PF on IST3\n");
     
     /* Set up IRQ handlers (32-47) using assembly stubs */
     for (int i = 0; i < 16; i++) {
@@ -261,4 +262,4 @@ int interrupts_enabled(void) {
     uint64_t flags;
     __asm__ volatile("pushfq; pop %0" : "=r"(flags));
     return (flags & 0x200) ? 1 : 0;
-}
+}

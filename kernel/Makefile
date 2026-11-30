@@ -6,7 +6,9 @@ AS = as
 OBJCOPY = objcopy
 
 # Flags for freestanding kernel
-CFLAGS = -ffreestanding -nostdlib -mno-red-zone -Wall -Wextra -m64 -std=gnu11 -fno-pie -no-pie \
+# -fno-omit-frame-pointer: the crash report walks saved frame pointers
+# (crash_print_backtrace in src/arch/x86_64/isr_handler.c).
+CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fno-omit-frame-pointer -Wall -Wextra -m64 -std=gnu11 -fno-pie -no-pie \
 	-Iinclude \
 	-I../include \
 	-I../include/core \

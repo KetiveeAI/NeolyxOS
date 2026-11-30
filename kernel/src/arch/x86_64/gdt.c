@@ -106,9 +106,17 @@ static tss64_t tss __attribute__((aligned(16)));
 #define KERNEL_STACK_SIZE 16384
 static uint8_t kernel_stack[KERNEL_STACK_SIZE] __attribute__((aligned(16)));
 
-/* IST1 stack for exception handling (8 KB) - separate from main kernel stack */
-#define IST1_STACK_SIZE 8192
-static uint8_t ist1_stack[IST1_STACK_SIZE] __attribute__((aligned(16)));
+/* Emergency stacks for fatal exceptions (8 KB each), reached through the
+ * TSS Interrupt Stack Table. Each vector has its own stack: the CPU always
+ * starts an IST handler at the top of its stack, so two vectors sharing one
+ * would let a fault raised inside a fault handler overwrite the first
+ * fault's saved state.
+ *   IST1 = #DF (8)   IST2 = #GP (13)   IST3 = #PF (14)
+ * The numbers are used by idt_init(). */
+#define IST_STACK_SIZE 8192
+static uint8_t ist1_stack[IST_STACK_SIZE] __attribute__((aligned(16)));
+static uint8_t ist2_stack[IST_STACK_SIZE] __attribute__((aligned(16)));
+static uint8_t ist3_stack[IST_STACK_SIZE] __attribute__((aligned(16)));
 
 /* Global kernel stack pointer for syscall_entry (assembly accessible) */
 uint64_t g_kernel_rsp0 = 0;
@@ -149,10 +157,10 @@ void tss_init(void) {
     /* RSP0 is used when transitioning from Ring 3 to Ring 0 on interrupt */
     tss.rsp0 = (uint64_t)&kernel_stack[KERNEL_STACK_SIZE - 16];
     
-    /* Set IST1 for exception handling (page faults, GPF, etc.)
-     * This provides a dedicated stack for exceptions, preventing triple faults
-     * when RSP0 might be in an inconsistent state during userspace execution */
-    tss.ist1 = (uint64_t)&ist1_stack[IST1_STACK_SIZE - 16];
+    /* One emergency stack per fatal exception vector (see the stacks above) */
+    tss.ist1 = (uint64_t)&ist1_stack[IST_STACK_SIZE - 16];
+    tss.ist2 = (uint64_t)&ist2_stack[IST_STACK_SIZE - 16];
+    tss.ist3 = (uint64_t)&ist3_stack[IST_STACK_SIZE - 16];
     
     /* Also set global for syscall_entry (assembly) */
     g_kernel_rsp0 = tss.rsp0;
@@ -171,14 +179,17 @@ void tss_init(void) {
         serial_putc(c);
     }
     serial_puts("\n");
-    serial_puts("[TSS] IST1 = 0x");
-    addr = tss.ist1;
-    for (int i = 60; i >= 0; i -= 4) {
-        char c = hex[(addr >> i) & 0xF];
-        extern void serial_putc(char c);
-        serial_putc(c);
+    const uint64_t ists[3] = { tss.ist1, tss.ist2, tss.ist3 };
+    const char *ist_names[3] = { "[TSS] IST1 (#DF) = 0x", "[TSS] IST2 (#GP) = 0x",
+                                 "[TSS] IST3 (#PF) = 0x" };
+    for (int n = 0; n < 3; n++) {
+        serial_puts(ist_names[n]);
+        for (int i = 60; i >= 0; i -= 4) {
+            extern void serial_putc(char c);
+            serial_putc(hex[(ists[n] >> i) & 0xF]);
+        }
+        serial_puts("\n");
     }
-    serial_puts("\n");
 }
 
 void tss_set_kernel_stack(uint64_t stack) {
@@ -249,4 +260,4 @@ void gdt_init(void) {
 /* Get TSS pointer (for process switching) */
 tss64_t *tss_get(void) {
     return &tss;
-}
+}

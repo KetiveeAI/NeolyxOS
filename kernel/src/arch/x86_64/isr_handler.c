@@ -12,6 +12,7 @@
 #include "drivers/pit.h"
 #include "drivers/keyboard.h"
 #include "video/bootlog.h"
+#include "core/process.h"
 
 /* ============ External Dependencies ============ */
 
@@ -92,6 +93,134 @@ static void serial_dec(uint64_t val) {
     serial_puts(&buf[i + 1]);
 }
 
+/* ============ Crash Report ============ */
+
+/* Nonzero while an exception report is being printed. A second exception
+ * in that window (for example a bad pointer met by the stack walk) prints
+ * one line and halts instead of recursing. */
+static volatile int crash_report_depth = 0;
+
+static void report_reg(const char *label, uint64_t val) {
+    serial_puts(label);
+    serial_hex64(val);
+}
+
+/* General registers, segments and control registers of the faulting context */
+static void crash_print_registers(const registers_t *regs) {
+    uint64_t cr0, cr2, cr3, cr4;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+
+    serial_puts("\nRegisters:\n");
+    report_reg("  RAX=", regs->rax); report_reg("  RBX=", regs->rbx); serial_puts("\n");
+    report_reg("  RCX=", regs->rcx); report_reg("  RDX=", regs->rdx); serial_puts("\n");
+    report_reg("  RSI=", regs->rsi); report_reg("  RDI=", regs->rdi); serial_puts("\n");
+    report_reg("  RBP=", regs->rbp); report_reg("  R8 =", regs->r8);  serial_puts("\n");
+    report_reg("  R9 =", regs->r9);  report_reg("  R10=", regs->r10); serial_puts("\n");
+    report_reg("  R11=", regs->r11); report_reg("  R12=", regs->r12); serial_puts("\n");
+    report_reg("  R13=", regs->r13); report_reg("  R14=", regs->r14); serial_puts("\n");
+    report_reg("  R15=", regs->r15); serial_puts("\n");
+    report_reg("  SS =", regs->ss & 0xFFFF); report_reg("  DS =", regs->ds & 0xFFFF);
+    serial_puts("\n");
+    report_reg("  ES =", regs->es & 0xFFFF); serial_puts("\n");
+    report_reg("  CR0=", cr0); report_reg("  CR2=", cr2); serial_puts("\n");
+    report_reg("  CR3=", cr3); report_reg("  CR4=", cr4); serial_puts("\n");
+}
+
+/* Vectors 10-13 carry a selector error code when it is not zero */
+static void crash_print_selector_error(uint64_t int_no, uint64_t err) {
+    if (int_no < 10 || int_no > 13 || err == 0) return;
+    serial_puts("Selector error: index ");
+    serial_dec((err >> 3) & 0x1FFF);
+    serial_puts((err & 2) ? " in the IDT" : ((err & 4) ? " in the LDT" : " in the GDT"));
+    if (err & 1) serial_puts(", caused by an external event");
+    serial_puts("\n");
+}
+
+/* CPU vendor string and the process that was running */
+static void crash_print_context(void) {
+    uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+    char vendor[13];
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0), "c"(0));
+    (void)eax;
+    for (int i = 0; i < 4; i++) {
+        vendor[i]     = (char)((ebx >> (8 * i)) & 0xFF);
+        vendor[4 + i] = (char)((edx >> (8 * i)) & 0xFF);
+        vendor[8 + i] = (char)((ecx >> (8 * i)) & 0xFF);
+    }
+    vendor[12] = '\0';
+    serial_puts("CPU vendor: ");
+    serial_puts(vendor);
+    serial_puts("\n");
+
+    process_t *p = process_current();
+    serial_puts("Process: ");
+    if (p) {
+        char name[PROCESS_NAME_MAX];
+        int n = 0;
+        while (n < PROCESS_NAME_MAX - 1 && p->name[n]) { name[n] = p->name[n]; n++; }
+        name[n] = '\0';
+        serial_puts("PID ");
+        serial_dec(p->pid);
+        serial_puts(" '");
+        serial_puts(name);
+        serial_puts("'\n");
+    } else {
+        serial_puts("none (boot context)\n");
+    }
+}
+
+/*
+ * Return addresses of the interrupted kernel code, newest first, by
+ * following the saved frame pointers (the kernel is built with
+ * -fno-omit-frame-pointer). Only memory between the interrupted RSP and
+ * the end of that stack is read: the running process's kernel stack when
+ * RSP lies in it, otherwise the rest of RSP's page. A frame pointer
+ * outside that range, misaligned or not moving up ends the walk.
+ */
+#define CRASH_TRACE_MAX_FRAMES 24
+
+static void crash_print_backtrace(const registers_t *regs) {
+    uint64_t lo = regs->rsp;
+    uint64_t hi = (lo & ~0xFFFULL) + 0x1000ULL;
+    process_t *p = process_current();
+    if (p && p->kernel_stack && p->kernel_stack_top > p->kernel_stack &&
+        lo >= p->kernel_stack && lo < p->kernel_stack_top) {
+        hi = p->kernel_stack_top;
+    }
+
+    serial_puts("\nStack trace (resolve with scripts/symbolize.sh):\n");
+    report_reg("  #0  ", regs->rip);
+    serial_puts("\n");
+
+    uint64_t fp = regs->rbp;
+    for (int depth = 1; depth <= CRASH_TRACE_MAX_FRAMES; depth++) {
+        if ((fp & 7) != 0 || fp < lo || fp > hi - 16 || hi < 16) break;
+        const uint64_t *frame = (const uint64_t *)fp;
+        uint64_t next = frame[0];
+        uint64_t ret = frame[1];
+        if (ret == 0) break;
+        serial_puts("  #");
+        serial_dec((uint64_t)depth);
+        serial_puts(depth < 10 ? "  " : " ");
+        serial_hex64(ret);
+        serial_puts("\n");
+        if (next <= fp) break;
+        fp = next;
+    }
+
+    serial_puts("Stack at RSP:\n");
+    for (int i = 0; i < 8; i++) {
+        uint64_t addr = lo + (uint64_t)i * 8;
+        if ((lo & 7) != 0 || addr > hi - 8) break;
+        report_reg("  ", addr);
+        report_reg(": ", *(const uint64_t *)addr);
+        serial_puts("\n");
+    }
+}
+
 /* ============ Main Interrupt Handler ============ */
 
 /* Forward declaration */
@@ -106,6 +235,20 @@ void isr_handler(registers_t *regs) {
     if (int_no < 32) {
         /* Determine origin: userspace (CS & 3) or kernel */
         int from_userspace = (regs->cs & 3) == 3;
+        
+        /* An exception raised while a report is being printed: say so in
+         * as few steps as possible and stop. */
+        if (crash_report_depth > 0) {
+            serial_puts("\n*** EXCEPTION WHILE REPORTING AN EXCEPTION: vector ");
+            serial_dec(int_no);
+            report_reg(", RIP ", regs->rip);
+            report_reg(", error code ", regs->err_code);
+            serial_puts(" - SYSTEM HALTED ***\n");
+            while (1) {
+                __asm__ volatile("cli; hlt");
+            }
+        }
+        crash_report_depth = 1;
         
         serial_puts("\n╔══════════════════════════════════════════════════════════╗\n");
         if (from_userspace) {
@@ -189,8 +332,16 @@ void isr_handler(registers_t *regs) {
             serial_puts("\n");
         }
         
+        crash_print_selector_error(int_no, regs->err_code);
+        crash_print_context();
+        crash_print_registers(regs);
+        if (!from_userspace) {
+            crash_print_backtrace(regs);
+        }
+        
         /* Route to fault handler for userspace crashes */
         if (from_userspace) {
+            crash_report_depth = 0;
             serial_puts("\n[FAULT_ROUTER] Routing userspace exception...\n");
             fault_route(int_no, regs->err_code, regs->rip, regs->cs);
             /* Returning would re-run the faulting instruction forever:

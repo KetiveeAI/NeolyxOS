@@ -73,7 +73,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: neolyx-img
-          path: neolyx.img
+          # kernel.elf holds the symbols for this exact kernel: the smoke
+          # job needs it to name the functions in a crash report.
+          path: |
+            neolyx.img
+            kernel/kernel.elf
           retention-days: 7
 
   host-tests:
@@ -124,6 +128,9 @@ jobs:
       - name: Show the summary
         if: always()
         run: cat build/qemu-smoke/summary.txt 2>/dev/null || true
+      - name: Name the functions in a kernel crash report
+        if: failure()
+        run: scripts/symbolize.sh build/qemu-smoke/serial.log kernel/kernel.elf || true
       - name: Keep the serial log
         if: always()
         uses: actions/upload-artifact@v4
