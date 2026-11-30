@@ -149,12 +149,14 @@ today.
    an error under virtio and `fbtest` accepts that. **Owner decision.** The
    desktop itself draws into its own back buffer and uses `fb.flip_rects`.
    **Decided 2026-11-30:** the owner chose the option that suits later
-   hardware drivers: under virtio `fb.map` returns `-ENODEV` (logged), and
-   on the GOP path it is unchanged. A GPU driver, virtio or real hardware,
-   need not have a CPU-visible scanout to hand out. Checked before deciding:
-   nothing in the tree calls `fb.map`, and `fbtest` does not use it
-   either (it tests `fb.flip_rects` privilege), so the paragraph above was
-   wrong on that point.
+   hardware drivers: under virtio `fb.map` returns `-ENODEV` (the first
+   four refusals are logged), and on the GOP path it is unchanged. A GPU
+   driver, virtio or real hardware, need not have a CPU-visible scanout to
+   hand out. Checked before deciding: nothing that is built calls `fb.map`
+   (only the unbuilt `desktop/test/test_userspace.c` and the SDK wrapper
+   `nxsys_fb_map` reference it), and `fbtest` does not use it either (it
+   tests `fb.flip_rects` privilege), so the paragraph above was wrong on
+   that point.
 2. **Boot display with only `virtio-gpu-pci`.** It is a display-class device, not
    VGA-class, so OVMF very likely offers no GOP from it, and the loader needs
    one. The tests therefore keep QEMU's default VGA as the boot display and add
@@ -277,9 +279,9 @@ What changed against the design above:
   interrupts on) and leaves the device at DRIVER_OK after
   `GET_DISPLAY_INFO`. The GOP framebuffer globals and the kernel's own page
   tables only exist later, when the kernel is about to start the desktop.
-  So the first `fb.flip` or `fb.flip_rects` creates the resource, attaches
-  the backing store, copies the current GOP screen into it, transfers it,
-  sets scanout 0 and flushes. This needs no change to the boot sequence.
+  So the first `fb.flip` or `fb.flip_rects` creates the resource, allocates
+  the backing store and copies the current GOP screen into it, attaches it,
+  transfers it, sets scanout 0 and flushes. This needs no change to the boot sequence.
   The virtio BAR (above 4 GB) is in the kernel tables because `pci_init`
   registers it before `paging_init`. Process tables copy those entries. The
   backing store is PMM memory outside the reserved user window.
@@ -288,22 +290,35 @@ What changed against the design above:
   probe time. Under KVM the TSC is not reported invariant unless QEMU is
   given `+invtsc`, so the TSC is used either way: on a CPU whose TSC changes
   rate it is still a bound, only a looser or tighter one. The spin cap stays
-  behind it. Without a working PIT the old behaviour (spin cap) applies.
+  behind it. If calibration fails (PIT not running, or a rate outside
+  100 MHz to 10 GHz) the driver does not use the device at all: in syscall
+  context only the spin cap would be left, and for the reset loop (an MMIO
+  read per spin) that could mean tens of seconds with interrupts off. The
+  100 ms bound is per command: a failing frame can wait up to 100 ms for
+  the transfer, 100 for the flush and 100 for the reset, and the first-frame
+  setup sends five commands.
 - **Damage.** `fb.flip_rects` copies each clipped rectangle into the backing
   store and sends one `TRANSFER_TO_HOST_2D` and one `RESOURCE_FLUSH` for
   their bounding box. `fb.flip` copies the whole frame, draws the fallback
   cursor into it (G3.3 replaces that with the cursor queue) and flushes
-  the whole screen.
-- **Fallback.** Any error response, malformed answer or timeout resets the
-  device and frees its pages (or, if the reset fails, turns off bus
-  mastering and keeps the pages). The caller then copies its whole frame to
-  the GOP framebuffer, and the GOP path runs for the rest of the boot.
+  the whole screen; `fb.flip` with no frame flushes only the cursor box.
+- **Fallback.** Any error response, malformed answer, timeout, or damage
+  outside the resource makes the driver copy the backing store (the last
+  complete frame, cursor included) to the GOP framebuffer, then reset the
+  device and free its pages (or, if the reset fails, turn off bus mastering
+  and keep the pages). The GOP path runs for the rest of the boot. This
+  covers `fb.flip` with no frame too, which has nothing of its own to
+  repaint. A failure during the first-frame setup leaves the GOP untouched,
+  and that frame goes to the GOP directly.
 - **`fb.map`** returns `-ENODEV` while virtio is the display (owner
   decision above). `fb.info` is unchanged: the desktop checks that its
   `base_addr` is not 0.
-- **Test-only build switches** in `virtio_gpu.c`, set with
-  `VIRTIO_GPU_TEST="..."` in the environment of the kernel build and never
-  in a normal build: `-DVIRTIO_GPU_TEST_FORCE_ON` (enable without the
+- **Test-only build switches** in `virtio_gpu.c`, accepted only on the
+  make command line (`make -C kernel VIRTIO_GPU_TEST="..."`; the kernel
+  Makefile stops with an error if the variable comes from the environment)
+  and never in a normal build. A stamp file rebuilds `virtio_gpu.o`
+  whenever the value changes, so a test object cannot end up in a later
+  normal build. Switches: `-DVIRTIO_GPU_TEST_FORCE_ON` (enable without the
   loader flag, for local runs, because of ops #30) and
   `-DVIRTIO_GPU_TEST_FAIL_AFTER=N` (flush N is queued but never notified,
   so the device really never answers). Each one logs a WARNING at boot.
@@ -350,6 +365,20 @@ device present, the forced-on image passed 2 of 3 and the normal image
 back after the crash", with exactly 593920 bytes missing. The driver
 allocates nothing after the first frame. This is the existing flake
 (ops #29), not this change.
+
+Concurrency: only one CPU runs the kernel today (the other CPUs are never
+started), and fb.flip runs with interrupts off, so the driver state has no
+lock. It will need one when SMP arrives.
+
+Reviewed on 2026-11-30 by eight parallel review passes (hostile device
+input, memory and DMA, syscall security, concurrency and timing, failure
+paths, CLAUDE.md compliance, test mutations, documentation). Fixed from
+that: the fallback for `fb.flip` with no frame, the unbounded reset wait
+without a calibrated clock, the test switch leaking into a normal build,
+the unused tail of the backing page, an upper bound on the calibrated
+rate, the dropped last pixel per row of odd-width modes in the old
+`fb.flip` copy, 22 new host-test checks (every surviving mutation
+killed), and these docs.
 
 Not verified: the loader half (flag file to bit 2) end to end, as in G3.1
 (ops #30). A device that answers with errors (instead of timing out) was

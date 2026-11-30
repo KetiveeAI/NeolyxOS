@@ -8,8 +8,8 @@
  *
  * While the virtio-gpu display is active (NXGPU G3.2) the rectangles go to
  * its backing store instead and their bounding box is flushed to the host;
- * if that fails the driver turns itself off and the whole frame is copied
- * to the GOP framebuffer once, so the screen stays correct.
+ * if that fails the driver copies the last frame to the GOP framebuffer and
+ * turns itself off, so the screen stays correct.
  *
  * Only system processes (the desktop / window server) may call it.
  * Spec: docs/desktop/proposals/nxserver-window-protocol.md (approved 2026-11-01).
@@ -121,11 +121,10 @@ int64_t sys_fb_flip_rects_impl(uint64_t src, uint64_t urects, uint64_t count,
         }
     }
 
-    if (vt && virtio_gpu_display_flush(&damage) != 0) {
-        /* virtio is off now (logged by the driver): repaint the GOP screen,
-         * which still shows the frame from before the switch */
-        fb_copy_rect(gop, g_framebuffer_pitch, (const uint8_t *)src,
-                     0, 0, g_framebuffer_width, g_framebuffer_height);
+    if (vt) {
+        /* On failure the driver has repainted the GOP framebuffer from this
+         * frame and switched itself off (logged); nothing more to do */
+        (void)virtio_gpu_display_flush(&damage);
     }
     return 0;
 }

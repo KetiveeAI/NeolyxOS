@@ -225,6 +225,8 @@ static int vgpu_display_start(vgpu_t *p, const char **what) {
         for (uint64_t i = 0; i < row / 8u; i++) d[i] = s[i];
         if (row & 4u) ((uint32_t *)d)[row / 4u - 1u] = ((const uint32_t *)s)[row / 4u - 1u];
     }
+    /* The device gets whole pages: clear the unused tail of the last one */
+    for (uint64_t i = bytes; i < pages * VIRTQ_PAGE_SIZE; i++) dst[i] = 0;
 
     *what = "RESOURCE_ATTACH_BACKING";
     rc = vgpu_cmd_nodata(p, virtio_gpu_encode_attach_backing(req, cap, VGPU_RESOURCE_ID, p->backing,
@@ -300,6 +302,35 @@ uint8_t *virtio_gpu_display_target(uint32_t *pitch_out) {
     return (uint8_t *)(uintptr_t)g.backing;
 }
 
+/*
+ * Copy the backing store (the last complete frame, cursor included) to the
+ * GOP framebuffer, so the screen is right the moment virtio is switched
+ * off, whatever the caller passed. Only reads the backing store, which the
+ * device also only reads, so it is safe before the reset.
+ */
+static void vgpu_repaint_gop(const vgpu_t *p) {
+    if (!p->backing || !g_framebuffer_addr || p->width != g_framebuffer_width ||
+        p->height != g_framebuffer_height || g_framebuffer_pitch < (uint64_t)p->width * 4u) {
+        serial_puts(TAG "ERROR: cannot repaint the GOP framebuffer (size changed or no backing)\n");
+        return;
+    }
+    const uint8_t *src = (const uint8_t *)(uintptr_t)p->backing;
+    uint8_t *gop = (uint8_t *)(uintptr_t)g_framebuffer_addr;
+    const uint64_t row = (uint64_t)p->width * 4u;
+    for (uint32_t y = 0; y < p->height; y++) {
+        const uint32_t *s = (const uint32_t *)(src + (uint64_t)y * row);
+        volatile uint32_t *d = (volatile uint32_t *)(gop + (uint64_t)y * g_framebuffer_pitch);
+        for (uint32_t x = 0; x < p->width; x++) d[x] = s[x];
+    }
+}
+
+/* Switch to the GOP framebuffer for the rest of the boot (logged by caller) */
+static void vgpu_fall_back(vgpu_t *p) {
+    vgpu_repaint_gop(p);
+    vgpu_teardown(p);
+    serial_puts(TAG "GOP framebuffer repainted from the last frame; it is the display now\n");
+}
+
 static void vgpu_log_stats(void) {
     serial_puts(TAG "flush ");
     virtio_log_dec(g.flushes);
@@ -314,7 +345,12 @@ int virtio_gpu_display_flush(const virtio_gpu_bbox_t *damage) {
     if (!g.active || !damage) return VIRTIO_E_INVAL;
     virtio_gpu_rect_t r;
     if (!virtio_gpu_bbox_rect(damage, &r)) return VIRTIO_OK;
-    if (!virtio_gpu_rect_in_resource(&r, g.width, g.height)) return VIRTIO_E_INVAL;
+    if (!virtio_gpu_rect_in_resource(&r, g.width, g.height)) {
+        /* Callers clip, so this means the screen size changed under us */
+        serial_puts(TAG "ERROR: damage outside the resource; falling back to the GOP framebuffer\n");
+        vgpu_fall_back(&g);
+        return VIRTIO_E_INVAL;
+    }
 
     int notify = 1;
 #ifdef VIRTIO_GPU_TEST_FAIL_AFTER
@@ -334,7 +370,7 @@ int virtio_gpu_display_flush(const virtio_gpu_bbox_t *damage) {
         virtio_log_dec(us);
         serial_puts(" us; falling back to the GOP framebuffer for the rest of this boot\n");
         if (g.flushes) vgpu_log_stats();
-        vgpu_teardown(&g);
+        vgpu_fall_back(&g);
         return rc;
     }
 
@@ -379,8 +415,14 @@ int virtio_gpu_probe(void) {
     serial_puts("\n");
 
     /* Interrupts are on here: calibrate the clock that bounds every wait,
-     * including the ones inside fb.flip, which runs with them off */
-    (void)virtio_pci_clock_init();
+     * including the ones inside fb.flip, which runs with them off. Without
+     * it a wait there would end only by the spin cap, which for the reset
+     * loop (an MMIO read per spin) can take tens of seconds: refuse. */
+    if (virtio_pci_clock_init() == 0) {
+        serial_puts(TAG "ERROR: no calibrated clock to bound waits inside syscalls; "
+                    "not using the device, GOP framebuffer stays the display\n");
+        return VIRTIO_E_DEVICE;
+    }
 
     vgpu_t *p = &g;
     uint8_t *raw = (uint8_t *)p;

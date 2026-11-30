@@ -189,10 +189,11 @@ void virtio_pci_close(virtio_pci_dev_t *vd) {
  *
  * Waits are bounded in time. The PIT only advances while interrupts are
  * enabled, and syscalls (fb.flip) run with them disabled, so a wait there
- * would only end by the spin cap. When the CPU has an invariant TSC it is
- * calibrated once against the PIT (virtio_pci_clock_init, called at boot
- * with interrupts on) and used for every deadline. Without it the PIT plus
- * the spin cap bound the wait, as in G3.1.
+ * would only end by the spin cap. The TSC is calibrated once against the
+ * PIT (virtio_pci_clock_init, called at boot with interrupts on) and used
+ * for every deadline, invariant or not (see there). If calibration fails
+ * the PIT plus the spin cap bound the wait, as in G3.1, and the virtio-gpu
+ * driver does not use the device from syscall context at all.
  */
 
 static uint64_t g_tsc_per_ms = 0;       /* 0 = TSC not usable */
@@ -238,7 +239,7 @@ uint64_t virtio_pci_clock_init(void) {
         __asm__ volatile("pause");
     }
     uint64_t per_ms = (vio_rdtsc() - c0) / 20;
-    if (per_ms < 100000ull) {      /* below 100 MHz: not believable */
+    if (per_ms < 100000ull || per_ms > 10000000ull) {   /* outside 100 MHz..10 GHz */
         serial_puts("[VIRTIO] TSC calibration implausible; TSC not used\n");
         return 0;
     }

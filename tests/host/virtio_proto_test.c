@@ -498,6 +498,58 @@ static void test_2d_ring(void) {
     }
 }
 
+/* Edge cases found by mutation testing: each line kills a mutation that
+ * survived the tests above (limits at exactly the boundary, NULL guards,
+ * the y axis of the damage box). */
+static void test_2d_mutations(void) {
+    uint8_t b[128];
+    CHECK(virtio_gpu_resource_bytes(16384, 1) == 65536);
+    CHECK(virtio_gpu_resource_bytes(1, 16384) == 65536);
+    virtio_gpu_rect_t r0h = {0, 0, 5, 0};
+    CHECK(!virtio_gpu_rect_in_resource(&r0h, 1280, 800));
+    virtio_gpu_rect_t ypast = {0, 0, 1280, 801};
+    CHECK(!virtio_gpu_rect_in_resource(&ypast, 1280, 800));
+
+    virtio_gpu_rect_t one = {0, 0, 1, 1};
+    /* NULL buffer, short cap, resource id 0 and an oversized resource,
+     * with an otherwise valid rectangle */
+    CHECK(virtio_gpu_encode_attach_backing(NULL, sizeof(b), 1, 0x1000000, 1280u * 800u * 4u, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_set_scanout(NULL, sizeof(b), 0, 1, &one, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_set_scanout(b, 47, 0, 1, &one, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_set_scanout(b, sizeof(b), 0, 0, &one, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_set_scanout(b, sizeof(b), 0, 1, &one, 8192, 8192) == 0);
+    CHECK(virtio_gpu_encode_transfer_to_host_2d(NULL, sizeof(b), 1, &one, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_transfer_to_host_2d(b, sizeof(b), 0, &one, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_transfer_to_host_2d(b, sizeof(b), 1, &one, 8192, 8192) == 0);
+    CHECK(virtio_gpu_encode_resource_flush(NULL, sizeof(b), 1, &one, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_resource_flush(b, 47, 1, &one, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_resource_flush(b, sizeof(b), 1, &one, 8192, 8192) == 0);
+    virtio_gpu_rect_t yover = {0, 0xFFFFFFF0u, 1, 0x20};
+    CHECK(virtio_gpu_encode_transfer_to_host_2d(b, sizeof(b), 1, &yover, 1280, 800) == 0);
+
+    /* Stride term alone: x = 0, y = 3 */
+    virtio_gpu_rect_t row3 = {0, 3, 10, 1};
+    CHECK(virtio_gpu_encode_transfer_to_host_2d(b, sizeof(b), 1, &row3, 1280, 800) == 56);
+    CHECK(((virtio_gpu_transfer_to_host_2d_t *)b)->offset == 3ull * 1280 * 4);
+
+    uint8_t resp[24];
+    set_hdr_type(resp, 0x11FF);                 /* just below the error range */
+    CHECK(virtio_gpu_check_nodata(resp, 24) == VIRTIO_E_RESP_TYPE);
+
+    virtio_gpu_bbox_t bb;
+    virtio_gpu_rect_t r;
+    virtio_gpu_bbox_reset(&bb);
+    virtio_gpu_bbox_add(&bb, 5, 5, 9, 5);       /* empty in y */
+    virtio_gpu_bbox_add(&bb, 5, 9, 9, 3);       /* inverted in y */
+    CHECK(!virtio_gpu_bbox_rect(&bb, &r));
+    virtio_gpu_bbox_add(&bb, 10, 20, 30, 40);
+    virtio_gpu_bbox_add(&bb, 15, 10, 50, 25);   /* grows y0 and x1 only */
+    CHECK(virtio_gpu_bbox_rect(&bb, &r) && r.x == 10 && r.y == 10 && r.width == 40 && r.height == 30);
+    CHECK(!virtio_gpu_bbox_rect(&bb, NULL));
+    virtio_gpu_bbox_reset(NULL);                /* must not crash */
+    virtio_gpu_bbox_add(NULL, 0, 0, 1, 1);      /* must not crash */
+}
+
 int main(void) {
     test_caps();
     test_features();
@@ -510,6 +562,7 @@ int main(void) {
     test_2d_nodata();
     test_2d_bbox();
     test_2d_ring();
+    test_2d_mutations();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     printf("RESULT: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

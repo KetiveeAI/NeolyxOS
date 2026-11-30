@@ -899,9 +899,10 @@ int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4
     /*
      * NXGPU G3.2: while the virtio-gpu display is active the frame goes to
      * its backing store (pitch width * 4, the back buffer's own layout), the
-     * cursor is drawn there and the whole screen is flushed. If the flush
-     * fails the driver has switched itself off; fall through to the GOP copy
-     * below, which repaints the whole frame there.
+     * cursor is drawn there and the changed area (the whole screen, or only
+     * the cursor box when no frame is passed) is flushed. If the flush fails
+     * the driver copies this frame, cursor included, to the GOP framebuffer
+     * and switches itself off, so there is nothing left to do here.
      */
     uint32_t vpitch = 0;
     uint8_t *vt = virtio_gpu_display_target(&vpitch);
@@ -930,7 +931,8 @@ int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4
             }
         }
         kernel_draw_cursor_on(vt, vpitch);
-        if (virtio_gpu_display_flush(&damage) == 0) return 0;
+        (void)virtio_gpu_display_flush(&damage);
+        return 0;
     }
 
     /* If userspace provides a back buffer, copy it to front buffer */
@@ -991,6 +993,9 @@ int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4
                 
                 for (uint32_t i = 0; i < count64; i++) {
                     d64[i] = s64[i];
+                }
+                if (row_bytes & 4) {    /* odd width: last pixel of the row */
+                    ((uint32_t *)d64)[row_bytes / 4 - 1] = ((const uint32_t *)s64)[row_bytes / 4 - 1];
                 }
             }
         }

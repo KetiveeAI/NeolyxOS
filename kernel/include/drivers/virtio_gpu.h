@@ -14,7 +14,8 @@
  * the backing store (virtio_gpu_display_target) and push the changed area
  * to the host (virtio_gpu_display_flush). Any failure, at setup or on a
  * later flush, resets the device and the GOP framebuffer is the screen
- * again; the caller repaints it in full once.
+ * again; after a failed flush the driver first copies the last frame from
+ * the backing store to it.
  * See docs/desktop/proposals/virtio-gpu-display.md.
  *
  * Copyright (c) 2025-2026 KetiveeAI
@@ -39,12 +40,15 @@
 void virtio_gpu_set_enabled(int on);
 
 /**
- * virtio_gpu_probe - Probe the device and, on success, make it the display
- * (after the PCI scan, with interrupts enabled).
+ * virtio_gpu_probe - Probe the device and leave it ready (after the PCI
+ * scan, with interrupts enabled); the scanout is set up on the first
+ * fb.flip / fb.flip_rects.
  *
- * Does nothing at all, not even a PCI lookup, unless enabled. Any failure
- * is logged, the device is reset and its pages freed; the boot continues
- * on the GOP framebuffer either way.
+ * Does nothing at all, not even a PCI lookup, unless enabled. Refuses the
+ * device when the wait clock cannot be calibrated. Any failure is logged
+ * and the device reset; its pages are freed, or, if the reset itself fails,
+ * kept allocated with bus mastering off. The boot continues on the GOP
+ * framebuffer either way.
  */
 int virtio_gpu_probe(void);
 
@@ -68,10 +72,11 @@ uint8_t *virtio_gpu_display_target(uint32_t *pitch_out);
  *          inside the screen (it is checked again before encoding)
  *
  * Returns VIRTIO_OK (also for an empty @damage), VIRTIO_E_INVAL when not
- * active or @damage is outside the screen (nothing is sent), or another
- * negative code: the device failed or timed out, it has been reset, the
- * virtio display is off for the rest of the boot and the caller must copy
- * its whole frame to the GOP framebuffer.
+ * active, or a negative code after a failure: @damage outside the screen,
+ * an error answer or a timeout. Then the driver has already copied the
+ * last frame (the backing store) to the GOP framebuffer and reset the
+ * device; the virtio display is off for the rest of the boot and the
+ * caller has nothing left to do.
  */
 int virtio_gpu_display_flush(const virtio_gpu_bbox_t *damage);
 

@@ -338,6 +338,8 @@ if [ "$SHOT" -eq 1 ] && alive; then
     [ -s "$WORK/screen.ppm" ] && cp "$WORK/screen.ppm" "$OUT/screen.ppm" && log "screenshot: $OUT/screen.ppm"
     if [ "$VGPU" -eq 1 ] && [ -s "$WORK/screen-virtio.ppm" ]; then
         cp "$WORK/screen-virtio.ppm" "$OUT/screen-virtio.ppm" && log "screenshot (virtio-gpu head): $OUT/screen-virtio.ppm"
+    elif [ "$VGPU" -eq 1 ]; then
+        log "WARNING: no screendump of the virtio-gpu head (QEMU refused 'screendump ... vgpu0')"
     fi
 fi
 
