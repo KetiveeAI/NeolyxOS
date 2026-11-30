@@ -364,6 +364,121 @@ uint32_t virtio_gpu_resp_type(const void *resp, uint32_t len);
  */
 const char *virtio_gpu_resp_name(uint32_t type);
 
+/* ============ virtio-gpu 2D (spec 5.7.6.7, phase G3.2) ============ */
+
+#define VIRTIO_GPU_CMD_RESOURCE_CREATE_2D       0x0101
+#define VIRTIO_GPU_CMD_RESOURCE_UNREF           0x0102
+#define VIRTIO_GPU_CMD_SET_SCANOUT              0x0103
+#define VIRTIO_GPU_CMD_RESOURCE_FLUSH           0x0104
+#define VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D      0x0105
+#define VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING  0x0106
+
+/* B8G8R8X8: bytes B, G, R, X in memory = the 0xXXRRGGBB words the desktop draws */
+#define VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM        2
+
+/* Proposal section 6: one resource is at most 64 MiB */
+#define VIRTIO_GPU_MAX_RESOURCE_BYTES   (64ull * 1024ull * 1024ull)
+
+typedef struct {
+    virtio_gpu_ctrl_hdr_t hdr;
+    uint32_t resource_id;
+    uint32_t format;
+    uint32_t width;
+    uint32_t height;
+} __attribute__((packed)) virtio_gpu_resource_create_2d_t;
+
+typedef struct {
+    uint64_t addr;
+    uint32_t length;
+    uint32_t padding;
+} __attribute__((packed)) virtio_gpu_mem_entry_t;
+
+typedef struct {
+    virtio_gpu_ctrl_hdr_t hdr;
+    uint32_t resource_id;
+    uint32_t nr_entries;
+    virtio_gpu_mem_entry_t entry;   /* this driver attaches one contiguous run */
+} __attribute__((packed)) virtio_gpu_attach_backing_1_t;
+
+typedef struct {
+    virtio_gpu_ctrl_hdr_t hdr;
+    virtio_gpu_rect_t r;
+    uint32_t scanout_id;
+    uint32_t resource_id;
+} __attribute__((packed)) virtio_gpu_set_scanout_t;
+
+typedef struct {
+    virtio_gpu_ctrl_hdr_t hdr;
+    virtio_gpu_rect_t r;
+    uint32_t resource_id;
+    uint32_t padding;
+} __attribute__((packed)) virtio_gpu_resource_flush_t;
+
+typedef struct {
+    virtio_gpu_ctrl_hdr_t hdr;
+    virtio_gpu_rect_t r;
+    uint64_t offset;
+    uint32_t resource_id;
+    uint32_t padding;
+} __attribute__((packed)) virtio_gpu_transfer_to_host_2d_t;
+
+/**
+ * virtio_gpu_resource_bytes - Bytes of a B8G8R8X8 resource of @w x @h.
+ * Returns 0 when either side is 0 or above VIRTIO_GPU_MAX_DIM, or the
+ * result is above VIRTIO_GPU_MAX_RESOURCE_BYTES (64-bit arithmetic).
+ */
+uint64_t virtio_gpu_resource_bytes(uint32_t w, uint32_t h);
+
+/**
+ * virtio_gpu_rect_in_resource - Check @r lies inside a @w x @h resource and
+ * is not empty (64-bit arithmetic). Returns 1 or 0.
+ */
+int virtio_gpu_rect_in_resource(const virtio_gpu_rect_t *r, uint32_t w, uint32_t h);
+
+/*
+ * Encoders. Each writes one request into @buf (@cap bytes) and returns its
+ * length, or 0 when an argument is invalid: NULL buffer, @cap too small,
+ * resource id 0, a size virtio_gpu_resource_bytes rejects, or a rectangle
+ * outside the resource (@res_w x @res_h). Nothing invalid reaches the device.
+ */
+uint32_t virtio_gpu_encode_resource_create_2d(void *buf, uint32_t cap, uint32_t resource_id,
+                                              uint32_t w, uint32_t h);
+/* @addr, @length: one contiguous, page-aligned run of at least the resource size */
+uint32_t virtio_gpu_encode_attach_backing(void *buf, uint32_t cap, uint32_t resource_id,
+                                          uint64_t addr, uint32_t length,
+                                          uint32_t res_w, uint32_t res_h);
+uint32_t virtio_gpu_encode_set_scanout(void *buf, uint32_t cap, uint32_t scanout_id,
+                                       uint32_t resource_id, const virtio_gpu_rect_t *r,
+                                       uint32_t res_w, uint32_t res_h);
+/* The backing has a stride of res_w * 4, so offset = (y * res_w + x) * 4 */
+uint32_t virtio_gpu_encode_transfer_to_host_2d(void *buf, uint32_t cap, uint32_t resource_id,
+                                               const virtio_gpu_rect_t *r,
+                                               uint32_t res_w, uint32_t res_h);
+uint32_t virtio_gpu_encode_resource_flush(void *buf, uint32_t cap, uint32_t resource_id,
+                                          const virtio_gpu_rect_t *r,
+                                          uint32_t res_w, uint32_t res_h);
+
+/**
+ * virtio_gpu_check_nodata - Validate the response to a 2D command.
+ * Returns VIRTIO_OK for OK_NODATA, VIRTIO_E_RESP_SHORT, VIRTIO_E_RESP_ERR
+ * for an error response, or VIRTIO_E_RESP_TYPE for anything else.
+ */
+int virtio_gpu_check_nodata(const void *resp, uint32_t len);
+
+/**
+ * virtio_gpu_bbox_t - Bounding box of damaged rectangles, [x0,x1) x [y0,y1).
+ */
+typedef struct {
+    uint32_t x0, y0, x1, y1;
+    int      empty;
+} virtio_gpu_bbox_t;
+
+void virtio_gpu_bbox_reset(virtio_gpu_bbox_t *b);
+/* Adds [x0,x1) x [y0,y1); ignores empty or inverted input */
+void virtio_gpu_bbox_add(virtio_gpu_bbox_t *b, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);
+/* Returns 1 and fills @r when the box is not empty, else 0 */
+int virtio_gpu_bbox_rect(const virtio_gpu_bbox_t *b, virtio_gpu_rect_t *r);
+
 /**
  * virtio_strerror - Short description of a VIRTIO_E_* code (never NULL).
  */

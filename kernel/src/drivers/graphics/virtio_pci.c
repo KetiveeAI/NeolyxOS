@@ -185,16 +185,106 @@ void virtio_pci_close(virtio_pci_dev_t *vd) {
 
 /* ============ Status, reset, features ============ */
 
+/* ============ Clock ============
+ *
+ * Waits are bounded in time. The PIT only advances while interrupts are
+ * enabled, and syscalls (fb.flip) run with them disabled, so a wait there
+ * would only end by the spin cap. When the CPU has an invariant TSC it is
+ * calibrated once against the PIT (virtio_pci_clock_init, called at boot
+ * with interrupts on) and used for every deadline. Without it the PIT plus
+ * the spin cap bound the wait, as in G3.1.
+ */
+
+static uint64_t g_tsc_per_ms = 0;       /* 0 = TSC not usable */
+
+static inline uint64_t vio_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("lfence; rdtsc" : "=a"(lo), "=d"(hi) :: "memory");
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static int vio_tsc_invariant(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u), "c"(0));
+    if (a < 0x80000007u) return 0;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000007u), "c"(0));
+    return (d >> 8) & 1;
+}
+
+uint64_t virtio_pci_clock_init(void) {
+    if (g_tsc_per_ms) return g_tsc_per_ms;
+    /* A TSC that is not reported invariant (KVM hides the bit unless asked)
+     * can change rate with the CPU clock on old parts, which makes a bound
+     * looser or tighter by that ratio but still a bound; the spin cap stays
+     * behind it. A TSC that stops in deep C-states does not matter here:
+     * the CPU is busy polling while a wait runs. */
+    const int invariant = vio_tsc_invariant();
+    /* Align to a tick edge, then count TSC cycles over 20 PIT ticks */
+    uint64_t t0 = pit_get_ticks(), spin = 0;
+    while (pit_get_ticks() == t0) {
+        if (++spin >= VIO_SPIN_CAP) {
+            serial_puts("[VIRTIO] PIT not advancing; TSC not calibrated, waits use the spin cap\n");
+            return 0;
+        }
+        __asm__ volatile("pause");
+    }
+    uint64_t p0 = pit_get_ticks(), c0 = vio_rdtsc();
+    spin = 0;
+    while (pit_get_ticks() - p0 < 20) {
+        if (++spin >= VIO_SPIN_CAP) {
+            serial_puts("[VIRTIO] PIT stalled during calibration; TSC not used\n");
+            return 0;
+        }
+        __asm__ volatile("pause");
+    }
+    uint64_t per_ms = (vio_rdtsc() - c0) / 20;
+    if (per_ms < 100000ull) {      /* below 100 MHz: not believable */
+        serial_puts("[VIRTIO] TSC calibration implausible; TSC not used\n");
+        return 0;
+    }
+    g_tsc_per_ms = per_ms;
+    serial_puts("[VIRTIO] TSC ");
+    virtio_log_dec(per_ms / 1000);
+    serial_puts(invariant ? " MHz (invariant), used for wait deadlines\n"
+                          : " MHz (not reported invariant), used to bound waits; spin cap kept\n");
+    return per_ms;
+}
+
+typedef struct {
+    uint64_t tsc0, pit0, spin;
+    uint32_t ms;
+} vio_deadline_t;
+
+static void dl_start(vio_deadline_t *d, uint32_t ms) {
+    d->tsc0 = vio_rdtsc();
+    d->pit0 = pit_get_ticks();
+    d->spin = 0;
+    d->ms = ms;
+}
+
+static uint64_t dl_elapsed_us(const vio_deadline_t *d) {
+    if (g_tsc_per_ms) return (vio_rdtsc() - d->tsc0) * 1000ull / g_tsc_per_ms;
+    return (pit_get_ticks() - d->pit0) * 1000ull;
+}
+
+/* 1 when the deadline passed; 2 when only the spin cap ended it */
+static int dl_expired(vio_deadline_t *d) {
+    if (dl_elapsed_us(d) >= (uint64_t)d->ms * 1000ull) return 1;
+    if (++d->spin >= VIO_SPIN_CAP) return 2;
+    return 0;
+}
+
 int virtio_pci_reset(virtio_pci_dev_t *vd) {
     if (!vd || !vd->opened) return VIRTIO_E_INVAL;
     mw8(vd->common, VIRTIO_COMMON_STATUS, 0);
-    uint64_t start = pit_get_ticks();
-    for (uint64_t spin = 0; spin < VIO_SPIN_CAP; spin++) {
+    vio_deadline_t dl;
+    dl_start(&dl, VIO_RESET_TIMEOUT_MS);
+    for (;;) {
         if (mr8(vd->common, VIRTIO_COMMON_STATUS) == 0) {
             (void)mr8(vd->isr, 0);          /* clear any latched interrupt cause */
             return VIRTIO_OK;
         }
-        if (pit_get_ticks() - start >= VIO_RESET_TIMEOUT_MS) break;
+        if (dl_expired(&dl)) break;
         __asm__ volatile("pause");
     }
     vlog(vd, "ERROR: device did not complete reset\n");
@@ -365,26 +455,25 @@ void virtio_pci_notify(virtio_pci_dev_t *vd, const virtio_pci_queue_t *q) {
 }
 
 int virtio_pci_wait(virtio_pci_dev_t *vd, virtio_pci_queue_t *q, uint32_t timeout_ms,
-                    uint32_t *len_out, uint64_t *elapsed_ms) {
+                    uint32_t *len_out, uint64_t *elapsed_us) {
     if (!vd || !vd->opened || !q || !len_out) return VIRTIO_E_INVAL;
     *len_out = 0;
-    if (elapsed_ms) *elapsed_ms = 0;
+    if (elapsed_us) *elapsed_us = 0;
 
-    uint64_t start = pit_get_ticks();
-    uint64_t spin = 0;
+    vio_deadline_t dl;
+    dl_start(&dl, timeout_ms);
     int rc;
     for (;;) {
         rc = virtq_poll(&q->vq, len_out);
         if (rc != 0) break;
-        uint64_t waited = pit_get_ticks() - start;
-        if (waited >= timeout_ms) { rc = VIRTIO_E_TIMEOUT; break; }
-        if (++spin >= VIO_SPIN_CAP) {
-            vlog(vd, "WARNING: wait ended by the spin cap (timer not advancing?)\n");
+        int ex = dl_expired(&dl);
+        if (ex) {
+            if (ex == 2) vlog(vd, "WARNING: wait ended by the spin cap (no working clock?)\n");
             rc = VIRTIO_E_TIMEOUT;
             break;
         }
         /* Status lives in MMIO (a VM exit per read): check it only now and then */
-        if ((spin & 0x3FF) == 0 &&
+        if ((dl.spin & 0x3FF) == 0 &&
             (mr8(vd->common, VIRTIO_COMMON_STATUS) & VIRTIO_STATUS_NEEDS_RESET)) {
             vlog(vd, "ERROR: device signalled DEVICE_NEEDS_RESET\n");
             rc = VIRTIO_E_DEVICE;
@@ -392,6 +481,6 @@ int virtio_pci_wait(virtio_pci_dev_t *vd, virtio_pci_queue_t *q, uint32_t timeou
         }
         __asm__ volatile("pause");
     }
-    if (elapsed_ms) *elapsed_ms = pit_get_ticks() - start;
+    if (elapsed_us) *elapsed_us = dl_elapsed_us(&dl);
     return rc == 1 ? VIRTIO_OK : rc;
 }

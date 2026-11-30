@@ -343,6 +343,161 @@ static void test_display_info(void) {
     CHECK(virtio_gpu_resp_type(buf, 23) == 0);
 }
 
+/* ============ G3.2: 2D commands ============ */
+
+static void set_hdr_type(uint8_t *b, uint32_t type) {
+    memset(b, 0, sizeof(virtio_gpu_ctrl_hdr_t));
+    ((virtio_gpu_ctrl_hdr_t *)b)->type = type;
+}
+
+static void test_2d_sizes(void) {
+    CHECK(virtio_gpu_resource_bytes(1280, 800) == 1280ull * 800 * 4);
+    CHECK(virtio_gpu_resource_bytes(0, 800) == 0);
+    CHECK(virtio_gpu_resource_bytes(800, 0) == 0);
+    CHECK(virtio_gpu_resource_bytes(VIRTIO_GPU_MAX_DIM + 1, 1) == 0);
+    CHECK(virtio_gpu_resource_bytes(1, VIRTIO_GPU_MAX_DIM + 1) == 0);
+    CHECK(virtio_gpu_resource_bytes(4096, 4096) == 64ull * 1024 * 1024);   /* exactly the cap */
+    CHECK(virtio_gpu_resource_bytes(4096, 4097) == 0);                      /* one row over */
+    CHECK(virtio_gpu_resource_bytes(16384, 16384) == 0);                    /* 1 GiB */
+
+    virtio_gpu_rect_t r = {0, 0, 1280, 800};
+    CHECK(virtio_gpu_rect_in_resource(&r, 1280, 800));
+    r.x = 1; CHECK(!virtio_gpu_rect_in_resource(&r, 1280, 800));
+    r = (virtio_gpu_rect_t){1279, 799, 1, 1}; CHECK(virtio_gpu_rect_in_resource(&r, 1280, 800));
+    r = (virtio_gpu_rect_t){0, 0, 0, 5};      CHECK(!virtio_gpu_rect_in_resource(&r, 1280, 800));
+    r = (virtio_gpu_rect_t){0xFFFFFFFFu, 0, 2, 1}; CHECK(!virtio_gpu_rect_in_resource(&r, 1280, 800));
+    r = (virtio_gpu_rect_t){0, 0xFFFFFFF0u, 1, 0x20}; CHECK(!virtio_gpu_rect_in_resource(&r, 1280, 800));
+    CHECK(!virtio_gpu_rect_in_resource(NULL, 1280, 800));
+}
+
+static void test_2d_encode(void) {
+    uint8_t b[128];
+    memset(b, 0xAA, sizeof(b));
+    uint32_t n = virtio_gpu_encode_resource_create_2d(b, sizeof(b), 1, 1280, 800);
+    CHECK(n == 40);
+    virtio_gpu_resource_create_2d_t *c = (virtio_gpu_resource_create_2d_t *)b;
+    CHECK(c->hdr.type == VIRTIO_GPU_CMD_RESOURCE_CREATE_2D && c->hdr.flags == 0 &&
+          c->hdr.fence_id == 0 && c->hdr.ctx_id == 0);
+    CHECK(c->resource_id == 1 && c->format == VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM &&
+          c->width == 1280 && c->height == 800);
+    CHECK(b[40] == 0xAA);                                           /* nothing written past it */
+    CHECK(virtio_gpu_encode_resource_create_2d(b, 39, 1, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d(NULL, 128, 1, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d(b, sizeof(b), 0, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d(b, sizeof(b), 1, 0, 800) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d(b, sizeof(b), 1, 8192, 8192) == 0);   /* 256 MiB */
+
+    const uint32_t bytes = 1280u * 800u * 4u;
+    n = virtio_gpu_encode_attach_backing(b, sizeof(b), 1, 0x1000000, bytes, 1280, 800);
+    CHECK(n == 48);
+    virtio_gpu_attach_backing_1_t *a = (virtio_gpu_attach_backing_1_t *)b;
+    CHECK(a->hdr.type == VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING && a->resource_id == 1 &&
+          a->nr_entries == 1 && a->entry.addr == 0x1000000 && a->entry.length == bytes &&
+          a->entry.padding == 0);
+    CHECK(virtio_gpu_encode_attach_backing(b, sizeof(b), 1, 0x1000000, bytes - 1, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_attach_backing(b, sizeof(b), 1, 0x1000010, bytes, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_attach_backing(b, sizeof(b), 1, 0, bytes, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_attach_backing(b, sizeof(b), 1, 0xFFFFFFFFFFFFF000ull, bytes, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_attach_backing(b, 47, 1, 0x1000000, bytes, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_attach_backing(b, sizeof(b), 0, 0x1000000, bytes, 1280, 800) == 0);
+
+    virtio_gpu_rect_t full = {0, 0, 1280, 800};
+    n = virtio_gpu_encode_set_scanout(b, sizeof(b), 0, 1, &full, 1280, 800);
+    CHECK(n == 48);
+    virtio_gpu_set_scanout_t *ss = (virtio_gpu_set_scanout_t *)b;
+    CHECK(ss->hdr.type == VIRTIO_GPU_CMD_SET_SCANOUT && ss->scanout_id == 0 && ss->resource_id == 1 &&
+          ss->r.width == 1280 && ss->r.height == 800);
+    CHECK(virtio_gpu_encode_set_scanout(b, sizeof(b), VIRTIO_GPU_MAX_SCANOUTS, 1, &full, 1280, 800) == 0);
+    virtio_gpu_rect_t big = {0, 0, 1281, 800};
+    CHECK(virtio_gpu_encode_set_scanout(b, sizeof(b), 0, 1, &big, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_set_scanout(b, sizeof(b), 0, 1, NULL, 1280, 800) == 0);
+
+    virtio_gpu_rect_t part = {100, 50, 200, 30};
+    n = virtio_gpu_encode_transfer_to_host_2d(b, sizeof(b), 1, &part, 1280, 800);
+    CHECK(n == 56);
+    virtio_gpu_transfer_to_host_2d_t *t = (virtio_gpu_transfer_to_host_2d_t *)b;
+    CHECK(t->hdr.type == VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D && t->resource_id == 1 &&
+          t->r.x == 100 && t->r.y == 50 && t->r.width == 200 && t->r.height == 30 && t->padding == 0);
+    CHECK(t->offset == (50ull * 1280 + 100) * 4);
+    CHECK(virtio_gpu_encode_transfer_to_host_2d(b, 55, 1, &part, 1280, 800) == 0);
+    virtio_gpu_rect_t off = {1200, 0, 81, 1};
+    CHECK(virtio_gpu_encode_transfer_to_host_2d(b, sizeof(b), 1, &off, 1280, 800) == 0);
+    virtio_gpu_rect_t empty = {10, 10, 0, 0};
+    CHECK(virtio_gpu_encode_transfer_to_host_2d(b, sizeof(b), 1, &empty, 1280, 800) == 0);
+
+    n = virtio_gpu_encode_resource_flush(b, sizeof(b), 1, &part, 1280, 800);
+    CHECK(n == 48);
+    virtio_gpu_resource_flush_t *f = (virtio_gpu_resource_flush_t *)b;
+    CHECK(f->hdr.type == VIRTIO_GPU_CMD_RESOURCE_FLUSH && f->resource_id == 1 &&
+          f->r.x == 100 && f->r.height == 30 && f->padding == 0);
+    CHECK(virtio_gpu_encode_resource_flush(b, sizeof(b), 1, &off, 1280, 800) == 0);
+    CHECK(virtio_gpu_encode_resource_flush(b, sizeof(b), 0, &part, 1280, 800) == 0);
+}
+
+static void test_2d_nodata(void) {
+    uint8_t r[64];
+    set_hdr_type(r, VIRTIO_GPU_RESP_OK_NODATA);
+    CHECK(virtio_gpu_check_nodata(r, 24) == VIRTIO_OK);
+    CHECK(virtio_gpu_check_nodata(r, 23) == VIRTIO_E_RESP_SHORT);
+    CHECK(virtio_gpu_check_nodata(r, 0) == VIRTIO_E_RESP_SHORT);
+    CHECK(virtio_gpu_check_nodata(NULL, 24) == VIRTIO_E_INVAL);
+    set_hdr_type(r, VIRTIO_GPU_RESP_OK_DISPLAY_INFO);
+    CHECK(virtio_gpu_check_nodata(r, 24) == VIRTIO_E_RESP_TYPE);
+    set_hdr_type(r, 0);
+    CHECK(virtio_gpu_check_nodata(r, 24) == VIRTIO_E_RESP_TYPE);
+    uint32_t errs[] = {VIRTIO_GPU_RESP_ERR_UNSPEC, VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY,
+                       VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID, VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
+                       0x12FF};
+    for (unsigned i = 0; i < sizeof(errs) / sizeof(errs[0]); i++) {
+        set_hdr_type(r, errs[i]);
+        CHECK(virtio_gpu_check_nodata(r, 24) == VIRTIO_E_RESP_ERR);
+    }
+    set_hdr_type(r, 0x1300);
+    CHECK(virtio_gpu_check_nodata(r, 24) == VIRTIO_E_RESP_TYPE);
+}
+
+static void test_2d_bbox(void) {
+    virtio_gpu_bbox_t b;
+    virtio_gpu_rect_t r;
+    virtio_gpu_bbox_reset(&b);
+    CHECK(!virtio_gpu_bbox_rect(&b, &r));
+    virtio_gpu_bbox_add(&b, 5, 5, 5, 9);        /* empty: ignored */
+    virtio_gpu_bbox_add(&b, 9, 5, 3, 9);        /* inverted: ignored */
+    CHECK(!virtio_gpu_bbox_rect(&b, &r));
+    virtio_gpu_bbox_add(&b, 10, 20, 30, 40);
+    CHECK(virtio_gpu_bbox_rect(&b, &r) && r.x == 10 && r.y == 20 && r.width == 20 && r.height == 20);
+    virtio_gpu_bbox_add(&b, 0, 30, 15, 100);
+    CHECK(virtio_gpu_bbox_rect(&b, &r) && r.x == 0 && r.y == 20 && r.width == 30 && r.height == 80);
+    CHECK(!virtio_gpu_bbox_rect(NULL, &r));
+}
+
+/* Full 2D sequence through the ring against the fake device, with hostile answers */
+static void test_2d_ring(void) {
+    virtq_t vq;
+    fake_dev_t d = {0, 0};
+    CHECK(virtq_init(&vq, g_qmem, 16) == VIRTIO_OK);
+    virtio_gpu_rect_t part = {0, 0, 64, 64};
+    const uint32_t answers[] = {VIRTIO_GPU_RESP_OK_NODATA, VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID,
+                                VIRTIO_GPU_RESP_OK_DISPLAY_INFO, VIRTIO_GPU_RESP_OK_NODATA};
+    const int expect[] = {VIRTIO_OK, VIRTIO_E_RESP_ERR, VIRTIO_E_RESP_TYPE, VIRTIO_E_RESP_SHORT};
+    const uint32_t lens[] = {24, 24, 24, 12};
+    for (int i = 0; i < 4; i++) {
+        uint32_t n = virtio_gpu_encode_transfer_to_host_2d(g_req, sizeof(g_req), 1, &part, 1280, 800);
+        CHECK(n == 56);
+        memset(g_resp, 0, sizeof(g_resp));
+        CHECK(virtq_submit(&vq, (uint64_t)(uintptr_t)g_req, n, (uint64_t)(uintptr_t)g_resp, 24) == VIRTIO_OK);
+        uint16_t head; uint8_t *rq, *rs; uint32_t rql, rsl;
+        CHECK(fake_take(&vq, &d, &head, &rq, &rql, &rs, &rsl) == 1);
+        CHECK(rql == 56 && rsl == 24 && ((virtio_gpu_ctrl_hdr_t *)rq)->type == VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+        set_hdr_type(rs, answers[i]);
+        fake_complete(&vq, &d, head, lens[i], 1);
+        uint32_t got = 0;
+        CHECK(virtq_poll(&vq, &got) == 1);
+        CHECK(got == lens[i]);
+        CHECK(virtio_gpu_check_nodata(g_resp, got) == expect[i]);
+    }
+}
+
 int main(void) {
     test_caps();
     test_features();
@@ -350,6 +505,11 @@ int main(void) {
     test_ring_honest();
     test_ring_hostile();
     test_display_info();
+    test_2d_sizes();
+    test_2d_encode();
+    test_2d_nodata();
+    test_2d_bbox();
+    test_2d_ring();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     printf("RESULT: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
