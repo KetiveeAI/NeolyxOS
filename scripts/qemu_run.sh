@@ -214,6 +214,8 @@ else
     STATUS=1
 fi
 summary abi_line "\"$(grep -m1 '^\[SYSCALL\] NeolyxOS ABI' "$SERIAL" | tr -d '\r"')\""
+# The CPU the guest saw (with KVM: the host's). Some faults depend on the vendor.
+summary guest_cpu "\"$(grep -a -m1 '^\[NXSysInfo\] CPU:' "$SERIAL" | sed 's/^\[NXSysInfo\] CPU: *//' | tr -d '\r"' | tr -s ' ' | sed 's/ $//')\""
 
 # ---- Idle measurement (before any program runs) ----
 # Host CPU time of the QEMU process (utime + stime, in clock ticks) over
@@ -337,7 +339,7 @@ fi
 summary user_faults "$(grep -ac '^\[FAULT\] Vector' "$SERIAL")"
 if fatal; then
     log "the system went down:"
-    grep -aE -m3 -B2 -A6 'KERNEL EXCEPTION|KERNEL PANIC|Process 1 \('"'"'desktop'"'"'\) exited' "$SERIAL" | sed 's/^/    /'
+    grep -aE -m3 -B2 -A70 'KERNEL EXCEPTION|KERNEL PANIC|Process 1 \('"'"'desktop'"'"'\) exited' "$SERIAL" | sed 's/^/    /'
     summary system_down yes
     STATUS=1
 else
