@@ -19,7 +19,7 @@ HOSTCC  ?= gcc
 
 CRYPTO  = ../nxcrypto
 SRCS    = src/der.c src/names.c src/x509.c src/x509_verify.c \
-          src/tls13_keys.c src/tls13_record.c src/tls_client.c
+          src/tls13_keys.c src/tls13_record.c src/tls_client.c src/roots.c
 CRYPTO_SRCS = $(wildcard $(CRYPTO)/src/*.c)
 
 STRICT  = -Werror=implicit-function-declaration -Werror=implicit-int \
@@ -40,7 +40,7 @@ HDRS    = include/nxtls/*.h src/*.h $(CRYPTO)/include/nxcrypto.h $(CRYPTO)/inclu
 
 TESTDIR = ../../tests/host
 TESTS   = crypto_x509_test crypto_x509_limbo_test crypto_tls13_trace_test \
-          crypto_tls13_client_test
+          crypto_tls13_client_test crypto_roots_test
 
 .PHONY: all test clean
 
