@@ -198,8 +198,12 @@ older kernel.
 ## Beta ABI batch: socket semantics and DNS resolve
 
 Status: **proposal for the Beta ABI batch (owner decision D2, 2026-11-06)**.
-Stream N, for stream S6 (TLS and HTTP) and S4 (nxlibc). Nothing in this
-section is implemented yet.
+Stream N, for stream S6 (TLS and HTTP) and S4 (nxlibc). **Implemented on
+branch `claude/network-tls-for-zepra-860135`, waiting for sign-off; it must
+not merge before then.** The implementation adds one option this section
+did not have, `NX_SO_NONBLOCK_CONNECT` (with `-EINPROGRESS` 115 and
+`-EALREADY` 114), described under "Addition: non-blocking connect" below.
+The contract as built is in `docs/network/sockets-and-tls.md`.
 
 S6 needs three things from the kernel to fetch `https://host/path`: turn a
 host name into an address, open TCP with known timeouts, and tell a refused
@@ -407,11 +411,22 @@ for numbers that have no handler.
 - **Poll:** returns `NX_POLL_IN` when data arrives from the host, and gives
   `NX_POLL_ERR` for one bad `fd` in a set of two without failing the call.
 
+### Addition: non-blocking connect (needs the same sign-off)
+
+`sock.setopt(fd, NX_SO_NONBLOCK_CONNECT = 4, 1)` makes a TCP `connect`
+return `-EINPROGRESS` (115) once the SYN is sent. `sock.poll` reports
+`NX_POLL_OUT` when the handshake finished and `NX_POLL_ERR` when it failed;
+calling `connect` again with the same address returns `0`, `-EALREADY`
+(114, still in progress) or the failure. The connect timeout still applies,
+enforced by the TCP timers. Why: without threads, a browser that connects
+one socket at a time waits a round trip per connection, and up to the
+whole connect timeout for a host that never answers. nxlibc uses the same
+numbers for both codes.
+
 ### Out of scope for the beta
 
 The following are not in the beta:
 
-- Non-blocking connect (`-EINPROGRESS`).
 - Server-side TCP (`listen`, `accept`).
 - `sendto` and `recvfrom` syscalls.
 - IPv6 and AAAA records.

@@ -59,10 +59,10 @@ S6 `docs/kernel/proposals/random.md`.
 | 30-35 | existing | readdir, mkdir, rmdir, chdir, getcwd, rename | in use |
 | 36-39 | S3 | `fsync`, `statfs`, spares (38-39) | 36-37 approved, 38-39 reserved |
 | 40-47 | existing (N) | socket, bind, listen, accept, connect, send, recv, closesock | in use |
-| 48-49 | N | `sock.setopt`, `sock.poll` | proposed (beta batch) |
+| 48-49 | N | `sock.setopt`, `sock.poll` | proposed (beta batch); code ready, waits for sign-off |
 | 50 | existing | `info` | in use |
 | 51-56 | S3 | `uname`, `sys.stats`, `proc.list`, `proc.info`, `proc.kill`, `proc.setprio` | approved |
-| 57 | S6 | `random.get` (kernel entropy, `kernel/src/security/random.c`) | proposed (beta batch) |
+| 57 | S6 | `random.get` (kernel entropy, `kernel/src/security/random.c`) | proposed (beta batch); code ready, waits for sign-off |
 | 58-59 | S3 | spares | reserved |
 | 60-69 | S3 | `pty.open`, `pty.set_size`, `pty.get_size`, `pty.set_mode`, `pty.get_mode`, `pty.set_fg` (60-65), spares (66-69) | 60-65 approved (replace the old declarations), 66-69 reserved |
 | 70-89 | unallocated | threads and later work, not used in the beta | free |
@@ -76,7 +76,7 @@ S6 `docs/kernel/proposals/random.md`.
 | 129 | S1 | input focus or routing, if needed | reserved |
 | 130-132 | existing | `rtc.get`, `rtc.set`, `rtc.unix` | in use |
 | 133 | N | `net.if_list` (ABI 1.4) | in use (see note 1) |
-| 134-139 | N | `net.resolve` (134), later network calls | 134 proposed (beta batch), rest reserved |
+| 134-139 | N | `net.resolve` (134), later network calls | 134 proposed (beta batch; code ready, waits for sign-off), rest reserved |
 | 140-156 | existing | handles, shm, channels, `obj.wait`, `fb.flip_rects`, ports, app classes, memory pressure, `mem.stats` | in use |
 | 157-167 | S1 | display and input security, compositor | reserved (note 1) |
 | 168-175 | S9 | display backend and GPU (virtio-gpu stretch) | reserved |
