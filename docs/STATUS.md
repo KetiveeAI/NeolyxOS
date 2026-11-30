@@ -66,7 +66,8 @@ None of the rows below has been verified on real hardware yet.
 | --- | --- | --- |
 | `desktop/apps/*.app` | Partial | 14 app folders with Makefiles. Calculator and Files are installed on the boot image (`config/image-apps.list`, `/apps/Calculator`, `/apps/Path`); `build_all.sh` builds it with reoxc from the REOX checkout (`REOX_ROOT`) and stops when that toolchain is missing (`NX_SKIP_REOX_APPS=1` leaves REOX apps out on purpose). |
 | REOX SDK (`sdk/`) | Partial | `reoxc --target neolyx` builds freestanding ELFs (Calculator). The NxUI host opens a window through the window server (`libnxwindow`), so a REOX app no longer touches the screen or global input. `REOX_ROOT` from the environment now overrides `sdk/toolchain.env`, and `reoxc-neolyx` also looks for reoxc in the REOX workspace's `target/release`. |
-| Zepra browser | Not in this repository | Separate project; `kernel/browser_session.c` and `nxrt` reference it. No native NeolyxOS build. |
+| C++ SDK (`sdk/cxx`) | Partial | C++20 on nxlibc: libstdc++ 15 headers with a NeolyxOS target configuration and libnxcxx (new/delete, guards, thread, condition_variable, call_once, clocks, hashing, the map/set tree). `std::thread` and the mutexes run on `nx/thread.h`: user-level, cooperative threads, because the kernel has none. No exceptions, RTTI, `thread_local` or compiled iostreams yet. `/apps/cxxhello` (`sdk/cxx/examples/hello_window`) opens a window, renders with a `std::thread` pool and takes keys and clicks; verified in QEMU 2026-11-30 and by host tests `libc_thread_test`, `cxx_runtime_test`, `cxx_rbtree_test`. Needs g++ 15 (CI's Ubuntu 24.04 builds the image with `NX_SKIP_CXX_APPS=1`). Contract and gaps: `docs/ZEPRA_SUPPORT.md`. |
+| Zepra browser | Not in this repository | Separate project; `kernel/browser_session.c` and `nxrt` reference it. No native NeolyxOS build yet; `docs/ZEPRA_SUPPORT.md` is what it can target. |
 
 ## Next
 

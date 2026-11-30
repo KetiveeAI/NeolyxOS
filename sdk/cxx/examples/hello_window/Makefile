@@ -16,8 +16,10 @@ NXWINDOW_LIB := $(NXWINDOW_DIR)/libnxwindow.a
 TARGET := cxxhello
 OBJS   := hello_window.o cxx_selftest.o
 
+# -idirafter: kernel/include/core has its own syscall.h and memory.h, which
+# must not hide the C library's headers of those names
 CXXFLAGS := $(NXCXX_CXXFLAGS) -O2 -Wall -Wextra -Werror=return-type \
-            -I$(NXWINDOW_DIR) -I$(ROOT)/desktop/include -I$(ROOT)/kernel/include/core
+            -I$(NXWINDOW_DIR) -idirafter $(ROOT)/desktop/include -idirafter $(ROOT)/kernel/include/core
 
 .PHONY: all clean nxwindow
 .DEFAULT_GOAL := all
