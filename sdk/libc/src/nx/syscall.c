@@ -112,6 +112,19 @@ long nxsys_connect(int fd, const nxsys_sockaddr_in_t *addr) { return sc2(NXSYS_C
 long nxsys_send(int fd, const void *buf, size_t len) { return sc3(NXSYS_SEND, fd, P(buf), (long)len); }
 long nxsys_recv(int fd, void *buf, size_t len) { return sc3(NXSYS_RECV, fd, P(buf), (long)len); }
 long nxsys_closesock(int fd) { return sc1(NXSYS_CLOSESOCK, fd); }
+long nxsys_sock_setopt(int fd, uint32_t name, uint32_t value) {
+    return sc3(NXSYS_SOCK_SETOPT, fd, (long)name, (long)value);
+}
+long nxsys_sock_poll(nxsys_sock_pollfd_t *fds, uint32_t count, uint32_t timeout_ms) {
+    return sc3(NXSYS_SOCK_POLL, P(fds), (long)count, (long)timeout_ms);
+}
+long nxsys_net_resolve(const char *name, uint32_t name_len, uint8_t (*out)[4],
+                       uint32_t cap, uint32_t timeout_ms) {
+    return sc5(NXSYS_NET_RESOLVE, P(name), (long)name_len, P(out), (long)cap, (long)timeout_ms);
+}
+long nxsys_random_get(void *buf, size_t len, uint32_t flags) {
+    return sc3(NXSYS_RANDOM_GET, P(buf), (long)len, (long)flags);
+}
 
 /* System */
 long nxsys_info(nxsys_sysinfo_t *info) { return sc1(NXSYS_INFO, P(info)); }

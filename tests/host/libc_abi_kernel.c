@@ -19,6 +19,8 @@
 #include "fs/vfs.h"
 #include "drivers/rtc.h"
 #include "net/tcpip.h"
+#include "core/nx_sock.h"
+#include "core/nx_random.h"
 
 #define S(a, b)        (long long)sizeof(b),
 #define O(a, b, fa, fb) (long long)offsetof(b, fb),
