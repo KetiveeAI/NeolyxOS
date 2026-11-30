@@ -1,7 +1,8 @@
 /*
  * nxlibc - program termination: exit, atexit, quick_exit, _Exit, abort.
  *
- * exit() runs atexit handlers in reverse order of registration, flushes
+ * exit() runs the exiting thread's thread_local destructors, then atexit
+ * and __cxa_atexit handlers in reverse order of registration, flushes
  * and closes every stream, then ends the process. abort() writes a line
  * to the kernel debug log, does not flush streams (ISO C leaves that
  * open; unflushed data may belong to a damaged state), and ends the
@@ -16,26 +17,93 @@
 #include <nx/sys.h>
 #include "../internal.h"
 
-#define ATEXIT_MAX      32      /* ISO C requires at least 32 */
+#define ATEXIT_MAX      32      /* quick_exit handlers; ISO C requires at least 32 */
+#define EXIT_STATIC     64      /* exit handlers kept without the heap */
 #define NXC_ABORT_STATUS 134
 
-static void (*g_atexit[ATEXIT_MAX])(void);
-static int g_atexit_n;
+/*
+ * exit handlers: atexit(fn) and __cxa_atexit(fn, arg, dso) share one list
+ * and run in reverse order of registration, as C and C++ require (C++
+ * registers every static object's destructor with __cxa_atexit, so a
+ * program can have thousands). The first EXIT_STATIC entries live in a
+ * static table; later ones come from the heap.
+ */
+struct exit_entry {
+    void (*fn)(void *);         /* NULL once run or finalized */
+    void *arg;
+    void *dso;
+    int   plain;                /* 1: atexit's void (*)(void) */
+    struct exit_entry *next;    /* towards older entries */
+};
+
+static struct exit_entry g_exit_static[EXIT_STATIC];
+static int g_exit_static_n;
+static struct exit_entry *g_exit_top;   /* newest entry */
+
 static void (*g_quick[ATEXIT_MAX])(void);
 static int g_quick_n;
 static int g_exiting;
+
+/* The one DSO of a static NeolyxOS program; C++ passes &__dso_handle */
+void *__dso_handle = &__dso_handle;
+
+int __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
+void __cxa_finalize(void *dso);
+
+static int exit_push(void (*fn)(void *), void *arg, void *dso, int plain) {
+    struct exit_entry *e;
+    if (g_exit_static_n < EXIT_STATIC) {
+        e = &g_exit_static[g_exit_static_n++];
+    } else {
+        e = malloc(sizeof(*e));
+        if (!e) {
+            __nxc_log("nxlibc: no memory to register an exit handler\n");
+            errno = ENOMEM;
+            return -1;
+        }
+    }
+    e->fn = fn;
+    e->arg = arg;
+    e->dso = dso;
+    e->plain = plain;
+    e->next = g_exit_top;
+    g_exit_top = e;
+    return 0;
+}
 
 int atexit(void (*fn)(void)) {
     if (!fn) {
         errno = EINVAL;
         return -1;
     }
-    if (g_atexit_n >= ATEXIT_MAX) {
-        errno = ENOMEM;
+    return exit_push((void (*)(void *))(void *)fn, NULL, NULL, 1);
+}
+
+int __cxa_atexit(void (*fn)(void *), void *arg, void *dso) {
+    if (!fn) {
+        errno = EINVAL;
         return -1;
     }
-    g_atexit[g_atexit_n++] = fn;
-    return 0;
+    return exit_push(fn, arg, dso, 0);
+}
+
+static void run_entry(struct exit_entry *e) {
+    void (*fn)(void *) = e->fn;
+    if (!fn) return;
+    e->fn = NULL;
+    if (e->plain) ((void (*)(void))(void *)fn)();
+    else fn(e->arg);
+}
+
+/* Runs the handlers registered for dso (all of them when dso is NULL),
+ * newest first. A handler may register more handlers; they run too. */
+void __cxa_finalize(void *dso) {
+    for (;;) {
+        struct exit_entry *e = g_exit_top;
+        while (e && (!e->fn || (dso && e->dso != dso))) e = e->next;
+        if (!e) return;
+        run_entry(e);
+    }
 }
 
 int at_quick_exit(void (*fn)(void)) {
@@ -52,11 +120,9 @@ int at_quick_exit(void (*fn)(void)) {
 }
 
 void __nxc_run_atexit(void) {
-    /* A handler may register more handlers; they run too, in order */
-    while (g_atexit_n > 0) {
-        void (*fn)(void) = g_atexit[--g_atexit_n];
-        fn();
-    }
+    /* thread_local destructors of the exiting thread come first (C++) */
+    __nxc_thread_at_process_exit();
+    __cxa_finalize(NULL);
 }
 
 _Noreturn void exit(int status) {

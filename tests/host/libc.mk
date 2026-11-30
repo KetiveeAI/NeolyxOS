@@ -27,7 +27,7 @@ TEST_CFLAGS := $(NXLIBC_CFLAGS) -O1 -Wall -Wextra -Wno-format-truncation \
                -Werror=int-conversion -Werror=incompatible-pointer-types
 
 TESTS := libc_printf_test libc_strtod_test libc_malloc_test libc_stdio_test \
-         libc_time_test libc_misc_test
+         libc_time_test libc_misc_test libc_thread_test
 
 .PHONY: run lib clean-libc
 .SUFFIXES:

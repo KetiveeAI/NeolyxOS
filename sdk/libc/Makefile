@@ -48,8 +48,9 @@ SRCS := \
     src/time/time.c \
     src/math/kernels.c \
     src/math/math.c \
-    src/assert/assert.c
-ASRCS := src/setjmp/setjmp.S
+    src/assert/assert.c \
+    src/thread/thread.c
+ASRCS := src/setjmp/setjmp.S src/thread/switch.S
 
 OBJS := $(SRCS:src/%.c=$(BUILD)/obj/%.o) $(ASRCS:src/%.S=$(BUILD)/obj/%.o)
 
