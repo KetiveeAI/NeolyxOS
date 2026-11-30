@@ -23,7 +23,9 @@
 #   --idle SEC          after boot, before any --run, stay idle SEC seconds
 #                       and record the host CPU QEMU used in that time
 #                       (idle_host_cpu_pct, % of all virtual CPUs)
-#   --screenshot        save a PPM screendump of the final screen
+#   --screenshot        save a PPM screendump of the final screen (the VGA
+#                       head); with --virtio-gpu also screen-virtio.ppm,
+#                       the virtio-gpu head
 #   --out DIR           output folder (default: build/qemu-run)
 #   --no-net            boot without a network card
 #   --virtio-gpu        add a virtio-gpu-pci device next to the default VGA
@@ -32,7 +34,8 @@
 #                       loader's opt-in switches (NAME ends in .flg, e.g.
 #                       virtiogpu.flg). Repeatable.
 #
-# Output in --out: serial.log, summary.txt (key=value lines), screen.ppm.
+# Output in --out: serial.log, summary.txt (key=value lines), screen.ppm
+# (and screen-virtio.ppm with --virtio-gpu --screenshot).
 # summary.txt records the serial.log line range of every phase
 # (idle_lines, run_NAME_lines = first-last) so callers can read the
 # desktop's "[DESKTOP] Frames:" lines for each phase.
@@ -157,7 +160,7 @@ fi
 NET_ARGS=()
 [ "$NET" -eq 1 ] && NET_ARGS=(-netdev user,id=net0 -device e1000,netdev=net0)
 GPU_ARGS=()
-[ "$VGPU" -eq 1 ] && GPU_ARGS=(-device virtio-gpu-pci)
+[ "$VGPU" -eq 1 ] && GPU_ARGS=(-device virtio-gpu-pci,id=vgpu0)
 
 log "booting $(basename "$IMAGE"): ${CPUS} CPU, ${MEM} RAM, accel ${ACCEL_NAME}"
 summary accel "$ACCEL_NAME"
@@ -332,8 +335,14 @@ done
 
 if [ "$SHOT" -eq 1 ] && alive; then
     mon "screendump $WORK/screen.ppm"
+    [ "$VGPU" -eq 1 ] && mon "screendump $WORK/screen-virtio.ppm vgpu0"
     sleep 2
     [ -s "$WORK/screen.ppm" ] && cp "$WORK/screen.ppm" "$OUT/screen.ppm" && log "screenshot: $OUT/screen.ppm"
+    if [ "$VGPU" -eq 1 ] && [ -s "$WORK/screen-virtio.ppm" ]; then
+        cp "$WORK/screen-virtio.ppm" "$OUT/screen-virtio.ppm" && log "screenshot (virtio-gpu head): $OUT/screen-virtio.ppm"
+    elif [ "$VGPU" -eq 1 ]; then
+        log "WARNING: no screendump of the virtio-gpu head (QEMU refused 'screendump ... vgpu0')"
+    fi
 fi
 
 summary user_faults "$(grep -ac '^\[FAULT\] Vector' "$SERIAL")"

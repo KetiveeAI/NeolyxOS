@@ -6,6 +6,11 @@
  * hardware framebuffer, converting to the hardware pitch. Unlike fb.flip it
  * never draws the kernel's fallback cursor: the window server draws its own.
  *
+ * While the virtio-gpu display is active (NXGPU G3.2) the rectangles go to
+ * its backing store instead and their bounding box is flushed to the host;
+ * if that fails the driver copies the last frame to the GOP framebuffer and
+ * turns itself off, so the screen stays correct.
+ *
  * Only system processes (the desktop / window server) may call it.
  * Spec: docs/desktop/proposals/nxserver-window-protocol.md (approved 2026-11-01).
  *
@@ -16,6 +21,7 @@
 #include "core/nx_fb.h"
 #include "core/process.h"
 #include "core/syscall.h"
+#include "drivers/virtio_gpu.h"
 
 extern void serial_puts(const char *s);
 extern void serial_putc(char c);
@@ -50,16 +56,16 @@ static void fb_log_denied(const process_t *proc) {
     }
 }
 
-/* Copy rows [y0, y1) of columns [x0, x1) from the linear source to the screen */
-static void fb_copy_rect(const uint8_t *src, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+/* Copy rows [y0, y1) of columns [x0, x1) from the linear source to @dst
+ * (a screen of the framebuffer's size with row pitch @dst_pitch) */
+static void fb_copy_rect(uint8_t *dst, uint64_t dst_pitch, const uint8_t *src,
+                         uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
     const uint64_t src_stride = (uint64_t)g_framebuffer_width * 4ULL;
-    const uint64_t dst_stride = g_framebuffer_pitch;
     const uint32_t words = x1 - x0;
-    uint8_t *fb = (uint8_t *)g_framebuffer_addr;
 
     for (uint32_t y = y0; y < y1; y++) {
         const uint32_t *s = (const uint32_t *)(src + (uint64_t)y * src_stride + (uint64_t)x0 * 4ULL);
-        volatile uint32_t *d = (volatile uint32_t *)(fb + (uint64_t)y * dst_stride + (uint64_t)x0 * 4ULL);
+        volatile uint32_t *d = (volatile uint32_t *)(dst + (uint64_t)y * dst_pitch + (uint64_t)x0 * 4ULL);
         for (uint32_t i = 0; i < words; i++) d[i] = s[i];
     }
 }
@@ -95,13 +101,30 @@ int64_t sys_fb_flip_rects_impl(uint64_t src, uint64_t urects, uint64_t count,
         return -EFAULT;
     }
 
+    uint8_t *gop = (uint8_t *)g_framebuffer_addr;
+    uint32_t vpitch = 0;
+    uint8_t *vt = virtio_gpu_display_target(&vpitch);
+    virtio_gpu_bbox_t damage;
+    virtio_gpu_bbox_reset(&damage);
+
     for (uint64_t i = 0; i < count; i++) {
         uint32_t x0, y0, x1, y1;
         if (!nx_fb_clip_rect(&rects[i], g_framebuffer_width, g_framebuffer_height,
                              &x0, &y0, &x1, &y1)) {
             continue;   /* empty or fully off screen */
         }
-        fb_copy_rect((const uint8_t *)src, x0, y0, x1, y1);
+        if (vt) {
+            fb_copy_rect(vt, vpitch, (const uint8_t *)src, x0, y0, x1, y1);
+            virtio_gpu_bbox_add(&damage, x0, y0, x1, y1);
+        } else {
+            fb_copy_rect(gop, g_framebuffer_pitch, (const uint8_t *)src, x0, y0, x1, y1);
+        }
+    }
+
+    if (vt) {
+        /* On failure the driver has repainted the GOP framebuffer from this
+         * frame and switched itself off (logged); nothing more to do */
+        (void)virtio_gpu_display_flush(&damage);
     }
     return 0;
 }

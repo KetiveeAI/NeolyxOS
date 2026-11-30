@@ -98,16 +98,17 @@ void virtio_pci_notify(virtio_pci_dev_t *vd, const virtio_pci_queue_t *q);
 
 /**
  * virtio_pci_wait - Poll @q until its request completes.
- * @timeout_ms: bound on the wait (PIT milliseconds; a spin cap also applies
- *              in case the timer is not running)
+ * @timeout_ms: bound on the wait (TSC when calibrated, else PIT; a spin cap
+ *              also applies in case no clock is running)
  * @len_out:    bytes the device wrote
- * @elapsed_ms: receives the time waited (may be NULL)
+ * @elapsed_us: receives the time waited in microseconds (PIT resolution,
+ *              1 ms, when the TSC is not calibrated; may be NULL)
  *
  * Returns VIRTIO_OK, VIRTIO_E_TIMEOUT, VIRTIO_E_DEVICE (DEVICE_NEEDS_RESET)
  * or a ring-validation error from virtq_poll.
  */
 int virtio_pci_wait(virtio_pci_dev_t *vd, virtio_pci_queue_t *q, uint32_t timeout_ms,
-                    uint32_t *len_out, uint64_t *elapsed_ms);
+                    uint32_t *len_out, uint64_t *elapsed_us);
 
 /**
  * virtio_pci_read_cfg32 - Read a 32-bit device-config field consistently
@@ -115,6 +116,14 @@ int virtio_pci_wait(virtio_pci_dev_t *vd, virtio_pci_queue_t *q, uint32_t timeou
  * VIRTIO_E_INVAL (outside the structure) or VIRTIO_E_DEVICE.
  */
 int virtio_pci_read_cfg32(virtio_pci_dev_t *vd, uint32_t offset, uint32_t *out);
+
+/**
+ * virtio_pci_clock_init - Calibrate the TSC against the PIT for wait
+ * deadlines. Call once at boot with interrupts enabled. Returns TSC cycles
+ * per ms, or 0 when the PIT is not running or the result is implausible;
+ * waits then fall back to the PIT and the spin cap (logged).
+ */
+uint64_t virtio_pci_clock_init(void);
 
 /** virtio_pci_status - Current device_status byte. */
 uint8_t virtio_pci_status(virtio_pci_dev_t *vd);

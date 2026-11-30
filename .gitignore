@@ -65,3 +65,5 @@ desktop/viewhost/files/Files
 # Application packages and the host package tool (built by sdk/package.mk)
 *.nxpkg
 sdk/tools/nxpkg/nxpkg
+# NXGPU G3.2 test-switch stamp (kernel/Makefile)
+kernel/.virtio_gpu_test.stamp
