@@ -289,7 +289,7 @@ vmm.o: src/mm/vmm.c
 	$(CC) $(CFLAGS) -c src/mm/vmm.c -o vmm.o
 
 # System calls and process management rules
-syscall.o: src/core/syscall.c include/core/syscall.h include/core/kernel.h include/core/process.h include/network/network.h include/storage/storage.h include/utils/log.h include/fs/file.h
+syscall.o: src/core/syscall.c include/drivers/virtio_gpu.h include/core/syscall.h include/core/kernel.h include/core/process.h include/network/network.h include/storage/storage.h include/utils/log.h include/fs/file.h
 	$(CC) $(CFLAGS) -c src/core/syscall.c -o syscall.o
 
 nx_handle.o: src/core/nx_handle.c include/core/nx_handle.h include/core/nx_ipc.h include/core/process.h include/core/syscall.h
@@ -304,7 +304,7 @@ nx_chan.o: src/core/nx_chan.c include/core/nx_handle.h include/core/nx_ipc.h inc
 nx_mem.o: src/core/nx_mem.c include/core/nx_mem.h include/core/nx_handle.h include/core/process.h include/mm/pmm.h include/mm/addrspace.h
 	$(CC) $(CFLAGS) -c src/core/nx_mem.c -o nx_mem.o
 
-nx_fb.o: src/core/nx_fb.c include/core/nx_fb.h include/core/process.h include/core/syscall.h
+nx_fb.o: src/core/nx_fb.c include/drivers/virtio_gpu.h include/core/nx_fb.h include/core/process.h include/core/syscall.h
 	$(CC) $(CFLAGS) -c src/core/nx_fb.c -o nx_fb.o
 
 nx_syscall.o: src/core/nx_syscall.c include/core/nx_abi.h include/core/syscall.h include/core/process.h include/core/syscall_table.def
@@ -435,8 +435,24 @@ virtio_proto.o: src/drivers/graphics/virtio_proto.c include/drivers/virtio_proto
 virtio_pci.o: src/drivers/graphics/virtio_pci.c include/drivers/virtio_pci.h include/drivers/virtio_proto.h
 	$(CC) $(CFLAGS) -c src/drivers/graphics/virtio_pci.c -o virtio_pci.o
 
-virtio_gpu.o: src/drivers/graphics/virtio_gpu.c include/drivers/virtio_gpu.h include/drivers/virtio_pci.h include/drivers/virtio_proto.h
-	$(CC) $(CFLAGS) -c src/drivers/graphics/virtio_gpu.c -o virtio_gpu.o
+# VIRTIO_GPU_TEST: test-only defines, see the top of virtio_gpu.c; empty in
+# normal builds. Accepted only on the make command line (an exported shell
+# variable must not change a normal build), and virtio_gpu.o is rebuilt
+# whenever the value changes, so a test object never outlives its build.
+ifneq ($(strip $(VIRTIO_GPU_TEST)),)
+ifneq ($(origin VIRTIO_GPU_TEST),command line)
+$(error VIRTIO_GPU_TEST is test-only: pass it on the make command line, not in the environment)
+endif
+endif
+
+.virtio_gpu_test.stamp: FORCE
+	@printf '%s\n' '$(VIRTIO_GPU_TEST)' | cmp -s - $@ || printf '%s\n' '$(VIRTIO_GPU_TEST)' > $@
+
+.PHONY: FORCE
+FORCE:
+
+virtio_gpu.o: .virtio_gpu_test.stamp src/drivers/graphics/virtio_gpu.c include/drivers/virtio_gpu.h include/drivers/virtio_pci.h include/drivers/virtio_proto.h
+	$(CC) $(CFLAGS) $(VIRTIO_GPU_TEST) -c src/drivers/graphics/virtio_gpu.c -o virtio_gpu.o
 
 # Network driver rules
 nxnet_kdrv.o: src/drivers/network/nxnet_kdrv.c include/drivers/nxnet_kdrv.h
@@ -700,7 +716,7 @@ watchdog.o: src/core/watchdog.c include/core/fault_tolerance.h
 
 # Clean target
 clean:
-	rm -f *.o *.bin *.elf 2>/dev/null || del /Q *.o *.bin *.elf 2>nul || echo "No files to clean"
+	rm -f *.o *.bin *.elf .virtio_gpu_test.stamp 2>/dev/null || del /Q *.o *.bin *.elf 2>nul || echo "No files to clean"
 
 # Debug target
 debug: CFLAGS += -g -O0

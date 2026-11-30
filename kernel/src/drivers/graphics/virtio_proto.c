@@ -277,6 +277,139 @@ const char *virtio_gpu_resp_name(uint32_t type) {
     }
 }
 
+/* ============ virtio-gpu 2D ============ */
+
+_Static_assert(sizeof(virtio_gpu_resource_create_2d_t) == 40, "resource_create_2d layout");
+_Static_assert(sizeof(virtio_gpu_mem_entry_t) == 16, "mem_entry layout");
+_Static_assert(sizeof(virtio_gpu_attach_backing_1_t) == 48, "attach_backing layout");
+_Static_assert(sizeof(virtio_gpu_set_scanout_t) == 48, "set_scanout layout");
+_Static_assert(sizeof(virtio_gpu_resource_flush_t) == 48, "resource_flush layout");
+_Static_assert(sizeof(virtio_gpu_transfer_to_host_2d_t) == 56, "transfer_to_host_2d layout");
+
+uint64_t virtio_gpu_resource_bytes(uint32_t w, uint32_t h) {
+    if (w == 0 || h == 0 || w > VIRTIO_GPU_MAX_DIM || h > VIRTIO_GPU_MAX_DIM) return 0;
+    uint64_t bytes = (uint64_t)w * (uint64_t)h * 4ull;
+    return bytes > VIRTIO_GPU_MAX_RESOURCE_BYTES ? 0 : bytes;
+}
+
+int virtio_gpu_rect_in_resource(const virtio_gpu_rect_t *r, uint32_t w, uint32_t h) {
+    if (!r || r->width == 0 || r->height == 0) return 0;
+    if ((uint64_t)r->x + r->width > w) return 0;
+    if ((uint64_t)r->y + r->height > h) return 0;
+    return 1;
+}
+
+/* Zero @len bytes of @buf and set the header type; caller checked @cap */
+static void *gpu_begin(void *buf, uint32_t len, uint32_t type) {
+    uint8_t *p = (uint8_t *)buf;
+    for (uint32_t i = 0; i < len; i++) p[i] = 0;
+    ((virtio_gpu_ctrl_hdr_t *)buf)->type = type;
+    return buf;
+}
+
+uint32_t virtio_gpu_encode_resource_create_2d(void *buf, uint32_t cap, uint32_t resource_id,
+                                              uint32_t w, uint32_t h) {
+    const uint32_t len = (uint32_t)sizeof(virtio_gpu_resource_create_2d_t);
+    if (!buf || cap < len || resource_id == 0 || virtio_gpu_resource_bytes(w, h) == 0) return 0;
+    virtio_gpu_resource_create_2d_t *c = gpu_begin(buf, len, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
+    c->resource_id = resource_id;
+    c->format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
+    c->width = w;
+    c->height = h;
+    return len;
+}
+
+uint32_t virtio_gpu_encode_attach_backing(void *buf, uint32_t cap, uint32_t resource_id,
+                                          uint64_t addr, uint32_t length,
+                                          uint32_t res_w, uint32_t res_h) {
+    const uint32_t len = (uint32_t)sizeof(virtio_gpu_attach_backing_1_t);
+    uint64_t need = virtio_gpu_resource_bytes(res_w, res_h);
+    if (!buf || cap < len || resource_id == 0 || need == 0) return 0;
+    if (addr == 0 || (addr & (VIRTQ_PAGE_SIZE - 1)) != 0 || length < need) return 0;
+    if (addr + (uint64_t)length < addr) return 0;
+    virtio_gpu_attach_backing_1_t *c = gpu_begin(buf, len, VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING);
+    c->resource_id = resource_id;
+    c->nr_entries = 1;
+    c->entry.addr = addr;
+    c->entry.length = length;
+    return len;
+}
+
+uint32_t virtio_gpu_encode_set_scanout(void *buf, uint32_t cap, uint32_t scanout_id,
+                                       uint32_t resource_id, const virtio_gpu_rect_t *r,
+                                       uint32_t res_w, uint32_t res_h) {
+    const uint32_t len = (uint32_t)sizeof(virtio_gpu_set_scanout_t);
+    if (!buf || cap < len || resource_id == 0 || scanout_id >= VIRTIO_GPU_MAX_SCANOUTS) return 0;
+    if (virtio_gpu_resource_bytes(res_w, res_h) == 0 || !virtio_gpu_rect_in_resource(r, res_w, res_h)) return 0;
+    virtio_gpu_set_scanout_t *c = gpu_begin(buf, len, VIRTIO_GPU_CMD_SET_SCANOUT);
+    c->r = *r;
+    c->scanout_id = scanout_id;
+    c->resource_id = resource_id;
+    return len;
+}
+
+uint32_t virtio_gpu_encode_transfer_to_host_2d(void *buf, uint32_t cap, uint32_t resource_id,
+                                               const virtio_gpu_rect_t *r,
+                                               uint32_t res_w, uint32_t res_h) {
+    const uint32_t len = (uint32_t)sizeof(virtio_gpu_transfer_to_host_2d_t);
+    if (!buf || cap < len || resource_id == 0) return 0;
+    if (virtio_gpu_resource_bytes(res_w, res_h) == 0 || !virtio_gpu_rect_in_resource(r, res_w, res_h)) return 0;
+    virtio_gpu_transfer_to_host_2d_t *c = gpu_begin(buf, len, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+    c->r = *r;
+    c->offset = ((uint64_t)r->y * res_w + r->x) * 4ull;
+    c->resource_id = resource_id;
+    return len;
+}
+
+uint32_t virtio_gpu_encode_resource_flush(void *buf, uint32_t cap, uint32_t resource_id,
+                                          const virtio_gpu_rect_t *r,
+                                          uint32_t res_w, uint32_t res_h) {
+    const uint32_t len = (uint32_t)sizeof(virtio_gpu_resource_flush_t);
+    if (!buf || cap < len || resource_id == 0) return 0;
+    if (virtio_gpu_resource_bytes(res_w, res_h) == 0 || !virtio_gpu_rect_in_resource(r, res_w, res_h)) return 0;
+    virtio_gpu_resource_flush_t *c = gpu_begin(buf, len, VIRTIO_GPU_CMD_RESOURCE_FLUSH);
+    c->r = *r;
+    c->resource_id = resource_id;
+    return len;
+}
+
+int virtio_gpu_check_nodata(const void *resp, uint32_t len) {
+    if (!resp) return VIRTIO_E_INVAL;
+    if (len < sizeof(virtio_gpu_ctrl_hdr_t)) return VIRTIO_E_RESP_SHORT;
+    uint32_t type = virtio_gpu_resp_type(resp, len);
+    if (type >= VIRTIO_GPU_RESP_ERR_UNSPEC && type <= 0x12FF) return VIRTIO_E_RESP_ERR;
+    if (type != VIRTIO_GPU_RESP_OK_NODATA) return VIRTIO_E_RESP_TYPE;
+    return VIRTIO_OK;
+}
+
+void virtio_gpu_bbox_reset(virtio_gpu_bbox_t *b) {
+    if (!b) return;
+    b->x0 = b->y0 = b->x1 = b->y1 = 0;
+    b->empty = 1;
+}
+
+void virtio_gpu_bbox_add(virtio_gpu_bbox_t *b, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+    if (!b || x0 >= x1 || y0 >= y1) return;
+    if (b->empty) {
+        b->x0 = x0; b->y0 = y0; b->x1 = x1; b->y1 = y1;
+        b->empty = 0;
+        return;
+    }
+    if (x0 < b->x0) b->x0 = x0;
+    if (y0 < b->y0) b->y0 = y0;
+    if (x1 > b->x1) b->x1 = x1;
+    if (y1 > b->y1) b->y1 = y1;
+}
+
+int virtio_gpu_bbox_rect(const virtio_gpu_bbox_t *b, virtio_gpu_rect_t *r) {
+    if (!b || !r || b->empty) return 0;
+    r->x = b->x0;
+    r->y = b->y0;
+    r->width = b->x1 - b->x0;
+    r->height = b->y1 - b->y0;
+    return 1;
+}
+
 const char *virtio_strerror(int err) {
     switch (err) {
         case VIRTIO_OK:            return "ok";
