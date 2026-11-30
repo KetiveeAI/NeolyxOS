@@ -16,6 +16,7 @@
 ROOT    := $(abspath ../..)
 LIBC    := $(ROOT)/sdk/libc
 include $(LIBC)/nxlibc.mk
+include $(ROOT)/sdk/cxx/nxcxx.mk
 
 CC ?= gcc
 LD ?= ld
@@ -32,7 +33,7 @@ TESTS := libc_printf_test libc_strtod_test libc_malloc_test libc_stdio_test \
 .PHONY: run lib clean-libc
 .SUFFIXES:
 
-run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test
+run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test $(OUT)/cxx_runtime_test $(OUT)/cxx_rbtree_test
 	@$(OUT)/libc_abi_check
 	@$(OUT)/libc_math_test
 	@echo "== allocator misuse must abort (status 134)"
@@ -44,6 +45,10 @@ run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test
 	    echo "== $$t (S3 FILEIO ABI)"; \
 	    (cd $(OUT) && NXC_TEST_FILEIO=1 ./$$t 2>&1); \
 	done
+	@echo "== cxx_runtime_test (C++20 library on nxlibc, sdk/cxx)"
+	@(cd $(OUT) && ./cxx_runtime_test 2>&1)
+	@echo "== cxx_rbtree_test (std::map/std::set tree, sdk/cxx/src/tree.cc)"
+	@(cd $(OUT) && ./cxx_rbtree_test 2>&1)
 	@echo "nxlibc host tests: ALL PASS"
 
 lib:
@@ -95,3 +100,14 @@ $(OUT)/nx_math.o: lib
 
 $(OUT)/libc_math_test: libc_math_test.c $(OUT)/nx_math.o
 	$(CC) -std=gnu11 -O1 -Wall -Wextra -fno-pie -no-pie -o $@ $< $(OUT)/nx_math.o -lm
+
+# C++ runtime (sdk/cxx): the C++20 standard library on nxlibc and libnxcxx,
+# with the same syscall shim as the C tests.
+$(OUT)/cxx_%.o: cxx_%.cc nxcxx-libs
+	@mkdir -p $(OUT)
+	$(CXX) $(NXCXX_CXXFLAGS) -O1 -Wall -Wextra -c $< -o $@
+
+$(OUT)/cxx_%: $(OUT)/cxx_%.o $(OUT)/libc_host_sys.o $(OUT)/libnxc_host.a nxcxx-libs
+	$(LD) -nostdlib -static -no-pie -z noexecstack -T $(LIBC)/crt/nxapp.ld \
+	      -o $@ $(OUT)/libc_host_sys.o $< \
+	      --start-group $(NXCXX_LIB) $(OUT)/libnxc_host.a $(NXCXX_LIBGCC) --end-group
