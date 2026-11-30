@@ -11,6 +11,8 @@
 #ifndef NXLIBC_INTTYPES_H
 #define NXLIBC_INTTYPES_H
 
+#include <nx/cdefs.h>
+
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -67,8 +69,8 @@ typedef struct { intmax_t quot; intmax_t rem; } imaxdiv_t;
 
 intmax_t  imaxabs(intmax_t x);
 imaxdiv_t imaxdiv(intmax_t num, intmax_t den);
-intmax_t  strtoimax(const char *restrict s, char **restrict end, int base);
-uintmax_t strtoumax(const char *restrict s, char **restrict end, int base);
+intmax_t  strtoimax(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end, int base);
+uintmax_t strtoumax(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end, int base);
 
 #ifdef __cplusplus
 }

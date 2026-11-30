@@ -20,6 +20,8 @@
 #ifndef NXLIBC_STDLIB_H
 #define NXLIBC_STDLIB_H
 
+#include <nx/cdefs.h>
+
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -40,13 +42,13 @@ double             atof(const char *s);
 int                atoi(const char *s);
 long               atol(const char *s);
 long long          atoll(const char *s);
-double             strtod(const char *restrict s, char **restrict end);
-float              strtof(const char *restrict s, char **restrict end);
-long double        strtold(const char *restrict s, char **restrict end);
-long               strtol(const char *restrict s, char **restrict end, int base);
-long long          strtoll(const char *restrict s, char **restrict end, int base);
-unsigned long      strtoul(const char *restrict s, char **restrict end, int base);
-unsigned long long strtoull(const char *restrict s, char **restrict end, int base);
+double             strtod(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end);
+float              strtof(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end);
+long double        strtold(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end);
+long               strtol(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end, int base);
+long long          strtoll(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end, int base);
+unsigned long      strtoul(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end, int base);
+unsigned long long strtoull(const char *__NXC_RESTRICT s, char **__NXC_RESTRICT end, int base);
 
 /* Pseudo-random numbers (deterministic: the same seed gives the same sequence) */
 int   rand(void);
@@ -60,14 +62,22 @@ void *aligned_alloc(size_t alignment, size_t size);
 void  free(void *ptr);
 
 /* Process */
-_Noreturn void abort(void);
+__NXC_NORETURN void abort(void);
 int   atexit(void (*fn)(void));
 int   at_quick_exit(void (*fn)(void));
-_Noreturn void exit(int status);
-_Noreturn void _Exit(int status);
-_Noreturn void quick_exit(int status);
+__NXC_NORETURN void exit(int status);
+__NXC_NORETURN void _Exit(int status);
+__NXC_NORETURN void quick_exit(int status);
 char *getenv(const char *name);
 int   system(const char *command);   /* no command processor: system(NULL) == 0 */
+
+/* Multibyte conversion: the "C" locale is one byte per character
+ * (MB_CUR_MAX 1); wide characters above 0xFF fail with EILSEQ. */
+int    mblen(const char *s, size_t n);
+int    mbtowc(wchar_t *__NXC_RESTRICT pwc, const char *__NXC_RESTRICT s, size_t n);
+int    wctomb(char *s, wchar_t wc);
+size_t mbstowcs(wchar_t *__NXC_RESTRICT dst, const char *__NXC_RESTRICT src, size_t n);
+size_t wcstombs(char *__NXC_RESTRICT dst, const wchar_t *__NXC_RESTRICT src, size_t n);
 
 /* Searching and sorting */
 void *bsearch(const void *key, const void *base, size_t count, size_t size,

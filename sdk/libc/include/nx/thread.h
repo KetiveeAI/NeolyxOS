@@ -37,6 +37,8 @@
 #ifndef NXLIBC_NX_THREAD_H
 #define NXLIBC_NX_THREAD_H
 
+#include <nx/cdefs.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -81,7 +83,7 @@ int nxthread_detach(nxthread_t t);
  * destructors and thread_local destructors run first. Called from the main
  * thread it ends the whole process with exit(0), as returning from main
  * does. */
-_Noreturn void nxthread_exit(void *result);
+__NXC_NORETURN void nxthread_exit(void *result);
 
 nxthread_t nxthread_self(void);
 

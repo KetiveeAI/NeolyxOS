@@ -16,28 +16,30 @@
 #ifndef NXLIBC_STRING_H
 #define NXLIBC_STRING_H
 
+#include <nx/cdefs.h>
+
 #include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-void  *memcpy(void *restrict dst, const void *restrict src, size_t n);
+void  *memcpy(void *__NXC_RESTRICT dst, const void *__NXC_RESTRICT src, size_t n);
 void  *memmove(void *dst, const void *src, size_t n);
 void  *memset(void *dst, int c, size_t n);
 int    memcmp(const void *a, const void *b, size_t n);
 void  *memchr(const void *s, int c, size_t n);
-void  *memccpy(void *restrict dst, const void *restrict src, int c, size_t n);
+void  *memccpy(void *__NXC_RESTRICT dst, const void *__NXC_RESTRICT src, int c, size_t n);
 
-char  *strcpy(char *restrict dst, const char *restrict src);
-char  *strncpy(char *restrict dst, const char *restrict src, size_t n);
-char  *strcat(char *restrict dst, const char *restrict src);
-char  *strncat(char *restrict dst, const char *restrict src, size_t n);
+char  *strcpy(char *__NXC_RESTRICT dst, const char *__NXC_RESTRICT src);
+char  *strncpy(char *__NXC_RESTRICT dst, const char *__NXC_RESTRICT src, size_t n);
+char  *strcat(char *__NXC_RESTRICT dst, const char *__NXC_RESTRICT src);
+char  *strncat(char *__NXC_RESTRICT dst, const char *__NXC_RESTRICT src, size_t n);
 
 int    strcmp(const char *a, const char *b);
 int    strncmp(const char *a, const char *b, size_t n);
 int    strcoll(const char *a, const char *b);          /* "C" locale: strcmp */
-size_t strxfrm(char *restrict dst, const char *restrict src, size_t n);
+size_t strxfrm(char *__NXC_RESTRICT dst, const char *__NXC_RESTRICT src, size_t n);
 
 char  *strchr(const char *s, int c);
 char  *strrchr(const char *s, int c);
@@ -45,7 +47,7 @@ size_t strspn(const char *s, const char *accept);
 size_t strcspn(const char *s, const char *reject);
 char  *strpbrk(const char *s, const char *accept);
 char  *strstr(const char *haystack, const char *needle);
-char  *strtok(char *restrict s, const char *restrict delim);
+char  *strtok(char *__NXC_RESTRICT s, const char *__NXC_RESTRICT delim);
 
 size_t strlen(const char *s);
 char  *strerror(int errnum);
@@ -56,7 +58,7 @@ char  *strndup(const char *s, size_t n);
 
 /* nxlibc extensions */
 size_t strnlen(const char *s, size_t maxlen);   /* length, at most maxlen */
-char  *strtok_r(char *restrict s, const char *restrict delim, char **restrict save);
+char  *strtok_r(char *__NXC_RESTRICT s, const char *__NXC_RESTRICT delim, char **__NXC_RESTRICT save);
 
 #ifdef __cplusplus
 }

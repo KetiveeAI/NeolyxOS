@@ -13,6 +13,8 @@
 #ifndef NXLIBC_SETJMP_H
 #define NXLIBC_SETJMP_H
 
+#include <nx/cdefs.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,7 +22,7 @@ extern "C" {
 typedef unsigned long long jmp_buf[9];
 
 int __nxc_setjmp(jmp_buf env) __attribute__((returns_twice));
-_Noreturn void longjmp(jmp_buf env, int val);
+__NXC_NORETURN void longjmp(jmp_buf env, int val);
 
 /* ISO C requires setjmp to be a macro */
 #define setjmp(env) __nxc_setjmp(env)
