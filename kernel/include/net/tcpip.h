@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 #include "net/network.h"
+#include "core/nx_sock.h"
 
 /* ============ IP Protocol Numbers ============ */
 
@@ -192,12 +193,18 @@ typedef enum {
 
 /* ============ Socket Address ============ */
 
+/* Same layout as the public nx_sockaddr_in_t (core/nx_sock.h) */
 typedef struct {
     uint16_t family;        /* AF_INET */
     uint16_t port;          /* Network byte order */
     ipv4_addr_t addr;
     uint8_t zero[8];
 } sockaddr_in_t;
+
+_Static_assert(sizeof(sockaddr_in_t) == sizeof(nx_sockaddr_in_t),
+               "sockaddr_in_t must match nx_sockaddr_in_t");
+
+#define TCP_OOO_MAX 4       /* out-of-order ranges kept per connection */
 
 #define AF_INET 2
 
@@ -253,6 +260,35 @@ typedef struct socket {
     uint64_t rto_deadline_ms;   /* 0 = no retransmission timer */
     uint64_t state_deadline_ms; /* TIME_WAIT / FIN_WAIT timeouts */
     uint8_t  user_closed;       /* fd released; free when the connection ends */
+
+    /* Per-socket options (sock.setopt, core/nx_sock.h) */
+    uint32_t connect_timeout_ms;
+    uint32_t send_timeout_ms;
+    uint32_t recv_timeout_ms;
+    uint8_t  nonblock_connect;
+
+    /* Connection outcome */
+    uint8_t  connect_started;   /* connect() sent a SYN on this socket */
+    uint8_t  connect_reported;  /* connect() already returned 0 once */
+    uint8_t  dup_acks;          /* duplicate ACKs in a row (fast retransmit at 3) */
+    int      sock_err;          /* ECONNREFUSED / ECONNRESET / ETIMEDOUT once failed */
+    uint64_t connect_deadline_ms;
+
+    /* Out-of-order receive: byte ranges [start, end) in sequence space
+     * past ack_num, stored in rx_buffer at rx_len + (seq - ack_num) */
+    uint32_t ooo_start[TCP_OOO_MAX];
+    uint32_t ooo_end[TCP_OOO_MAX];
+    uint8_t  ooo_count;
+    uint8_t  ooo_fin;           /* a FIN was seen at ooo_fin_seq */
+    uint32_t ooo_fin_seq;
+
+    /* RTT estimation (RFC 6298, Karn's rule) */
+    uint8_t  rtt_active;
+    uint32_t rtt_seq;
+    uint64_t rtt_start_ms;
+    uint32_t srtt_ms;
+    uint32_t rttvar_ms;
+    uint32_t rto_base_ms;       /* RTO from the estimate, before backoff */
 } socket_t;
 
 /* TCP States */
@@ -408,7 +444,8 @@ int socket_accept(int fd, sockaddr_in_t *addr);
 
 /**
  * Connect to remote. TCP: blocks until the handshake completes (0), the
- * peer refuses or resets (-EIO), or about 10 s pass (-ETIMEDOUT).
+ * peer refuses (-ECONNREFUSED) or the connect timeout ends (-ETIMEDOUT);
+ * with NX_SO_NONBLOCK_CONNECT returns -EINPROGRESS at once.
  * UDP: records the destination for send().
  */
 int socket_connect(int fd, sockaddr_in_t *addr);
@@ -419,9 +456,9 @@ int socket_connect(int fd, sockaddr_in_t *addr);
 int socket_send(int fd, const void *data, uint32_t len);
 
 /**
- * Receive data. Non-blocking: returns bytes copied, 0 at end of stream
- * (peer closed, TCP), -EAGAIN when nothing has arrived yet, or another
- * negative errno.
+ * Receive data. Returns bytes copied, 0 at end of stream (peer closed,
+ * TCP), -EAGAIN when nothing arrived within the receive timeout (default
+ * 0: never waits), or another negative errno.
  */
 int socket_recv(int fd, void *buf, uint32_t len);
 
@@ -439,5 +476,16 @@ int socket_recvfrom(int fd, void *buf, uint32_t len, sockaddr_in_t *addr);
  * Close socket.
  */
 int socket_close(int fd);
+
+/**
+ * sock.setopt (48): set an NX_SO_* option on a socket the caller owns.
+ */
+int socket_setopt(int fd, uint32_t name, uint32_t value);
+
+/**
+ * sock.poll (49) on kernel copies of the entries: fills revents, returns
+ * how many entries are ready, 0 after timeout_ms. Validated by the caller.
+ */
+int socket_poll(nx_sock_pollfd_t *fds, uint32_t count, uint32_t timeout_ms);
 
 #endif /* NEOLYX_TCPIP_H */

@@ -23,7 +23,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S8 | USB input and storage | Paused | | | Owner decides around 2026-12-01 (VM-only testing until then) |
 | S9 | Platform and boot | In progress | #50 | | RAM above 4 GB, from-scratch loader, shutdown and flush |
 | S10 | Release, CI and integration | In progress | #51 | | CI on every PR, Beta ABI batch on 2026-11-06 |
-| N | Networking | In progress | #43, #45, #46, #47 | | Socket timeouts, poll and DNS resolve after sign-off |
+| N | Networking | Waiting on owner | #43, #45, #46, #47 | network-tls-for-zepra | Beta ABI batch code ready (timeouts, poll, non-blocking connect, resolve, random.get); merges after sign-off |
 
 ## What the beta still needs
 

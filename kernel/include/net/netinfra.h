@@ -350,6 +350,14 @@ int dns_remove_server(ipv4_addr_t address);
  */
 int dns_resolve(const char *hostname, ipv4_addr_t *result);
 
+/* net.resolve (134): up to cap (1..8) IPv4 addresses for a name, or a
+ * negative errno (-EINVAL, -ENETUNREACH, -ENOENT, -ETIMEDOUT, -EIO). */
+int dns_resolve_all(const char *name, uint32_t name_len, ipv4_addr_t *out,
+                    int cap, uint32_t timeout_ms);
+
+/* Validate and lower-case a host name; returns its length or -EINVAL. */
+int dns_normalize_name(const char *in, uint32_t len, char *out);
+
 /* ============ Routing API ============ */
 
 /**

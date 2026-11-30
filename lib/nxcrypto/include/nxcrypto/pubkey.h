@@ -22,6 +22,10 @@
 #include "nxcrypto/common.h"
 #include "nxcrypto/sha2.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     NXC_EC_NONE = 0,
     NXC_EC_P256 = 1,    /* secp256r1 / prime256v1 */
@@ -73,5 +77,9 @@ int nxc_rsa_verify_pss(const uint8_t *n, size_t n_len,
                        const uint8_t *hash, size_t hash_len,
                        size_t salt_len,
                        const uint8_t *sig, size_t sig_len);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXCRYPTO_PUBKEY_H */

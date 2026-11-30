@@ -69,6 +69,8 @@ extern "C" {
 #define ETIMEDOUT       110 /* Timed out */
 #define ECONNREFUSED    111 /* Connection refused */
 #define EHOSTUNREACH    113 /* Host unreachable */
+#define EALREADY        114 /* Non-blocking connect still in progress */
+#define EINPROGRESS     115 /* Non-blocking connect started */
 
 /* Highest error number strerror() knows by name */
 #define NXC_ERRNO_MAX   113

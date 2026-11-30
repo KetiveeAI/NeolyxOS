@@ -40,22 +40,27 @@ used to log "Ethernet driver initialized" even when no network card existed.
 | IPv4 | Checks the header and its checksum. Accepts only packets for our address or a broadcast (any address before DHCP finishes). Sets DF on every send. Fragments are dropped, because there is no reassembly. |
 | ICMP | Answers echo requests sent to our address, never to a broadcast. |
 | UDP | Computes and checks checksums. A connected socket only hears its peer. Datagram boundaries are kept. |
-| TCP | Client only: connect, send, recv, close. MSS option, both windows respected, go-back-N retransmission (RTO 1 s doubling to 30 s), orderly FIN close in the background after `closesock`, and RST for segments that match no connection. |
-| DNS | `dns_resolve()` (`netinfra.c`) asks the DHCP-provided servers for an A record. Parsing is bounds-checked, follows CNAME chains in the answer, and has a pointer-loop guard. Nothing calls it from userspace yet. |
-| Sockets | Owned by the creating process: other processes get `-EBADF`. Released when the process exits. Limits are 16 per process and 64 in total. |
+| TCP | Client only: connect (blocking or not), send, recv, close. MSS option, both windows respected, go-back-N retransmission on timeout with an RTO measured per RFC 6298 (300 ms to 30 s), fast retransmit after 3 duplicate ACKs, out-of-order segments kept until the gap fills, orderly FIN close in the background after `closesock`, and RST for segments that match no connection. |
+| DNS | `net.resolve` (134) and `dns_resolve()` (`netinfra.c`) ask the DHCP-provided servers, then the static ones, for A records. Up to 8 addresses, a 32-entry TTL cache, random ids and ports, the question must come back unchanged. Parsing is bounds-checked and has a pointer-loop guard. |
+| Sockets | Owned by the creating process: other processes get `-EBADF`. Released when the process exits. Limits are 32 per process and 64 in total. |
 
-## Socket syscall behaviour (40-47)
+## Socket syscall behaviour (40-49, 134)
 
-The numbers and arguments are unchanged. These are the results:
+The full contract, with the error table, `sock.setopt`, `sock.poll`,
+`net.resolve`, `random.get` and the TLS library, is in
+[sockets-and-tls.md](sockets-and-tls.md). 48, 49, 57 and 134 belong to the
+Beta ABI batch and wait for the owner's sign-off. In short:
 
-- `connect` (TCP) blocks until the handshake finishes. It returns `0`,
-  `-EIO` if the peer refused, `-ETIMEDOUT` after about 16 s, or `-ENXIO` when
-  no interface has an address yet.
-- `send` returns the number of bytes queued, or `-EPIPE` once the connection
-  is closed or reset. It waits up to 5 s for buffer space, then returns `-EAGAIN`.
-- `recv` never blocks. It returns the bytes copied, `0` at the end of the
-  stream (peer closed), `-EAGAIN` when nothing has arrived yet, or `-EIO`
-  after a reset. A UDP `recv` returns one datagram.
+- `connect` (TCP) blocks until the handshake finishes or the connect
+  timeout (default 16 s) ends: `0`, `-ECONNREFUSED`, `-ETIMEDOUT`,
+  `-ENETUNREACH` (no address yet), `-EHOSTUNREACH` (no ARP answer). With
+  `NX_SO_NONBLOCK_CONNECT` it returns `-EINPROGRESS` at once.
+- `send` returns the bytes queued; it waits up to the send timeout
+  (default 5 s) for room, then returns `-EAGAIN`.
+- `recv` waits up to the receive timeout (default 0: never waits). It
+  returns `0` only after the peer's FIN, and after a reset first the
+  bytes that arrived, then `-ECONNRESET`. A UDP `recv` returns one datagram.
+- `sock.poll` waits for several sockets at once.
 - `listen` and `accept` return `-ENOSYS`, because there is no server-side TCP yet.
 
 ## Network status for the desktop: `net.if_list` (syscall 133, ABI 1.4)
@@ -91,15 +96,16 @@ wired connection, its address, gateway and DNS.
 
 - No way to change settings from the desktop: setting a manual address,
   the hostname and Wi-Fi still return "unsupported" in Settings.
-- No userspace DNS call. Programs must send their own queries to a server they
-  already know.
 - Not implemented: server-side TCP, IP fragmentation, IPv6, Wi-Fi joins, and
   network drivers other than e1000.
 
 ## Testing in QEMU
 
-`tests/userland/nettest` is installed as `/apps/nettest`. Launch it from the
-app drawer. It first waits for DHCP and checks `net.if_list` (step 0: the
+`tests/userland/nettest` is installed as `/apps/nettest` and
+`tests/userland/tlstest` as `/apps/tlstest`;
+[sockets-and-tls.md](sockets-and-tls.md) lists what they check now. The
+text below describes nettest as it was before the socket batch. Launch it
+from the app drawer. It first waits for DHCP and checks `net.if_list` (step 0: the
 ABI flag, that a bad `elem_size` is refused, and that a connected, primary
 Ethernet interface has an address, gateway and DNS). Then it runs three checks, a DNS lookup of example.com through
 10.0.2.3, an HTTP GET to the host at 10.0.2.2:8080, and an HTTP GET to the

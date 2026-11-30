@@ -75,6 +75,9 @@ NX_SYSCALL(46, "recv",     sys_recv_impl,     3, PRIV_USER, 0)
 NX_SYSCALL(47, "closesock", sys_closesock_impl, 1, PRIV_USER, 0)
 
 /* --- N: Networking (48-49: socket options or poll) --- */
+/* Beta ABI batch (awaiting owner sign-off), net/nx_sock.c, core/nx_sock.h */
+NX_SYSCALL(48, "sock.setopt", sys_sock_setopt_impl, 3, PRIV_USER, 0)
+NX_SYSCALL(49, "sock.poll",   sys_sock_poll_impl,   3, PRIV_USER, 0)
 
 /* System Info (50) */
 NX_SYSCALL(50, "info",    sys_info_impl,    1, PRIV_USER, 0)
@@ -82,6 +85,8 @@ NX_SYSCALL(50, "info",    sys_info_impl,    1, PRIV_USER, 0)
 /* --- S3: Kernel process, file and terminal (51-56: uname, proc.list, sys.stats, proc.kill, proc.setprio) --- */
 
 /* --- S6: Crypto, TLS and HTTP (57: random.get) --- */
+/* Beta ABI batch (awaiting owner sign-off), security/random.c, core/nx_random.h */
+NX_SYSCALL(57, "random.get", sys_random_get_impl, 3, PRIV_USER, 0)
 
 /* --- S3: Kernel process, file and terminal (58-69: spares, PTY 60-67) --- */
 
@@ -134,6 +139,8 @@ NX_SYSCALL(132, "rtc.unix", sys_rtc_unix_impl, 0, PRIV_USER, 0)
 /* --- N: Networking (133-139) --- */
 /* Network status (133) - ABI v1.4, core/nx_net.h. Read-only. */
 NX_SYSCALL(133, "net.if_list", sys_net_if_list_impl, 3, PRIV_USER, 0)
+/* Beta ABI batch (awaiting owner sign-off), net/nx_sock.c, core/nx_sock.h */
+NX_SYSCALL(134, "net.resolve", sys_net_resolve_impl, 5, PRIV_USER, 0)
 
 /* Handles, Shared Memory and IPC (140-147, 149-152) - ABI v1.1, core/nx_ipc.h
  * 148 fb.flip_rects - ABI v1.2, core/nx_fb.h. Privilege (system processes

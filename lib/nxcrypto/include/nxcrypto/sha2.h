@@ -19,6 +19,10 @@
 
 #include "nxcrypto/common.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define NXC_SHA256_DIGEST_LEN  32u
 #define NXC_SHA256_BLOCK_LEN   64u
 #define NXC_SHA384_DIGEST_LEN  48u
@@ -88,5 +92,9 @@ int nxc_hash_update(nxc_hash_ctx *ctx, const void *data, size_t len);
 int nxc_hash_final(nxc_hash_ctx *ctx, uint8_t *out, size_t out_cap);
 int nxc_hash(nxc_hash_alg_t alg, const void *data, size_t len,
              uint8_t *out, size_t out_cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXCRYPTO_SHA2_H */

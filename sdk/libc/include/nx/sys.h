@@ -81,7 +81,10 @@ extern "C" {
 #define NXSYS_SEND               45
 #define NXSYS_RECV               46
 #define NXSYS_CLOSESOCK          47
+#define NXSYS_SOCK_SETOPT        48     /* Beta ABI batch, awaiting sign-off */
+#define NXSYS_SOCK_POLL          49     /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_INFO               50
+#define NXSYS_RANDOM_GET         57     /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_REBOOT             100
 #define NXSYS_SHUTDOWN           101
 #define NXSYS_NXGAME_CREATE      110
@@ -105,6 +108,7 @@ extern "C" {
 #define NXSYS_RTC_SET            131
 #define NXSYS_RTC_UNIX           132
 #define NXSYS_NET_IF_LIST        133
+#define NXSYS_NET_RESOLVE        134    /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_HANDLE_CLOSE       140
 #define NXSYS_SHM_CREATE         141
 #define NXSYS_SHM_MAP            142
@@ -257,6 +261,49 @@ long nxsys_connect(int fd, const nxsys_sockaddr_in_t *addr);
 long nxsys_send(int fd, const void *buf, size_t len);
 long nxsys_recv(int fd, void *buf, size_t len);
 long nxsys_closesock(int fd);
+
+/* ---- Socket options, poll and DNS (48, 49, 134; kernel core/nx_sock.h) ----
+ * Beta ABI batch (docs/desktop/proposals/net.md). Until the owner signs it
+ * off, treat -ENOSYS as "not available". */
+
+#define NXSYS_SO_CONNECT_TIMEOUT_MS  1   /* default 16000, 1..120000 */
+#define NXSYS_SO_SEND_TIMEOUT_MS     2   /* default 5000, 0..120000 */
+#define NXSYS_SO_RECV_TIMEOUT_MS     3   /* default 0 (recv never waits), 0..120000 */
+#define NXSYS_SO_NONBLOCK_CONNECT    4   /* 0 or 1: connect returns -EINPROGRESS */
+#define NXSYS_SO_TIMEOUT_MAX_MS      120000u
+
+#define NXSYS_POLL_IN    0x0001
+#define NXSYS_POLL_OUT   0x0002
+#define NXSYS_POLL_ERR   0x0004
+#define NXSYS_POLL_HUP   0x0008
+#define NXSYS_POLL_MAX   16
+#define NXSYS_POLL_TIMEOUT_MAX_MS 120000u
+
+typedef struct {
+    int32_t  fd;
+    uint16_t events;        /* NXSYS_POLL_IN | NXSYS_POLL_OUT */
+    uint16_t revents;       /* written by the kernel */
+} nxsys_sock_pollfd_t;
+
+#define NXSYS_RESOLVE_MAX_NAME     253
+#define NXSYS_RESOLVE_MAX_ADDRS    8
+#define NXSYS_RESOLVE_TIMEOUT_MAX  30000u
+
+long nxsys_sock_setopt(int fd, uint32_t name, uint32_t value);
+long nxsys_sock_poll(nxsys_sock_pollfd_t *fds, uint32_t count, uint32_t timeout_ms);
+/* Up to cap IPv4 addresses (4 bytes each, network order) for name;
+ * returns how many, or -EINVAL, -ENETUNREACH, -ENOENT, -ETIMEDOUT, -EIO. */
+long nxsys_net_resolve(const char *name, uint32_t name_len, uint8_t (*out)[4],
+                       uint32_t cap, uint32_t timeout_ms);
+
+/* ---- Kernel randomness (57; kernel core/nx_random.h) ---- */
+
+#define NXSYS_ABI_FLAG_RANDOM   0x0200u
+#define NXSYS_RANDOM_MAX        4096u
+#define NXSYS_RANDOM_NONBLOCK   0x1u
+
+/* Fill buf with len (1..4096) bytes from the kernel CSPRNG; returns len. */
+long nxsys_random_get(void *buf, size_t len, uint32_t flags);
 
 /* ============ System information and control (50, 100-101) ============ */
 

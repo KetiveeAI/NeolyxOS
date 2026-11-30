@@ -1,6 +1,11 @@
 # Proposal: kernel randomness, `random.get` (syscall 57)
 
-Status: **proposal for the Beta ABI batch (decision D2), not implemented.**
+Status: **proposal for the Beta ABI batch (decision D2). Implemented on
+branch `claude/network-tls-for-zepra-860135` (`kernel/src/security/random.c`),
+waiting for sign-off.** In QEMU with KVM the generator seeds from RDSEED
+alone before the first process. The host generator test and the separate
+`randtest` program are not written yet; `tests/userland/tlstest` checks the
+argument errors and that two reads differ.
 Stream: S6 (secure web client). Registry: syscall **57**, ABI flag
 **0x0200** (`/mnt/project-files/beta-plan/parallel-workstreams.md`, section 4).
 Audited against `main` at 18512d2 (2026-11-01).

@@ -28,6 +28,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Result codes for parsing and verification. 0 is success, failures are
  * negative. Each failure names one reason, so a log line can say exactly
@@ -171,5 +175,9 @@ int nxt_x509_check_signature(const nxt_x509_cert *cert, const nxt_x509_cert *iss
 
 /* 1 if the two Names are identical (byte for byte), else 0. */
 int nxt_x509_name_equal(nxt_slice a, nxt_slice b);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NXTLS_X509_H */

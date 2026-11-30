@@ -32,6 +32,7 @@ tests/userland/memstress   memstress   /apps/memstress
 tests/userland/cpuhog      cpuhog      /apps/cpuhog
 tests/userland/classtest   classtest   /apps/classtest
 tests/userland/nettest     nettest     /apps/nettest
+tests/userland/tlstest     tlstest     /apps/tlstest
 tests/userland/memprobe    memprobe    /apps/memprobe
 
 # --- S2: built-in apps that run as their own process ---

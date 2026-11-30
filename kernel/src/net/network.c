@@ -25,6 +25,7 @@
 #include "core/process.h"
 #include "core/syscall.h"   /* errno values, user-copy helpers */
 #include "core/nx_net.h"
+#include "security/random.h"
 
 /* ============ External Dependencies ============ */
 
@@ -101,9 +102,14 @@ uint64_t network_now_ms(void) {
     return pit_get_ticks();
 }
 
-/* Not cryptographic: TSC mixed with a counter, for DHCP xids, TCP initial
- * sequence numbers, DNS ids and ephemeral ports. */
+/* DHCP xids, TCP initial sequence numbers, DNS ids and ephemeral ports.
+ * From the kernel CSPRNG (security/random.c) once it is seeded, which
+ * happens before the first user process; the TSC/xorshift fallback only
+ * covers anything that runs earlier. */
 uint32_t net_random32(void) {
+    uint32_t v;
+    if (random_get_bytes(&v, sizeof(v)) == 0) return v;
+
     static uint32_t state = 0x9E3779B9u;
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
@@ -734,6 +740,7 @@ int network_poll(void) {
             int len = network_iface_recv(iface, rx_frame, sizeof(rx_frame));
             if (len <= 0) break;
             frames++;
+            random_add_event(RANDOM_SRC_NET_RX, (uint64_t)len);   /* mixed, never credited */
             tcpip_input(iface, rx_frame, (uint32_t)len);
         }
     }
