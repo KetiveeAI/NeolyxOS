@@ -69,7 +69,7 @@ run_test() {
 }
 
 KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxgfx_canvas_test
-       nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
+       nxpkg_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
        virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
@@ -111,6 +111,8 @@ run_test nxgpu_vs_nxcanvas_test -- -std=c11 -O1 -Wall -Wextra -ffp-contract=off 
     desktop/lib/nxcanvas/nxc_paint.c desktop/lib/nxcanvas/nxc_shapes.c -lm
 run_test nxir_validate_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxgpu \
     tests/host/nxir_validate_test.c sdk/nxgpu/nxir_validate.c -lm
+run_test nxpkg_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg \
+    tests/host/nxpkg_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c
 run_test nxs_damage_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxs_damage_test.c
 run_test nxw_check_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxw_check_test.c
 run_test nxwindow_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Isdk/nxwindow \

@@ -254,7 +254,7 @@ static const char *pv_kind_text(const nxrelay_entry_t *e) {
     static const struct { const char *ext, *kind; } k[] = {
         { ".txt", "Plain Text" }, { ".md", "Markdown" }, { ".png", "PNG Image" }, { ".jpg", "JPEG Image" },
         { ".nxi", "NeolyxOS Icon" }, { ".svg", "SVG Image" }, { ".ttf", "Font" }, { ".otf", "Font" },
-        { ".elf", "Executable" }, { ".app", "Application" }, { ".npa", "NeolyxOS Package" },
+        { ".elf", "Executable" }, { ".app", "Application" }, { ".nxpkg", "NeolyxOS Package" }, { ".npa", "App Manifest" },
         { ".conf", "Configuration" }, { ".nlc", "Configuration" }, { ".log", "Log" }, { ".c", "C Source" },
         { ".h", "C Header" }, { ".bin", "Binary" }, { ".efi", "EFI Application" }, { ".pdf", "PDF Document" }, { ".zip", "ZIP Archive" },
     };

@@ -4,6 +4,9 @@
 #   all / bin/calculator   REOX -> C -> freestanding NeolyxOS ELF (via sdk/reox.mk)
 #   gen                    only generate src/calculator.c from src/calculator.rx
 #   legacy                 the previous C implementation (legacy/, reference only)
+#   app-check              check this folder as an application bundle (sdk/package.mk)
+#   app-package            build/Calculator.nxpkg, the installable package
+#   app-info               print what the package contains
 #   clean
 #
 # Copyright (c) 2025 KetiveeAI
@@ -25,6 +28,10 @@ APP_OBJS   := $(REOX_GEN_C:.c=.o)
 .PHONY: all gen legacy clean info
 
 all: $(BIN)
+
+# Packaging: the package needs the built program.
+APP_PACKAGE_DEPS := $(BIN)
+include ../../../sdk/package.mk
 
 gen: $(REOX_GEN_C)
 

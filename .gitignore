@@ -61,3 +61,7 @@ desktop/shell/main.o
 
 # View host app binaries (built by desktop/viewhost/Makefile)
 desktop/viewhost/files/Files
+
+# Application packages and the host package tool (built by sdk/package.mk)
+*.nxpkg
+sdk/tools/nxpkg/nxpkg

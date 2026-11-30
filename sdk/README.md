@@ -17,7 +17,25 @@ sdk/
   nxui/nxui.h, nxui.c    NxUI: the REOX-visible UI API over gui/nxrender_c
   nxwindow/nxwin_proto.h window protocol 1.0 (wire format, nxserver <-> apps)
   nxwindow/nxwindow.h    libnxwindow: open windows, draw, read events (C)
+  package.mk             GNU make include: app-check, app-package, app-info
+  nxpkg/                 .nxpkg package format and manifest checker (freestanding C)
+  tools/nxpkg/           host tool: check, pack, verify, info, list, unpack
 ```
+
+## Packaging an app
+
+An app that includes `sdk/package.mk` gets three targets:
+
+```
+make app-check      # manifest.npa valid, program and icon present
+make app-package    # build/Name.nxpkg, verified after writing
+make app-info       # manifest fields and file list of the package
+```
+
+`.nxpkg` is one file that carries the bundle (`Name.app`); it installs to
+`/Applications/Name.app`. Format and manifest rules:
+`System/Library/Specs/nxpkg.md`. The reader in `nxpkg/` is freestanding C, so
+NeolyxOS can use the same code. Installing on NeolyxOS itself is not done yet.
 
 ## The pipeline
 
