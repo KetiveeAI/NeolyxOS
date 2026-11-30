@@ -37,6 +37,13 @@
 #define NEOLYX_NXWINDOW_H
 
 #include <stdint.h>
+
+/* The protocol headers below are shared with the kernel and written in C11;
+ * C++ (sdk/cxx) spells their layout checks static_assert. */
+#if defined(__cplusplus) && !defined(_Static_assert)
+#define _Static_assert static_assert
+#endif
+
 #include "nx_ipc.h"
 #include "nxwin_proto.h"
 

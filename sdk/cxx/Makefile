@@ -2,6 +2,7 @@
 #
 #   make              build/libnxcxx.a
 #   make check        the archive needs nothing outside nxlibc and libgcc
+#   make flags        print the compile and link settings (for CMake or other build systems)
 #   make clean
 #
 # Copyright (c) 2025-2026 KetiveeAI
@@ -24,7 +25,7 @@ SRCS := src/log.cc src/new.cc src/cxxabi.cc src/functexcept.cc src/hashtable.cc 
 OBJS := $(SRCS:src/%.cc=$(BUILD)/obj/%.o)
 HDRS := $(wildcard include/*.h include/bits/*.h) src/nxcxx_internal.h src/primes.inc
 
-.PHONY: all clean check
+.PHONY: all clean check flags
 
 all: $(NXCXX_LIB)
 
@@ -47,6 +48,14 @@ check: $(NXCXX_LIB)
 	missing="$$(comm -23 <(echo "$$undef") <(echo "$$have"))"; \
 	if [ -n "$$missing" ]; then echo "libnxcxx: unresolved symbols:"; echo "$$missing"; exit 1; fi; \
 	echo "libnxcxx: every symbol resolves against nxlibc and libgcc"
+
+flags:
+	@echo "CXX=$(CXX)"
+	@echo "CXXFLAGS=$(NXCXX_CXXFLAGS)"
+	@echo "CFLAGS=$(NXCXX_CFLAGS)"
+	@echo "LDFLAGS=$(NXCXX_LDFLAGS)"
+	@echo "CRT0=$(NXCXX_CRT0)"
+	@echo "LIBS=$(NXCXX_LIBS)"
 
 clean:
 	rm -rf $(BUILD)

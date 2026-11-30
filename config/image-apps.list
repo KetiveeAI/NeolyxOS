@@ -45,3 +45,6 @@ desktop/viewhost              files/Files      /apps/Path
 
 # --- NXGPU (phase G2): a program that renders through the NXGPU software backend into a window ---
 tests/userland/nxgpudemo     nxgpudemo   /apps/nxgpudemo
+
+# --- sdk/cxx: the C++20 reference app (window, std::thread render pool, keys, pointer) ---
+sdk/cxx/examples/hello_window   cxxhello    /apps/cxxhello

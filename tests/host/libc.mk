@@ -16,7 +16,14 @@
 ROOT    := $(abspath ../..)
 LIBC    := $(ROOT)/sdk/libc
 include $(LIBC)/nxlibc.mk
+# The C++ runtime tests need g++ 15; on older compilers they are skipped
+NXCXX_OPTIONAL := 1
 include $(ROOT)/sdk/cxx/nxcxx.mk
+ifeq ($(NXCXX_AVAILABLE),1)
+CXX_TESTS := cxx_runtime_test cxx_rbtree_test
+else
+CXX_TESTS :=
+endif
 
 CC ?= gcc
 LD ?= ld
@@ -33,7 +40,7 @@ TESTS := libc_printf_test libc_strtod_test libc_malloc_test libc_stdio_test \
 .PHONY: run lib clean-libc
 .SUFFIXES:
 
-run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test $(OUT)/cxx_runtime_test $(OUT)/cxx_rbtree_test
+run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test $(CXX_TESTS:%=$(OUT)/%)
 	@$(OUT)/libc_abi_check
 	@$(OUT)/libc_math_test
 	@echo "== allocator misuse must abort (status 134)"
@@ -45,10 +52,14 @@ run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test $(OUT)/cxx_
 	    echo "== $$t (S3 FILEIO ABI)"; \
 	    (cd $(OUT) && NXC_TEST_FILEIO=1 ./$$t 2>&1); \
 	done
+ifeq ($(NXCXX_AVAILABLE),1)
 	@echo "== cxx_runtime_test (C++20 library on nxlibc, sdk/cxx)"
 	@(cd $(OUT) && ./cxx_runtime_test 2>&1)
 	@echo "== cxx_rbtree_test (std::map/std::set tree, sdk/cxx/src/tree.cc)"
 	@(cd $(OUT) && ./cxx_rbtree_test 2>&1)
+else
+	@echo "== SKIP cxx_runtime_test, cxx_rbtree_test: no g++ 15 (sdk/cxx needs libstdc++ 15)"
+endif
 	@echo "nxlibc host tests: ALL PASS"
 
 lib:
