@@ -133,8 +133,11 @@ nxpkg_status_t nxpkg_open(const uint8_t *buf, size_t len, nxpkg_t *pkg) {
     uint32_t data_off     = rd32(buf + 32);
     uint32_t data_size    = rd32(buf + 36);
 
-    if (flags != 0 || header_size != NXPKG_HEADER_SIZE) return NXPKG_ERR_HEADER;
+    if ((flags & ~NXPKG_FLAG_SIGNED) != 0 || header_size != NXPKG_HEADER_SIZE) return NXPKG_ERR_HEADER;
     if ((size_t)total_size > len) return NXPKG_ERR_TRUNCATED;
+    if ((flags & NXPKG_FLAG_SIGNED) && len - (size_t)total_size < NXPKG_SIGNATURE_SIZE) {
+        return NXPKG_ERR_TRUNCATED;
+    }
     if (file_count > NXPKG_MAX_FILES || manifest_len > NXPKG_MAX_MANIFEST) {
         return NXPKG_ERR_TOO_LARGE;
     }
@@ -189,6 +192,8 @@ nxpkg_status_t nxpkg_open(const uint8_t *buf, size_t len, nxpkg_t *pkg) {
     pkg->file_count = file_count;
     pkg->data = buf + data_off;
     pkg->data_size = data_size;
+    pkg->flags = flags;
+    pkg->signature = (flags & NXPKG_FLAG_SIGNED) ? buf + total_size : NULL;
     return NXPKG_OK;
 }
 

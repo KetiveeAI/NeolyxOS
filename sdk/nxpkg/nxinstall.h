@@ -10,8 +10,10 @@
  * what it created and leaves an existing installation as it was:
  *
  *   1. nxapp_check_package(): container, every CRC-32, manifest, program
- *      (a NeolyxOS program), icon. A package that fails is refused before
- *      anything is written.
+ *      (a NeolyxOS program), icon; then nxsign_verify() against the
+ *      trusted keys the caller passes. An unsigned package, one signed by
+ *      an unknown key or one whose signature does not match is refused.
+ *      Nothing is written before both pass.
  *   2. The folder name is the manifest "name" plus ".app". A name that
  *      starts with '.', ends with '.' or ' ', or is longer than
  *      NXINSTALL_NAME_MAX is refused.
@@ -43,6 +45,7 @@
 #include "nxpkg.h"
 #include "nxmanifest.h"
 #include "nxapp.h"
+#include "nxsign.h"
 
 #define NXINSTALL_PATH_MAX   512     /* any path the engine builds, with NUL */
 #define NXINSTALL_NAME_MAX   63      /* bundle folder name without ".app" */
@@ -53,6 +56,7 @@ typedef enum {
     NXINSTALL_OK = 0,
     NXINSTALL_ERR_ARG,        /* NULL pointer, missing callback or bad root */
     NXINSTALL_ERR_INVALID,    /* the package failed nxapp_check_package */
+    NXINSTALL_ERR_SIGNATURE,  /* unsigned, unknown signer or bad signature */
     NXINSTALL_ERR_NAME,       /* the app name cannot be a folder name */
     NXINSTALL_ERR_CONFLICT,   /* another app (other bundle_id) has that name */
     NXINSTALL_ERR_IO          /* a file system call failed */
@@ -95,6 +99,7 @@ typedef struct {
     int replaced;                         /* 1 when an older copy was replaced */
     uint32_t file_count;
     uint32_t total_size;                  /* package size in bytes */
+    char signer[NXSIGN_NAME_MAX];         /* name of the trusted key that signed it */
 } nxinstall_result_t;
 
 /**
@@ -102,6 +107,7 @@ typedef struct {
  * @buf, @len:  the whole .nxpkg file, already read into memory
  * @root:       the folder that holds bundles, e.g. "/Applications";
  *              absolute, no trailing '/', no "." or ".." part
+ * @keys, @key_count: the trusted signing keys (none: every package is refused)
  * @fs:         file system callbacks
  * @scratch:    caller buffer of at least NXINSTALL_MANIFEST_READ_MAX bytes,
  *              used to read an installed manifest
@@ -109,6 +115,7 @@ typedef struct {
  * @error:      optional, NXAPP_ERROR_MAX bytes; why it failed
  */
 nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char *root,
+                                     const nxsign_key_t *keys, size_t key_count,
                                      const nxinstall_fs_t *fs, uint8_t *scratch,
                                      nxinstall_result_t *out, char *error);
 

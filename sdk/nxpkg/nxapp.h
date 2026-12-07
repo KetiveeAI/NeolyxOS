@@ -6,7 +6,8 @@
  * so the host tool (sdk/tools/nxpkg) and the installer on NeolyxOS refuse
  * exactly the same packages:
  *
- *   - the package opens and every file passes its CRC-32;
+ *   - the package opens, every file passes its CRC-32, and the file is
+ *     exactly the package (plus the signature block when signed);
  *   - the manifest section is a valid manifest.npa and equals the
  *     manifest.npa file entry;
  *   - the program named by "binary" is present, marked executable and is
@@ -60,8 +61,9 @@ nxapp_status_t nxapp_program_check(const uint8_t *data, size_t len);
  * @error:     optional, at least NXAPP_ERROR_MAX bytes; on failure one
  *             English sentence naming the problem
  *
- * Everything listed at the top of this file. Nothing is trusted before
- * this returns NXAPP_OK.
+ * Everything listed at the top of this file. The signature is checked
+ * separately (nxsign_verify), so this stays usable without trusted keys;
+ * the installer requires both.
  */
 nxapp_status_t nxapp_check_package(const uint8_t *buf, size_t len, nxpkg_t *pkg,
                                    nxmanifest_t *m, char *error);

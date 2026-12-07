@@ -113,8 +113,10 @@ run_test nxir_validate_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxgpu \
     tests/host/nxir_validate_test.c sdk/nxgpu/nxir_validate.c -lm
 run_test nxpkg_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg \
     tests/host/nxpkg_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c
-run_test nxinstall_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg \
-    tests/host/nxinstall_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c
+run_test nxinstall_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg -Ilib/nxcrypto/include \
+    tests/host/nxinstall_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxapp.c \
+    sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c \
+    lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
 run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \

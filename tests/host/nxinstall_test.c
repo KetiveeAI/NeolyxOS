@@ -8,6 +8,9 @@
  *   - a valid package installs under <root>/<name>.app, byte for byte;
  *   - a damaged, tampered or host-built package is refused and nothing is
  *     written;
+ *   - an unsigned package, one signed by an untrusted key, one with a
+ *     changed signature block and one whose signature was stripped are
+ *     refused;
  *   - an app with another bundle_id under the same name is refused and the
  *     installed one is untouched;
  *   - an update replaces the old copy; a failure half way leaves the old
@@ -35,6 +38,8 @@
 #include "nxmanifest.h"
 #include "nxapp.h"
 #include "nxinstall.h"
+#include "nxsign.h"
+#include <nxcrypto/curve25519.h>
 
 static int checks = 0;
 static int failures = 0;
@@ -112,6 +117,28 @@ static int build_pkg(uint16_t prog_mode, uint16_t icon_mode, const char *manifes
     };
     return nxpkg_write((const uint8_t *)manifest_text, (uint32_t)strlen(manifest_text),
                        files, 5, pkg_buf, sizeof(pkg_buf), &pkg_len) == NXPKG_OK ? 0 : -1;
+}
+
+/* Test keys (fixed seeds: this is a test, not a key anyone trusts) */
+static const uint8_t SEED_TRUSTED[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                                          17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
+static const uint8_t SEED_OTHER[32] = { 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84,
+                                        83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68 };
+static nxsign_key_t trusted[2];
+
+/* Sign pkg_buf in place with @seed */
+static int sign_pkg(const uint8_t *seed) {
+    static uint8_t tmp[sizeof(pkg_buf)];
+    size_t out_len = 0;
+    if (nxsign_sign(pkg_buf, pkg_len, seed, tmp, sizeof(tmp), &out_len) != NXSIGN_OK) return -1;
+    memcpy(pkg_buf, tmp, out_len);
+    pkg_len = out_len;
+    return 0;
+}
+
+static int build_signed(uint16_t prog_mode, uint16_t icon_mode, const char *manifest_entry) {
+    if (build_pkg(prog_mode, icon_mode, manifest_entry) != 0) return -1;
+    return sign_pkg(SEED_TRUSTED);
 }
 
 /* ============ POSIX file callbacks with fault injection ============ */
@@ -224,7 +251,7 @@ static int folder_entries(void) {
 }
 
 static nxinstall_status_t install(nxinstall_result_t *r, char *err) {
-    return nxinstall_package(pkg_buf, pkg_len, root, &FS, scratch, r, err);
+    return nxinstall_package(pkg_buf, pkg_len, root, trusted, 2, &FS, scratch, r, err);
 }
 
 /* ============ Tests ============ */
@@ -315,7 +342,7 @@ static void test_install(void) {
 
     make_prog(prog, 2, 62, 0);
     make_manifest("Hello World", "1.0.0", "com.example.hello");
-    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
 
     /* Fresh install (root is created) */
     fs_reset();
@@ -328,6 +355,8 @@ static void test_install(void) {
     CHECK(path_kind("Hello World.app/resources/data/deep/x.dat") == NXINSTALL_KIND_FILE, "nested folders created");
     CHECK(folder_entries() == 1, "no staging or previous folder left");
     CHECK(strstr(fsc.last_log, "installed") && strstr(fsc.last_log, "com.example.hello 1.0.0"), "install logged");
+    CHECK(strstr(fsc.last_log, "signed by test-release") != NULL, "signer logged");
+    CHECK(strcmp(r.signer, "test-release") == 0, "signer reported");
     {
         char p[1024];
         struct stat st;
@@ -337,7 +366,7 @@ static void test_install(void) {
 
     /* Update to 1.1.0 */
     make_manifest("Hello World", "1.1.0", "com.example.hello");
-    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
     fs_reset();
     CHECK(install(&r, err) == NXINSTALL_OK && r.replaced == 1, "update replaces");
     CHECK(file_equals("Hello World.app/manifest.npa", (const uint8_t *)manifest_text, strlen(manifest_text)),
@@ -349,7 +378,7 @@ static void test_install(void) {
     char installed[1024];
     snprintf(installed, sizeof(installed), "%s", manifest_text);
     make_manifest("Hello World", "9.0.0", "com.evil.hello");
-    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
     fs_reset();
     CHECK(install(&r, err) == NXINSTALL_ERR_CONFLICT, "other bundle_id refused");
     CHECK(strstr(err, "com.example.hello") != NULL, "conflict names the installed app");
@@ -360,13 +389,13 @@ static void test_install(void) {
 
     /* Tampered package: refused, nothing written */
     make_manifest("Hello World", "1.2.0", "com.example.hello");
-    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
-    pkg_buf[pkg_len - 3] ^= 0xFF;
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    pkg_buf[pkg_len - NXPKG_SIGNATURE_SIZE - 3] ^= 0xFF;
     fs_reset();
     CHECK(install(&r, err) == NXINSTALL_ERR_INVALID, "tampered package refused");
     CHECK(fsc.writes == 0 && fsc.renames == 0, "nothing written for a tampered package");
     CHECK(strstr(fsc.last_log, "refused") != NULL, "tamper refusal logged");
-    pkg_buf[pkg_len - 3] ^= 0xFF;
+    pkg_buf[pkg_len - NXPKG_SIGNATURE_SIZE - 3] ^= 0xFF;
 
     /* A write fails half way: old copy intact, no staging left */
     fs_reset();
@@ -407,7 +436,7 @@ static void test_install(void) {
         if (f) fclose(f);
     }
     make_manifest("Blocker", "1.0.0", "com.example.blocker");
-    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
     fs_reset();
     CHECK(install(&r, err) == NXINSTALL_ERR_CONFLICT, "file in the way refused");
 
@@ -418,7 +447,7 @@ static void test_install(void) {
         mkdir(p, 0755);
     }
     make_manifest("Bare", "1.0.0", "com.example.bare");
-    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
     fs_reset();
     CHECK(install(&r, err) == NXINSTALL_ERR_CONFLICT, "folder without a manifest is not replaced");
 }
@@ -439,17 +468,108 @@ static void test_names_and_args(void) {
     nxinstall_result_t r;
     char err[NXAPP_ERROR_MAX];
     make_manifest("Dots", "1.0.0", "com.example.dots");
-    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
     fs_reset();
-    CHECK(nxinstall_package(pkg_buf, pkg_len, "relative", &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "relative root refused");
-    CHECK(nxinstall_package(pkg_buf, pkg_len, "/a/../b", &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "root with .. refused");
-    CHECK(nxinstall_package(pkg_buf, pkg_len, "/a/", &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "root with trailing / refused");
-    CHECK(nxinstall_package(pkg_buf, pkg_len, "/a//b", &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "root with // refused");
-    CHECK(nxinstall_package(NULL, 0, root, &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "no package refused");
-    CHECK(nxinstall_package(pkg_buf, pkg_len, root, NULL, scratch, &r, err) == NXINSTALL_ERR_ARG, "no callbacks refused");
+    CHECK(nxinstall_package(pkg_buf, pkg_len, "relative", trusted, 2, &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "relative root refused");
+    CHECK(nxinstall_package(pkg_buf, pkg_len, "/a/../b", trusted, 2, &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "root with .. refused");
+    CHECK(nxinstall_package(pkg_buf, pkg_len, "/a/", trusted, 2, &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "root with trailing / refused");
+    CHECK(nxinstall_package(pkg_buf, pkg_len, "/a//b", trusted, 2, &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "root with // refused");
+    CHECK(nxinstall_package(NULL, 0, root, trusted, 2, &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "no package refused");
+    CHECK(nxinstall_package(pkg_buf, pkg_len, root, trusted, 2, NULL, scratch, &r, err) == NXINSTALL_ERR_ARG, "no callbacks refused");
     nxinstall_fs_t partial = FS;
     partial.rename = NULL;
-    CHECK(nxinstall_package(pkg_buf, pkg_len, root, &partial, scratch, &r, err) == NXINSTALL_ERR_ARG, "missing callback refused");
+    CHECK(nxinstall_package(pkg_buf, pkg_len, root, trusted, 2, &partial, scratch, &r, err) == NXINSTALL_ERR_ARG, "missing callback refused");
+}
+
+static void test_signatures(void) {
+    nxinstall_result_t r;
+    char err[NXAPP_ERROR_MAX];
+    nxpkg_t pkg;
+    nxmanifest_t m;
+
+    /* Key text round trip */
+    uint8_t pub[32], back[32];
+    char text[NXSIGN_KEY_TEXT_MAX];
+    CHECK(nxc_ed25519_public(pub, SEED_TRUSTED) == 0, "public key derived");
+    CHECK(nxsign_format_public(pub, text, sizeof(text)) == NXSIGN_OK, "public key formatted");
+    CHECK(nxsign_parse_public(text, strlen(text), back) == NXSIGN_OK && memcmp(pub, back, 32) == 0, "public key parsed back");
+    CHECK(nxsign_parse_secret(text, strlen(text), back) == NXSIGN_ERR_KEY_TEXT, "public text is not a secret key");
+    text[30] = 'g';
+    CHECK(nxsign_parse_public(text, strlen(text), back) == NXSIGN_ERR_KEY_TEXT, "bad hex refused");
+    CHECK(nxsign_format_secret(SEED_TRUSTED, text, sizeof(text)) == NXSIGN_OK, "secret formatted");
+    CHECK(nxsign_parse_secret(text, strlen(text), back) == NXSIGN_OK && memcmp(back, SEED_TRUSTED, 32) == 0, "secret parsed back");
+    strcat(text, "x");
+    CHECK(nxsign_parse_secret(text, strlen(text), back) == NXSIGN_ERR_KEY_TEXT, "trailing text refused");
+
+    make_prog(prog, 2, 62, 0);
+    make_manifest("Signed", "1.0.0", "com.example.signed");
+
+    /* Unsigned */
+    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_ERR_SIGNATURE, "unsigned package refused");
+    CHECK(strstr(err, "not signed") != NULL, "unsigned reason given");
+    CHECK(fsc.writes == 0, "nothing written for unsigned");
+
+    /* Signed by a key that is not trusted */
+    build_pkg(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    sign_pkg(SEED_OTHER);
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_ERR_SIGNATURE, "untrusted signer refused");
+    CHECK(strstr(err, "not trusted") != NULL, "untrusted reason given");
+
+    /* No trusted keys at all */
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    fs_reset();
+    CHECK(nxinstall_package(pkg_buf, pkg_len, root, trusted, 0, &FS, scratch, &r, err) == NXINSTALL_ERR_SIGNATURE,
+          "no trusted keys: refused");
+
+    /* Signing twice or signing with trailing bytes is refused */
+    {
+        static uint8_t tmp[sizeof(pkg_buf)];
+        size_t n;
+        CHECK(nxsign_sign(pkg_buf, pkg_len, SEED_TRUSTED, tmp, sizeof(tmp), &n) == NXSIGN_ERR_PACKAGE, "already signed refused");
+    }
+
+    /* Every byte of a signed package matters, including the signature block */
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    CHECK(nxapp_check_package(pkg_buf, pkg_len, &pkg, &m, err) == NXAPP_OK, "signed package is a valid package");
+    CHECK(nxsign_verify(&pkg, trusted, 2, NULL) == NXSIGN_OK, "signature verifies");
+    int all_refused = 1;
+    for (size_t i = 0; i < pkg_len; i++) {
+        pkg_buf[i] ^= 0x20;
+        int ok = nxapp_check_package(pkg_buf, pkg_len, &pkg, &m, err) == NXAPP_OK &&
+                 nxsign_verify(&pkg, trusted, 2, NULL) == NXSIGN_OK;
+        if (ok) {
+            all_refused = 0;
+            printf("[NXINSTALL] signed: byte %zu changed and still accepted\n", i);
+        }
+        pkg_buf[i] ^= 0x20;
+    }
+    CHECK(all_refused, "every changed byte of a signed package is refused");
+
+    /* Bytes after the signature */
+    pkg_buf[pkg_len] = 0;
+    CHECK(nxapp_check_package(pkg_buf, pkg_len + 1, &pkg, &m, err) == NXAPP_ERR_PACKAGE, "trailing byte refused");
+    CHECK(nxapp_check_package(pkg_buf, pkg_len - 1, &pkg, &m, err) == NXAPP_ERR_PACKAGE, "cut signature refused");
+
+    /* Signature stripped: flag cleared, header checksum recomputed, block cut */
+    {
+        size_t total = pkg_len - NXPKG_SIGNATURE_SIZE;
+        pkg_buf[6] = 0;
+        uint32_t crc = nxpkg_crc32(0, pkg_buf, 44);
+        put32(pkg_buf + 44, crc);
+        size_t saved = pkg_len;
+        pkg_len = total;
+        fs_reset();
+        CHECK(install(&r, err) == NXINSTALL_ERR_SIGNATURE, "stripped signature refused");
+        pkg_len = saved;
+    }
+
+    /* A valid signed package installs */
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_OK, "signed package installs");
 }
 
 int main(void) {
@@ -462,11 +582,19 @@ int main(void) {
         return 1;
     }
     snprintf(root, sizeof(root), "%s/Applications", base);
+    {
+        uint8_t pub[32];
+        nxc_ed25519_public(pub, SEED_TRUSTED);
+        nxsign_key_init(&trusted[0], pub, "test-release");
+        uint8_t other[32] = { 7 };
+        nxsign_key_init(&trusted[1], other, "unrelated");
+    }
 
     test_program_check();
     test_check_package();
     test_install();
     test_names_and_args();
+    test_signatures();
 
     cb_remove_tree(NULL, base);
     printf("[NXINSTALL] %d checks, %d failures\n", checks, failures);

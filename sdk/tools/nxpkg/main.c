@@ -10,6 +10,13 @@
  *   nxpkg info   file.nxpkg               print the manifest fields
  *   nxpkg list   file.nxpkg               print the files it carries
  *   nxpkg unpack file.nxpkg -d DIR        verify, then write DIR/Name.app/
+ *   nxpkg keygen NAME                     write NAME.key (secret) and NAME.pub
+ *   nxpkg sign   file.nxpkg -k NAME.key -o signed.nxpkg
+ *   nxpkg verify file.nxpkg --keys DIR    also require a signature by a
+ *                                         key in DIR (files ending .pub)
+ *
+ * Signatures are specified in sdk/nxpkg/nxsign.h. Secret keys stay outside
+ * the repository; sign refuses a key file others can read.
  *
  * What goes into a package: manifest.npa, the program named by "binary",
  * the icon named by "icon", everything under resources/ and lib/, and
@@ -34,6 +41,11 @@
 #include "nxpkg.h"
 #include "nxmanifest.h"
 #include "nxapp.h"
+#include "nxsign.h"
+#include <nxcrypto/curve25519.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/random.h>
 
 #define EXIT_INVALID 1
 #define EXIT_USAGE   2
@@ -62,7 +74,10 @@ static void usage(FILE *to) {
         "  nxpkg verify file.nxpkg               check a package completely\n"
         "  nxpkg info   file.nxpkg               print the manifest fields\n"
         "  nxpkg list   file.nxpkg               print the files it carries\n"
-        "  nxpkg unpack file.nxpkg -d DIR        verify, then write DIR/Name.app/\n",
+        "  nxpkg unpack file.nxpkg -d DIR        verify, then write DIR/Name.app/\n"
+        "  nxpkg keygen NAME                     write NAME.key (secret, mode 600) and NAME.pub\n"
+        "  nxpkg sign   file.nxpkg -k NAME.key -o signed.nxpkg\n"
+        "  nxpkg verify file.nxpkg --keys DIR    also require a signature by DIR/*.pub\n",
         to);
 }
 
@@ -438,8 +453,210 @@ static int cmd_verify(const char *path) {
     nxmanifest_t m;
     int rc = load_package(path, &buf, &pkg, &m);
     if (rc != 0) return rc;
-    printf("%s: ok (%s %s, %u files, %u bytes)\n", path, m.name, m.version,
-           pkg.file_count, pkg.total_size);
+    printf("%s: ok (%s %s, %u files, %u bytes, %s)\n", path, m.name, m.version,
+           pkg.file_count, pkg.total_size, pkg.signature ? "signed" : "unsigned");
+    free(buf);
+    return 0;
+}
+
+/* ============ Keys and signatures ============ */
+
+/* Read a key file (small). Secret keys must not be readable by others. */
+static int read_key_file(const char *path, int secret, char *text, size_t cap, size_t *len) {
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "nxpkg: '%s' is not a key file\n", path);
+        return -1;
+    }
+    if (secret && (st.st_mode & 077) != 0) {
+        fprintf(stderr, "nxpkg: '%s' can be read by other users; run chmod 600 on it\n", path);
+        return -1;
+    }
+    uint8_t *data = NULL;
+    size_t n = 0;
+    if (read_file(path, &data, &n) != 0) return -1;
+    if (n >= cap) {
+        fprintf(stderr, "nxpkg: '%s' is too long for a key file\n", path);
+        memset(data, 0, n);
+        free(data);
+        return -1;
+    }
+    memcpy(text, data, n);
+    text[n] = '\0';
+    memset(data, 0, n);
+    free(data);
+    *len = n;
+    return 0;
+}
+
+/* Create @path (must not exist) with @mode and write @text */
+static int write_text_new(const char *path, const char *text, mode_t mode) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
+    if (fd < 0) {
+        fprintf(stderr, "nxpkg: cannot create '%s': %s\n", path, strerror(errno));
+        return -1;
+    }
+    size_t len = strlen(text);
+    ssize_t put = write(fd, text, len);
+    int bad = (put != (ssize_t)len) || fsync(fd) != 0;
+    if (close(fd) != 0) bad = 1;
+    if (bad) {
+        fprintf(stderr, "nxpkg: write failed on '%s'\n", path);
+        unlink(path);
+        return -1;
+    }
+    return 0;
+}
+
+static int cmd_keygen(const char *name) {
+    uint8_t seed[NXSIGN_KEY_LEN], pub[NXSIGN_KEY_LEN];
+    size_t got = 0;
+    while (got < sizeof(seed)) {
+        ssize_t n = getrandom(seed + got, sizeof(seed) - got, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            fprintf(stderr, "nxpkg: no random numbers: %s\n", strerror(errno));
+            return EXIT_USAGE;
+        }
+        got += (size_t)n;
+    }
+    char key_path[1024], pub_path[1024];
+    if (snprintf(key_path, sizeof(key_path), "%s.key", name) >= (int)sizeof(key_path) ||
+        snprintf(pub_path, sizeof(pub_path), "%s.pub", name) >= (int)sizeof(pub_path)) {
+        fprintf(stderr, "nxpkg: key name too long\n");
+        return EXIT_USAGE;
+    }
+    char text[NXSIGN_KEY_TEXT_MAX];
+    int rc = EXIT_USAGE;
+    if (nxc_ed25519_public(pub, seed) != 0 ||
+        nxsign_format_secret(seed, text, sizeof(text)) != NXSIGN_OK) {
+        fprintf(stderr, "nxpkg: cannot make a key\n");
+        goto done;
+    }
+    if (write_text_new(key_path, text, 0600) != 0) goto done;
+    if (nxsign_format_public(pub, text, sizeof(text)) != NXSIGN_OK ||
+        write_text_new(pub_path, text, 0644) != 0) {
+        unlink(key_path);
+        goto done;
+    }
+    printf("%s: secret key (keep it outside the repository)\n%s: public key (install in /System/Library/Keys/packages/)\n",
+           key_path, pub_path);
+    rc = 0;
+done:
+    memset(seed, 0, sizeof(seed));
+    memset(text, 0, sizeof(text));
+    return rc;
+}
+
+static int cmd_sign(const char *path, const char *key_path, const char *out_path) {
+    char text[NXSIGN_KEY_TEXT_MAX];
+    size_t text_len = 0;
+    uint8_t seed[NXSIGN_KEY_LEN];
+    if (read_key_file(key_path, 1, text, sizeof(text), &text_len) != 0) return EXIT_USAGE;
+    nxsign_status_t st = nxsign_parse_secret(text, text_len, seed);
+    memset(text, 0, sizeof(text));
+    if (st != NXSIGN_OK) {
+        fprintf(stderr, "nxpkg: %s: %s\n", key_path, nxsign_strerror(st));
+        return EXIT_USAGE;
+    }
+
+    uint8_t *buf = NULL, *out = NULL;
+    nxpkg_t pkg;
+    nxmanifest_t m;
+    int rc = load_package(path, &buf, &pkg, &m);
+    if (rc != 0) goto done;
+    rc = EXIT_INVALID;
+    if (pkg.signature) {
+        fprintf(stderr, "nxpkg: %s is already signed\n", path);
+        goto done;
+    }
+    size_t len = pkg.total_size, out_len = 0;
+    out = malloc(len + NXPKG_SIGNATURE_SIZE);
+    if (!out) {
+        fprintf(stderr, "nxpkg: out of memory\n");
+        rc = EXIT_USAGE;
+        goto done;
+    }
+    st = nxsign_sign(buf, len, seed, out, len + NXPKG_SIGNATURE_SIZE, &out_len);
+    if (st != NXSIGN_OK) {
+        fprintf(stderr, "nxpkg: cannot sign %s: %s\n", path, nxsign_strerror(st));
+        goto done;
+    }
+    int fd = open(out_path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) {
+        fprintf(stderr, "nxpkg: cannot create '%s': %s\n", out_path, strerror(errno));
+        rc = EXIT_USAGE;
+        goto done;
+    }
+    ssize_t put = write(fd, out, out_len);
+    int bad = (put != (ssize_t)out_len) || fsync(fd) != 0;
+    if (close(fd) != 0) bad = 1;
+    if (bad) {
+        fprintf(stderr, "nxpkg: write failed on '%s'\n", out_path);
+        unlink(out_path);
+        rc = EXIT_USAGE;
+        goto done;
+    }
+    printf("%s: %s %s signed\n", out_path, m.name, m.version);
+    rc = 0;
+done:
+    memset(seed, 0, sizeof(seed));
+    free(out);
+    free(buf);
+    return rc;
+}
+
+/* Load the .pub files of DIR (at most NXSIGN_MAX_KEYS) */
+static int load_keys(const char *dir, nxsign_key_t *keys, size_t *count) {
+    DIR *d = opendir(dir);
+    if (!d) {
+        fprintf(stderr, "nxpkg: cannot open '%s': %s\n", dir, strerror(errno));
+        return -1;
+    }
+    *count = 0;
+    struct dirent *e;
+    int rc = 0;
+    while ((e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (n < 5 || e->d_name[0] == '.' || strcmp(e->d_name + n - 4, ".pub") != 0) continue;
+        if (*count == NXSIGN_MAX_KEYS) {
+            fprintf(stderr, "nxpkg: more than %d keys in '%s'\n", NXSIGN_MAX_KEYS, dir);
+            rc = -1;
+            break;
+        }
+        char *path = join(dir, e->d_name);
+        char text[NXSIGN_KEY_TEXT_MAX];
+        size_t len = 0;
+        uint8_t pub[NXSIGN_KEY_LEN];
+        int bad = !path || read_key_file(path, 0, text, sizeof(text), &len) != 0 ||
+                  nxsign_parse_public(text, len, pub) != NXSIGN_OK ||
+                  nxsign_key_init(&keys[*count], pub, e->d_name) != NXSIGN_OK;
+        if (bad) fprintf(stderr, "nxpkg: '%s' is not a public key\n", path ? path : e->d_name);
+        free(path);
+        if (bad) { rc = -1; break; }
+        (*count)++;
+    }
+    closedir(d);
+    return rc;
+}
+
+static int cmd_verify_keys(const char *path, const char *dir) {
+    nxsign_key_t keys[NXSIGN_MAX_KEYS];
+    size_t count = 0;
+    if (load_keys(dir, keys, &count) != 0) return EXIT_USAGE;
+    uint8_t *buf = NULL;
+    nxpkg_t pkg;
+    nxmanifest_t m;
+    int rc = load_package(path, &buf, &pkg, &m);
+    if (rc != 0) return rc;
+    size_t which = 0;
+    nxsign_status_t st = nxsign_verify(&pkg, keys, count, &which);
+    if (st != NXSIGN_OK) {
+        fprintf(stderr, "nxpkg: %s: %s\n", path, nxsign_strerror(st));
+        free(buf);
+        return EXIT_INVALID;
+    }
+    printf("%s: ok (%s %s, signed by %s)\n", path, m.name, m.version, keys[which].name);
     free(buf);
     return 0;
 }
@@ -569,6 +786,13 @@ int main(int argc, char **argv) {
     }
     if (argc == 5 && strcmp(cmd, "unpack") == 0 && strcmp(argv[3], "-d") == 0) {
         return cmd_unpack(target, argv[4]);
+    }
+    if (argc == 3 && strcmp(cmd, "keygen") == 0) return cmd_keygen(target);
+    if (argc == 7 && strcmp(cmd, "sign") == 0 && strcmp(argv[3], "-k") == 0 && strcmp(argv[5], "-o") == 0) {
+        return cmd_sign(target, argv[4], argv[6]);
+    }
+    if (argc == 5 && strcmp(cmd, "verify") == 0 && strcmp(argv[3], "--keys") == 0) {
+        return cmd_verify_keys(target, argv[4]);
     }
     usage(stderr);
     return EXIT_USAGE;

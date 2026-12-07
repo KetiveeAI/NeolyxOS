@@ -88,6 +88,14 @@ nxapp_status_t nxapp_check_package(const uint8_t *buf, size_t len, nxpkg_t *pkg,
         set_error(error, "package: ", nxpkg_strerror(st));
         return NXAPP_ERR_PACKAGE;
     }
+    {
+        /* The whole file and nothing else: no bytes hidden after the end */
+        size_t want = (size_t)pkg->total_size + ((pkg->flags & NXPKG_FLAG_SIGNED) ? NXPKG_SIGNATURE_SIZE : 0);
+        if (len != want) {
+            set_error(error, "package: the file has bytes after the end of the package", 0);
+            return NXAPP_ERR_PACKAGE;
+        }
+    }
 
     char merr[NXMANIFEST_ERROR_MAX];
     if (nxmanifest_parse((const char *)pkg->manifest, pkg->manifest_size, m, merr) != NXMANIFEST_OK) {

@@ -168,6 +168,7 @@ static int write_staging(ctx_t *c, const nxpkg_t *pkg, const char *staging) {
 /* ============ Main entry ============ */
 
 nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char *root,
+                                     const nxsign_key_t *keys, size_t key_count,
                                      const nxinstall_fs_t *fs, uint8_t *scratch,
                                      nxinstall_result_t *out, char *error) {
     if (error) error[0] = '\0';
@@ -193,6 +194,15 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
     const nxmanifest_t *m = &out->manifest;
     out->file_count = pkg.file_count;
     out->total_size = pkg.total_size;
+
+    size_t signer = 0;
+    nxsign_status_t sst = (key_count > 0 && keys) ? nxsign_verify(&pkg, keys, key_count, &signer)
+                                                  : NXSIGN_ERR_UNKNOWN_KEY;
+    if (sst != NXSIGN_OK) {
+        report(&c, 1, "refused: ", m->bundle_id, ": ", nxsign_strerror(sst));
+        return NXINSTALL_ERR_SIGNATURE;
+    }
+    s_join3(out->signer, sizeof(out->signer), keys[signer].name, "", "");
 
     /* 2. Folder names */
     if (!nxinstall_name_ok(m->name)) {
@@ -295,7 +305,9 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
     if (s_join3(detail, sizeof(detail), m->bundle_id, " ", m->version) != 0 ||
         s_cat(detail, sizeof(detail), ", ") || s_cat(detail, sizeof(detail), files) ||
         s_cat(detail, sizeof(detail), " files, ") || s_cat(detail, sizeof(detail), bytes) ||
-        s_cat(detail, sizeof(detail), " bytes)")) {
+        s_cat(detail, sizeof(detail), " bytes, signed by ") ||
+        s_cat(detail, sizeof(detail), out->signer[0] ? out->signer : "?") ||
+        s_cat(detail, sizeof(detail), ")")) {
         detail[0] = '\0';
     }
     report(&c, 0, replacing ? "updated " : "installed ", final_path, " (", detail);
@@ -307,6 +319,7 @@ const char *nxinstall_strerror(nxinstall_status_t status) {
     case NXINSTALL_OK:           return "installed";
     case NXINSTALL_ERR_ARG:      return "invalid argument";
     case NXINSTALL_ERR_INVALID:  return "the package failed verification";
+    case NXINSTALL_ERR_SIGNATURE: return "the package is not signed by a trusted key";
     case NXINSTALL_ERR_NAME:     return "the app name cannot be used as a folder name";
     case NXINSTALL_ERR_CONFLICT: return "another app is installed under that name";
     case NXINSTALL_ERR_IO:       return "a file could not be written";
