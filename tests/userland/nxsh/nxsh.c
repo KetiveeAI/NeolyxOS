@@ -6,7 +6,8 @@
  * they share the terminal or a pipe. Line editing, echo and Ctrl-C are done
  * by the kernel's PTY line discipline, not here.
  *
- *   nxsh              interactive: prompt, read a line, run it, repeat
+ *   nxsh              on a terminal: prompt, read a line, run it, repeat;
+ *                     otherwise the same without banner or prompt
  *   nxsh -c 'line'    run one line and exit with its status
  *
  * Language: see nxsh_parse.h (words, quotes, $VAR, |, <, >, >>, 2>, 2>&1).
@@ -747,13 +748,15 @@ int main(int argc, char **argv, char **envp) {
         return 1;
     }
 
-    put(1, "NeolyxOS shell. Type 'help' for commands.\n");
+    /* Banner and prompt only on a terminal: commands piped in (or read
+     * from a file) produce their own output and nothing else. */
+    if (g_on_pty) put(1, "NeolyxOS shell. Type 'help' for commands.\n");
     static char line[NXSH_LINE_MAX + 2];
     while (!g_exit_requested) {
-        prompt();
+        if (g_on_pty) prompt();
         size_t len = 0;
         int r = read_line(line, &len);
-        if (r == 0) { put(1, "\n"); break; }          /* Ctrl-D */
+        if (r == 0) { if (g_on_pty) put(1, "\n"); break; }   /* Ctrl-D / end of input */
         if (r < 0) { log_line("input closed", ""); break; }
         if (r == 2) {
             put(2, "nxsh: line too long (1024 bytes at most); ignored\n");

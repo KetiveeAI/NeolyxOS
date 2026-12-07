@@ -27,6 +27,8 @@
  *
  * Syscalls that stream S3 adds for the beta (mmap, fstat, dup, pipe,
  * spawn_ex, pty, proc.*) are added here when their ABI is signed off.
+ * pipe, spawn_ex, wait_ex and pty.* have numbers here; their layouts are in
+ * kernel/include/core/nx_proc.h and nx_pty.h (no wrappers yet).
  *
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT
@@ -60,7 +62,10 @@ extern "C" {
 #define NXSYS_SPAWN              13
 #define NXSYS_DUP                14
 #define NXSYS_DUP2               15
+#define NXSYS_PIPE               16     /* S3, beta-process-abi.md 6.2 */
+#define NXSYS_SPAWN_EX           17     /* S3, beta-process-abi.md 7 */
 #define NXSYS_FD_CTL             18
+#define NXSYS_WAIT_EX            19     /* S3, beta-process-abi.md 7 */
 #define NXSYS_OPEN               20
 #define NXSYS_CLOSE              21
 #define NXSYS_READ               22
@@ -87,6 +92,12 @@ extern "C" {
 #define NXSYS_SOCK_POLL          49     /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_INFO               50
 #define NXSYS_RANDOM_GET         57     /* Beta ABI batch, awaiting sign-off */
+#define NXSYS_PTY_OPEN           60     /* S3, beta-process-abi.md 8 */
+#define NXSYS_PTY_SET_SIZE       61
+#define NXSYS_PTY_GET_SIZE       62
+#define NXSYS_PTY_SET_MODE       63
+#define NXSYS_PTY_GET_MODE       64
+#define NXSYS_PTY_SET_FG         65
 #define NXSYS_REBOOT             100
 #define NXSYS_SHUTDOWN           101
 #define NXSYS_NXGAME_CREATE      110
