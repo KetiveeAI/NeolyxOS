@@ -19,9 +19,9 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 |--------|------|-------|------------|----------|-----------|
 | S1 | Window server, input and display security | Waiting on owner | #44, #48, #55 | | Sign-off on `docs/desktop/proposals/display-security-and-protocol-1.1.md`; then limit `fb.map`, `fb.flip`, `cursor.set` and `input.poll` to system processes (all four are still `PRIV_USER` in `syscall_table.def`) |
 | S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files), #83 (Settings expanded, still in the desktop) | | Settings, Text Editor and Task Manager as their own processes; 6 of the 10 dock apps are empty placeholders (report `report/2026-12-02-demo-test-report.md`, item 5) |
-| S3 | Kernel process, file and terminal syscalls | In progress | #49 | #58, #86 | mmap/munmap (11, 12) in #86; still to do: pipe, spawn_ex, wait_ex, ftruncate, fsync, statfs, PTY, then the FILEIO flag |
+| S3 | Kernel process, file and terminal syscalls | In progress | #49, #86 | #58, #88 | mmap/munmap (11, 12) merged in #86; pipe, spawn_ex, wait_ex and PTY 60 to 65 in #88; still to do: ftruncate, fsync, statfs, then the FILEIO flag |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | #86 | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
-| S5 | Shell, commands and Terminal | In progress (2026-12-07) | | | Wave 2: shell parser with host tests |
+| S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY; next: file commands (`ls`, `cat`, `cp`), history and arrow keys |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66 | | HTTP client library (`lib/nxhttp` is named in `lib/nxtls/README.md` but does not exist) and a root store on the image (decision D5) |
 | S7 | Signed packages and app store | In progress (2026-12-07) | | | Wave 2: NPA v2 format and host signing tools |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository |
@@ -34,8 +34,8 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Gap | Stream | State |
 |-----|--------|-------|
 | C library (stdio, stdlib, string, time) | S4 | In progress (2026-12-07) |
-| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress (2026-12-07) |
-| Userspace shell in Terminal (PTY) | S3, S5 | In progress (2026-12-07) |
+| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress (pipe and spawn_ex in review with the shell) |
+| Userspace shell in Terminal (PTY) | S3, S5 | In progress (pipe, spawn_ex, wait_ex, PTY 60 to 65, `/bin/nxsh` and Terminal in review) |
 | HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTPS GETs in QEMU per `lib/nxtls/README.md` (not re-run here); no HTTP client library, no root store on the image |
 | Signed packages, real store client, Store app | S7 | In progress (2026-12-07) |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files done) |

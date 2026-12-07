@@ -7,7 +7,8 @@
  * Moved here from syscall.c: open (20), close (21), read (22), write (23),
  * seek (24), stat (25), readdir (30), mkdir (31), rmdir (32), chdir (33),
  * getcwd (34), rename (35). New: dup (14), dup2 (15), fd.ctl (18),
- * fstat (26), unlink (27).
+ * fstat (26), unlink (27), pipe (16). Pipe, PTY, log and null files are
+ * handled by core/nx_stream.c and core/nx_pty.c.
  *
  * Rules that hold for every handler here:
  *   - results are -errno only, never raw VFS codes (nx_errno_from_vfs);
@@ -23,6 +24,7 @@
 
 #include "core/nx_fdtab.h"
 #include "core/nx_file.h"
+#include "core/nx_stream.h"
 #include "core/process.h"
 #include "core/syscall.h"
 #include "fs/vfs.h"
@@ -106,6 +108,20 @@ nx_file_t *nx_file_from_vfs(void *vf, uint32_t type, uint32_t status) {
     return f;
 }
 
+nx_file_t *nx_file_new_obj(uint32_t type, uint32_t status, void *obj) {
+    nx_file_t *f = (nx_file_t *)kzalloc(sizeof(nx_file_t));
+    if (!f) {
+        serial_puts("[FD] ERROR: out of memory for an open file\n");
+        return NULL;
+    }
+    f->type = type;
+    f->refs = 1;
+    f->status = status;
+    f->obj = obj;
+    g_open_files++;
+    return f;
+}
+
 void nx_file_ref(nx_file_t *f) {
     if (f) f->refs++;
 }
@@ -123,7 +139,16 @@ void nx_file_unref(nx_file_t *f) {
             serial_puts("[FD] WARNING: VFS close failed\n");
         }
     }
+    switch (f->type) {
+    case NX_FD_TYPE_PIPE_READ:
+    case NX_FD_TYPE_PIPE_WRITE:  nx_pipe_release(f); break;
+    case NX_FD_TYPE_PTY_MASTER:
+    case NX_FD_TYPE_PTY_SLAVE:   nx_pty_release(f);  break;
+    case NX_FD_TYPE_LOG:         nx_log_release(f);  break;
+    default: break;
+    }
     f->vf = NULL;
+    f->obj = NULL;
     if (g_open_files) g_open_files--;
     kfree(f);
 }
@@ -268,17 +293,61 @@ int64_t sys_close_impl(uint64_t fd, uint64_t a2, uint64_t a3, uint64_t a4, uint6
     return nx_fd_close(process_current(), (int64_t)fd);
 }
 
+/*
+ * A stream read or write may sleep. It holds its own reference on the open
+ * file meanwhile, recorded in the process: if the process is ended while
+ * asleep (Ctrl-C, hang-up, proc.kill) the syscall never returns, and
+ * terminate() drops the reference through nx_fd_drop_io_hold() instead.
+ * Without that, a reader killed in read() kept the pipe end or PTY side open
+ * for ever (the other side never saw end of file).
+ */
+static process_t *io_hold_begin(nx_file_t *f) {
+    process_t *self = process_current();
+    nx_file_ref(f);
+    if (self) self->io_hold = f;
+    return self;
+}
+
+static void io_hold_end(process_t *self, nx_file_t *f) {
+    if (self && self->io_hold == f) self->io_hold = NULL;
+    nx_file_unref(f);
+}
+
+void nx_fd_drop_io_hold(process_t *proc) {
+    if (!proc || !proc->io_hold) return;
+    nx_file_t *f = proc->io_hold;
+    proc->io_hold = NULL;
+    nx_file_unref(f);
+}
+
 int64_t sys_read_impl(uint64_t fd, uint64_t buf_ptr, uint64_t count, uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
     nx_file_t *f = nx_fd_get(process_current(), (int64_t)fd);
     if (!f) return -EBADF;
     if (f->type == NX_FD_TYPE_DIR) return -EISDIR;
-    vfs_file_t *vf = file_vf(f);
-    if (!vf) return -EBADF;
     if (!(f->status & NX_O_RDONLY)) return -EBADF;      /* not open for reading */
     if (count == 0) return 0;
     if (count > 0x7FFFFFFFULL) count = 0x7FFFFFFFULL;
     if (syscall_validate_ptr((void *)buf_ptr, count, 1) != 0) return -EFAULT;
+
+    /* Hold a reference while a stream read may sleep (io_hold_begin) */
+    switch (f->type) {
+    case NX_FD_TYPE_PIPE_READ:
+    case NX_FD_TYPE_PTY_MASTER:
+    case NX_FD_TYPE_PTY_SLAVE: {
+        process_t *self = io_hold_begin(f);
+        int64_t r = (f->type == NX_FD_TYPE_PIPE_READ) ? nx_pipe_read(f, buf_ptr, count)
+                                                       : nx_pty_read(f, buf_ptr, count);
+        io_hold_end(self, f);
+        return r;
+    }
+    case NX_FD_TYPE_NULL:
+        return 0;
+    default:
+        break;
+    }
+    vfs_file_t *vf = file_vf(f);
+    if (!vf) return -EBADF;
 
     int64_t r = vfs_read(vf, (void *)buf_ptr, count);
     return r < 0 ? nx_errno_from_vfs(r) : r;
@@ -289,12 +358,31 @@ int64_t sys_write_impl(uint64_t fd, uint64_t buf_ptr, uint64_t count, uint64_t a
     nx_file_t *f = nx_fd_get(process_current(), (int64_t)fd);
     if (!f) return -EBADF;
     if (f->type == NX_FD_TYPE_DIR) return -EISDIR;
-    vfs_file_t *vf = file_vf(f);
-    if (!vf) return -EBADF;
     if (!(f->status & NX_O_WRONLY)) return -EBADF;      /* not open for writing */
     if (count == 0) return 0;
     if (count > 0x7FFFFFFFULL) count = 0x7FFFFFFFULL;
     if (syscall_validate_ptr((void *)buf_ptr, count, 0) != 0) return -EFAULT;
+
+    switch (f->type) {
+    case NX_FD_TYPE_PIPE_WRITE:
+    case NX_FD_TYPE_PTY_MASTER:
+    case NX_FD_TYPE_PTY_SLAVE:
+    case NX_FD_TYPE_LOG: {
+        process_t *self = io_hold_begin(f);
+        int64_t w;
+        if (f->type == NX_FD_TYPE_PIPE_WRITE) w = nx_pipe_write(f, buf_ptr, count);
+        else if (f->type == NX_FD_TYPE_LOG)   w = nx_log_write(f, buf_ptr, count);
+        else                                  w = nx_pty_write(f, buf_ptr, count);
+        io_hold_end(self, f);
+        return w;
+    }
+    case NX_FD_TYPE_NULL:
+        return (int64_t)count;
+    default:
+        break;
+    }
+    vfs_file_t *vf = file_vf(f);
+    if (!vf) return -EBADF;
 
     if ((f->status & NX_O_APPEND) && vf->node) vf->offset = vf->node->size;
     int64_t w = vfs_write(vf, (const void *)buf_ptr, count);
@@ -310,6 +398,48 @@ int64_t sys_seek_impl(uint64_t fd, uint64_t offset, uint64_t whence, uint64_t a4
     if (whence > VFS_SEEK_END) return -EINVAL;
     int64_t r = vfs_seek(vf, (int64_t)offset, (int)whence);
     return r < 0 ? nx_errno_from_vfs(r) : r;
+}
+
+/*
+ * int pipe(int32_t fds[2], uint32_t flags)   flags: NX_O_CLOEXEC | NX_O_NONBLOCK
+ * fds[0] is the read end, fds[1] the write end (section 6.2).
+ */
+int64_t sys_pipe_impl(uint64_t ufds, uint64_t flags, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    process_t *proc = process_current();
+    if (!proc) return -EPERM;
+    if (flags & ~(uint64_t)(NX_O_CLOEXEC | NX_O_NONBLOCK)) return -EINVAL;
+    if (syscall_validate_ptr((void *)ufds, 2 * sizeof(int32_t), 1) != 0) return -EFAULT;
+
+    /* Two free fds first, so a full table never creates a pipe */
+    nx_fdtab_t *t = nx_fd_table(proc, 1);
+    if (!t) return -ENOMEM;
+    int32_t a = lowest_free(t, NX_FD_FIRST_AUTO);
+    int32_t b = a >= 0 ? lowest_free(t, a + 1) : -1;
+    if (b < 0) {
+        log_pid_msg(proc, ": descriptor table full\n");
+        return -EMFILE;
+    }
+
+    nx_file_t *rd = NULL, *wr = NULL;
+    int rc = nx_pipe_create((uint32_t)flags & NX_O_NONBLOCK, &rd, &wr);
+    if (rc < 0) return rc;
+
+    uint32_t fdf = (flags & NX_O_CLOEXEC) ? NX_FD_CLOEXEC : 0;
+    int32_t rfd = nx_fd_install(proc, rd, fdf, NX_FD_FIRST_AUTO);
+    int32_t wfd = rfd >= 0 ? nx_fd_install(proc, wr, fdf, NX_FD_FIRST_AUTO) : -EMFILE;
+    if (rfd < 0 || wfd < 0) {
+        if (rfd >= 0) nx_fd_close(proc, rfd); else nx_file_unref(rd);
+        nx_file_unref(wr);
+        return -EMFILE;
+    }
+    int32_t out[2] = { rfd, wfd };
+    if (syscall_copy_to_user((void *)ufds, out, sizeof(out)) != 0) {
+        nx_fd_close(proc, rfd);
+        nx_fd_close(proc, wfd);
+        return -EFAULT;
+    }
+    return 0;
 }
 
 /* int32_t dup(int32_t fd) */
