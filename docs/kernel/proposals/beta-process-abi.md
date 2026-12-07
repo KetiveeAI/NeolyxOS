@@ -714,6 +714,9 @@ logged at spawn and on every use, and folds into the capability set of
   ends, `NX_SPAWN_GRANT_PROC_ADMIN` grants and uses.
 - SIP checks the resolved path for every create, write, truncate, delete and
   rename, as today.
+  Since 2026-12-07 it also checks reads (`open` for reading, `readdir`) of
+  SECRET paths: only `/System/Security`, the account store, which ordinary
+  user processes cannot read or list (`-EACCES`). See `docs/kernel/sip.md`.
 
 ## 11. Out of scope for the beta
 

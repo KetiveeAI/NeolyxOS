@@ -4,6 +4,16 @@ Status: proposal. It needs the owner's approval because it adds syscalls (a
 public ABI) and touches boot flow. Nothing in this proposal is implemented in
 the kernel.
 
+Update 2026-12-07: first-run Setup now creates the account without new
+syscalls. The desktop (a system process) keeps it in
+`/System/Security/accounts.nlc` (`desktop/lib/nxaccount.c`: PBKDF2-HMAC-SHA-256,
+16-byte random salt, 600,000 iterations), and kernel SIP marks
+`/System/Security` SECRET so ordinary user processes cannot read, list or
+write it. See `docs/desktop/setup-flow.md`. The kernel service below is still
+the long-term design (kernel-only storage, `account.verify` with rate limits
+for the lock screen and sign-in); `pending_creation` no longer exists because
+Setup cannot finish without an account.
+
 ## Problem
 
 The userspace Setup Assistant collects the first administrator account (full
