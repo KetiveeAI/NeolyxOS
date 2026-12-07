@@ -109,5 +109,8 @@ void notes_view_scroll(desktop_window_t *win, int32_t lx, int32_t ly, int32_t no
 /* Open a text file (full path) in Notes, launching or focusing the window.
  * The open note is saved first; returns -1 if that save fails. */
 int  notes_view_open_file(const char *path);
+/* The window is closing: save. 0 = close, -1 = keep it open (the save
+ * failed; the status bar says why and a second close goes through). */
+int  notes_view_close(void);
 
 #endif /* APP_VIEW_H */

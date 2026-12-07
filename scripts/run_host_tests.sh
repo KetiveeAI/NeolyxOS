@@ -69,7 +69,7 @@ run_test() {
 }
 
 KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
-       nxbus_check_test nxconfig_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
+       nxbus_check_test nxconfig_test nxpkg_test nxproc_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
        virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
@@ -117,6 +117,8 @@ run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxsec_test.c desktop/lib/nxpolicy.c desktop/lib/nxpassword.c
+run_test nxproc_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -DNXPROC_NO_DEMO -Idesktop/include \
+    -Ikernel/include -Ikernel/include/core -Ikernel/include/drivers tests/host/nxproc_test.c desktop/lib/nxproc.c
 run_test nxs_damage_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxs_damage_test.c
 run_test nxbus_check_test -- -std=c11 -O1 -Wall -Wextra \
     tests/host/nxbus_check_test.c desktop/shell/nxbus/nxbus_check.c

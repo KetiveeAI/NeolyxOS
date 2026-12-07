@@ -220,6 +220,11 @@ static void vh_event(const nxw_event_t *ev) {
         g_host.dirty = 1;
         break;
     case NXW_EV_CLOSE:
+        if (g_host.app->close && g_host.app->close() != 0) {
+            vh_log("the view kept the window open", 0);
+            g_host.dirty = 1;
+            break;
+        }
         vh_log("closing", 0);
         g_host.running = 0;
         break;
@@ -248,6 +253,8 @@ static void vh_event(const nxw_event_t *ev) {
         break;
     case NXW_EV_DISCONNECTED:
         vh_log("the window server went away", 0);
+        /* Last chance for the view to save; the window is gone either way. */
+        if (g_host.app->close) (void)g_host.app->close();
         g_host.win = 0;
         g_host.running = 0;
         break;

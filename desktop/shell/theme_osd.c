@@ -51,7 +51,29 @@ void theme_osd_init(uint32_t screen_w, uint32_t screen_h) {
 void theme_osd_show_dark_mode(int enabled) {
     if (!g_theme_osd_initialized) return;
     
+    g_theme_osd.kind = 0;
     g_theme_osd.dark_mode_on = enabled;
+    g_theme_osd.visible = 1;
+    g_theme_osd.show_time = nx_gettime();
+    g_theme_osd.opacity = 255;
+}
+
+/* Bounded copy that always NUL-terminates. */
+static void osd_copy(char *dst, size_t cap, const char *src) {
+    size_t i = 0;
+    if (!dst || cap == 0) return;
+    if (src) {
+        for (; i + 1 < cap && src[i]; i++) dst[i] = src[i];
+    }
+    dst[i] = '\0';
+}
+
+/* Show a short message */
+void theme_osd_show_message(const char *title, const char *value) {
+    if (!g_theme_osd_initialized || !title || !value) return;
+    g_theme_osd.kind = 1;
+    osd_copy(g_theme_osd.title, sizeof(g_theme_osd.title), title);
+    osd_copy(g_theme_osd.value, sizeof(g_theme_osd.value), value);
     g_theme_osd.visible = 1;
     g_theme_osd.show_time = nx_gettime();
     g_theme_osd.opacity = 255;
@@ -94,6 +116,11 @@ void theme_osd_render(nxc_canvas_t *c) {
     if (!c || !g_theme_osd.visible || g_theme_osd.opacity == 0) return;
     nxc_rect_t box = nxc_rect((float)g_theme_osd.x, (float)g_theme_osd.y, (float)g_theme_osd.width, (float)g_theme_osd.height);
     const nxglass_tokens_t *t = nxglass_tokens();
+    if (g_theme_osd.kind == 1) {
+        nxglass_hud(c, box, NXSYM_INFO, 1.0f, g_theme_osd.title, g_theme_osd.value, -1.0f,
+                    t->info, g_theme_osd.opacity);
+        return;
+    }
     nxglass_hud(c, box, g_theme_osd.dark_mode_on ? NXSYM_MOON : NXSYM_SUN, 1.0f, "Appearance",
                 g_theme_osd.dark_mode_on ? "Dark" : "Light", -1.0f,
                 g_theme_osd.dark_mode_on ? t->info : t->warning, g_theme_osd.opacity);

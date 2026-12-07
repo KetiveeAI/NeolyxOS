@@ -1,11 +1,18 @@
 /*
- * NeolyxOS - Task Manager (shell-hosted app view, see app_view.h)
+ * NeolyxOS - Task Manager (app view run as its own process, /apps/TaskManager)
+ *
+ * The view host (desktop/viewhost/taskmgr) runs this view in its own
+ * window; it is not part of the desktop process.
  *
  * Tabs:
  *   Processes    sortable, filterable process table with summary tiles
- *   Performance  live CPU and memory area charts (60 s), cores, details
- *   Apps         the desktop's own windows; End Task closes the window
+ *   Performance  live CPU and memory area charts (60 s), cores, details,
+ *                and where memory is used (mem.stats)
  *   Startup      items launched at login
+ *
+ * A separate program cannot see other apps' windows (window protocol 1.1
+ * has no request for it), so the Apps tab of the in-desktop version is
+ * gone; the dock, the switcher and Overview list open windows.
  *
  * Data comes from nxproc (desktop/lib/nxproc.c). Where the running kernel
  * has no userspace path, nxproc returns NXPROC_ERR_UNSUPPORTED and this
@@ -46,8 +53,8 @@ void taskmgr_preview_light(void) { nxui_set_appearance(NXUI_APPEARANCE_LIGHT); }
 #define TM_SEARCH_MAX   32
 #define TM_STATUS_MS    4500u
 
-enum { TAB_PROC = 0, TAB_PERF, TAB_APPS, TAB_START, TAB_COUNT };
-static const char *const k_tabs[TAB_COUNT] = { "Processes", "Performance", "Apps", "Startup" };
+enum { TAB_PROC = 0, TAB_PERF, TAB_START, TAB_COUNT };
+static const char *const k_tabs[TAB_COUNT] = { "Processes", "Performance", "Startup" };
 
 /* Process columns */
 enum { PC_NAME = 0, PC_PID, PC_STATE, PC_OWNER, PC_THREADS, PC_CPU, PC_MEM, PC_COUNT };
@@ -60,12 +67,6 @@ static const tm_col_t k_pcols[PC_COUNT] = {
     { "Threads", 66.0f, 1, 1 },
     { "CPU",     74.0f, 1, 1 },
     { "Memory",  92.0f, 1, 1 },
-};
-
-enum { AC_NAME = 0, AC_STATUS, AC_SIZE, AC_ID, AC_COUNT };
-static const tm_col_t k_acols[AC_COUNT] = {
-    { "Window", 0.0f, 0, 0 }, { "Status", 120.0f, 0, 0 },
-    { "Size", 110.0f, 1, 0 }, { "Window ID", 92.0f, 1, 0 },
 };
 
 enum { SC_NAME = 0, SC_PATH, SC_STATUS, SC_IMPACT, SC_COUNT };
@@ -112,10 +113,6 @@ typedef struct {
     uint32_t sel_pid;
     int      scroll;
 
-    /* Apps table */
-    uint32_t sel_win;
-    int      app_scroll;
-
     /* Startup */
     nxproc_startup_t startup[NXPROC_MAX_STARTUP];
     uint32_t startup_n;
@@ -138,8 +135,7 @@ typedef struct {
     /* End Task confirmation sheet */
     int      sheet_open;
     float    sheet_t;
-    int      sheet_is_app;
-    uint32_t sheet_pid, sheet_win;
+    uint32_t sheet_pid;
     char     sheet_name[NXPROC_NAME_MAX];
     int      sheet_hover;             /* 1 cancel, 2 confirm */
 
@@ -442,26 +438,6 @@ static int tm_proc_endable(const nxproc_info_t *p) {
     return !(p->flags & (NXPROC_F_SYSTEM | NXPROC_F_KERNEL | NXPROC_F_SELF));
 }
 
-/* Apps: list of window slots (filtered); returns count, fills ids. */
-static int tm_apps(uint32_t *ids, int cap) {
-    int n = 0;
-    for (int i = 0; i < MAX_WINDOWS && n < cap; i++) {
-        const desktop_window_t *w = desktop_window_slot(i);
-        if (!w || w->id == 0) continue;
-        if (g_tm.search_len && !tm_contains_ci(w->title, g_tm.search)) continue;
-        ids[n++] = w->id;
-    }
-    return n;
-}
-
-static const desktop_window_t *tm_window(uint32_t id) {
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        const desktop_window_t *w = desktop_window_slot(i);
-        if (w && w->id == id) return w;
-    }
-    return 0;
-}
-
 /* ============ Drawing primitives ============ */
 
 /* Scale a colour's alpha (keeps theme-defined translucency in both appearances). */
@@ -744,8 +720,8 @@ static void tm_draw_processes(nxc_canvas_t *c, const tm_layout_t *L) {
         if (g_tm.snap_st == NXPROC_ERR_UNSUPPORTED)
             tm_unavailable(c, r, "Process information unavailable",
                 "This NeolyxOS kernel does not yet let apps read its process table, so no "
-                "processes can be listed or ended here. Open windows are listed under Apps; "
-                "memory and uptime are under Performance.");
+                "processes can be listed or ended here. Memory use and uptime are under "
+                "Performance; open windows are in the dock and the app switcher.");
         else
             tm_unavailable(c, r, "Couldn't read processes", nxproc_status_str(g_tm.snap_st));
         return;
@@ -890,11 +866,14 @@ static void tm_draw_performance(nxc_canvas_t *c, const tm_layout_t *L) {
 
     /* Cores */
     float sx = L->body.x + gw + gap;
-    nxc_rect_t cr = nxc_rect(sx, L->body.y, side, 166.0f);
+    /* Without per-core figures the Cores card is a one-line note, leaving
+     * room for the memory breakdown below it. */
+    int per_core = ok && (s->valid & NXPROC_SYS_PER_CORE) && s->cpu_count;
+    nxc_rect_t cr = nxc_rect(sx, L->body.y, side, per_core ? 166.0f : 84.0f);
     nxframe_panel(c, cr);
     nxui_text_in_rect(c, NXUI_TEXT_HEADLINE, nxc_rect(cr.x + 14.0f, cr.y + 10.0f, 120.0f, 18.0f),
                       "Cores", th->text_primary, NXC_ALIGN_LEFT);
-    if (ok && (s->valid & NXPROC_SYS_PER_CORE) && s->cpu_count) {
+    if (per_core) {
         uint32_t n = s->cpu_count > NXPROC_MAX_CPUS ? NXPROC_MAX_CPUS : s->cpu_count;
         float area_w = cr.w - 28.0f, bw = area_w / (float)n;
         float bh = cr.h - 66.0f, by = cr.y + 38.0f;
@@ -925,70 +904,37 @@ static void tm_draw_performance(nxc_canvas_t *c, const tm_layout_t *L) {
     float x = dr.x + 14.0f, w = dr.w - 28.0f, y = dr.y + 34.0f;
     const char *na = "\xE2\x80\x94";
     char t[40];
+    float bottom = dr.y + dr.h - 4.0f;
     sb_init(&b, t, sizeof(t)); if (ok && (s->valid & NXPROC_SYS_UPTIME)) sb_duration(&b, s->uptime_ms); else sb_str(&b, na);
     tm_detail_row(c, x, y, w, "Uptime", t); y += 22.0f;
-    sb_init(&b, t, sizeof(t)); if (ok && (s->valid & NXPROC_SYS_PROCS)) sb_u64(&b, s->proc_count); else sb_str(&b, na);
-    tm_detail_row(c, x, y, w, "Processes", t); y += 22.0f;
-    sb_init(&b, t, sizeof(t)); if (ok && (s->valid & NXPROC_SYS_PROCS)) sb_u64(&b, s->thread_count); else sb_str(&b, na);
-    tm_detail_row(c, x, y, w, "Threads", t); y += 22.0f;
+    sb_init(&b, t, sizeof(t)); if (ok && s->cpu_count) sb_u64(&b, s->cpu_count); else sb_str(&b, na);
+    tm_detail_row(c, x, y, w, "Processors", t); y += 22.0f;
+    /* Process and thread counts only when the kernel reports them */
+    if (ok && (s->valid & NXPROC_SYS_PROCS)) {
+        sb_init(&b, t, sizeof(t)); sb_u64(&b, s->proc_count);
+        tm_detail_row(c, x, y, w, "Processes", t); y += 22.0f;
+        sb_init(&b, t, sizeof(t)); sb_u64(&b, s->thread_count);
+        tm_detail_row(c, x, y, w, "Threads", t); y += 22.0f;
+    }
     nxglass_separator(c, x, y + 4.0f, w); y += 10.0f;
-    sb_init(&b, t, sizeof(t)); if (mem_ok) sb_bytes(&b, s->mem_total); else sb_str(&b, na);
-    tm_detail_row(c, x, y, w, "Memory", t); y += 22.0f;
     sb_init(&b, t, sizeof(t)); if (mem_ok) sb_bytes(&b, s->mem_used); else sb_str(&b, na);
-    tm_detail_row(c, x, y, w, "Used", t); y += 22.0f;
+    tm_detail_row(c, x, y, w, "Memory used", t); y += 22.0f;
     sb_init(&b, t, sizeof(t)); if (mem_ok) sb_bytes(&b, s->mem_free); else sb_str(&b, na);
     tm_detail_row(c, x, y, w, "Free", t); y += 22.0f;
-    if (y + 22.0f <= dr.y + dr.h) {
-        sb_init(&b, t, sizeof(t)); if (ok && s->cpu_count) sb_u64(&b, s->cpu_count); else sb_str(&b, na);
-        tm_detail_row(c, x, y, w, "Processors", t);
-    }
-}
-
-static void tm_draw_apps(nxc_canvas_t *c, const tm_layout_t *L) {
-    const nxui_theme_t *th = nxui_theme();
-    uint32_t ids[MAX_WINDOWS];
-    int n = tm_apps(ids, MAX_WINDOWS);
-    nxui_text_in_rect(c, NXUI_TEXT_FOOTNOTE, nxc_rect(L->body.x + 2.0f, L->body.y, L->body.w, 20.0f),
-                      "Windows open on this desktop. End Task closes the window; its app runs inside the desktop process.",
-                      th->text_secondary, NXC_ALIGN_LEFT);
-    tm_table_t T = tm_table(L, k_acols, AC_COUNT, L->body.y + 28.0f);
-    tm_header(c, &T, k_acols, -1, 0, 0);
-    if (n == 0) {
-        nxui_text_in_rect(c, NXUI_TEXT_BODY, nxc_rect(T.rows.x, T.rows.y + 20.0f, T.rows.w, 20.0f),
-                          g_tm.search_len ? "No windows match your search" : "No windows are open",
-                          th->text_secondary, NXC_ALIGN_CENTER);
-        return;
-    }
-    uint32_t focused = desktop_focused_window_id();
-    int maxs = n - T.visible_rows;
-    if (g_tm.app_scroll > (maxs > 0 ? maxs : 0)) g_tm.app_scroll = maxs > 0 ? maxs : 0;
-    if (g_tm.app_scroll < 0) g_tm.app_scroll = 0;
-    char buf[48];
-    tm_sb_t b;
-    for (int k = 0; k < T.visible_rows && g_tm.app_scroll + k < n; k++) {
-        const desktop_window_t *w = tm_window(ids[g_tm.app_scroll + k]);
-        if (!w) continue;
-        float y = T.rows.y + (float)k * TM_ROW_H;
-        nxc_rect_t rr = nxc_rect(T.rows.x, y + 1.0f, T.rows.w - 10.0f, TM_ROW_H - 2.0f);
-        int sel = (w->id == g_tm.sel_win);
-        tm_row_bg(c, rr, sel, g_tm.pointer_in && !g_tm.sheet_open && nxglass_hit(rr, g_tm.mx, g_tm.my));
-        tm_initial_icon(c, T.colx[AC_NAME] + 6.0f, y + TM_ROW_H * 0.5f, 16.0f, w->title, 0);
-        nxc_rect_t nr = nxc_rect(T.colx[AC_NAME] + 30.0f, y, T.colw[AC_NAME] - 36.0f, TM_ROW_H);
-        nxc_color_t tc = th->text_primary;
-        nxc_color_t dim = th->text_secondary;
-        nxui_text_in_rect(c, NXUI_TEXT_BODY, nr, w->title, tc, NXC_ALIGN_LEFT);
-        if (w->id == g_tm.win_id) {
-            float tw = nxui_text_width(NXUI_TEXT_BODY, w->title);
-            nxglass_badge(c, nr.x + tw + 8.0f, y + 4.0f, "This app", th->accent);
+    /* Where the used memory is (mem.stats); rows that do not fit are left out */
+    if (ok && (s->valid & NXPROC_SYS_MEM_DETAIL)) {
+        static const char *const keys[] = { "Apps", "Shared", "Kernel", "Kept for system", "Task Manager" };
+        uint64_t vals[5];
+        vals[0] = s->mem_apps; vals[1] = s->mem_shared; vals[2] = s->mem_kernel;
+        vals[3] = s->mem_reserve; vals[4] = s->mem_self;
+        for (int i = 0; i < 5 && y + 22.0f <= bottom; i++) {
+            sb_init(&b, t, sizeof(t)); sb_bytes(&b, vals[i]);
+            tm_detail_row(c, x, y, w, keys[i], t); y += 22.0f;
         }
-        const char *stt = w->minimized ? "Minimized" : (w->id == focused ? "Active" : "Running");
-        tm_cell(c, &T, k_acols, AC_STATUS, y, stt, (w->minimized && !sel) ? th->text_tertiary : dim);
-        sb_init(&b, buf, sizeof(buf)); sb_u64(&b, w->width); sb_str(&b, " \xC3\x97 "); sb_u64(&b, w->height);
-        tm_cell(c, &T, k_acols, AC_SIZE, y, buf, dim);
-        sb_init(&b, buf, sizeof(buf)); sb_u64(&b, w->id);
-        tm_cell(c, &T, k_acols, AC_ID, y, buf, dim);
+        if (y + 22.0f <= bottom) {
+            tm_detail_row(c, x, y, w, "Memory pressure", nxproc_mem_level_name(s->mem_level));
+        }
     }
-    tm_scrollbar(c, T.rows, n, T.visible_rows, g_tm.app_scroll);
 }
 
 static void tm_draw_startup(nxc_canvas_t *c, const tm_layout_t *L) {
@@ -1069,10 +1015,6 @@ static void tm_draw_footer(nxc_canvas_t *c, const tm_layout_t *L) {
     } else if (g_tm.tab == TAB_PERF) {
         sb_str(&b, "Updates every second");
         if (g_tm.caps & NXPROC_CAP_DEMO) sb_str(&b, "  \xC2\xB7  Preview demo data");
-    } else if (g_tm.tab == TAB_APPS) {
-        const desktop_window_t *w = g_tm.sel_win ? tm_window(g_tm.sel_win) : 0;
-        if (w) { sb_str(&b, w->title); sb_str(&b, "  \xC2\xB7  window "); sb_u64(&b, w->id); }
-        else sb_str(&b, "Select a window to switch to it or end it");
     } else {
         sb_str(&b, "Startup items can't be changed here yet");
     }
@@ -1087,11 +1029,6 @@ static void tm_draw_footer(nxc_canvas_t *c, const tm_layout_t *L) {
         nxsym_draw(c, NXSYM_CHEVRON_UP, pb.x + pb.w - 14.0f, pb.y + pb.h * 0.5f, 9.0f,
                    prio_ok ? th->text_secondary : th->text_tertiary, 0.0f);
         nxglass_button(c, eb, "End Task", NXGLASS_BUTTON_DEFAULT, tm_btn_state(eb, tm_proc_endable(p), 1));
-    } else if (g_tm.tab == TAB_APPS) {
-        int have = g_tm.sel_win && tm_window(g_tm.sel_win);
-        nxc_rect_t sbtn = tm_footer_btn(L, 2), eb = tm_footer_btn(L, 1);
-        nxglass_button(c, sbtn, "Switch To", NXGLASS_BUTTON_DEFAULT, tm_btn_state(sbtn, have, 3));
-        nxglass_button(c, eb, "End Task", NXGLASS_BUTTON_DEFAULT, tm_btn_state(eb, have, 1));
     }
 }
 
@@ -1132,14 +1069,10 @@ static void tm_draw_sheet(nxc_canvas_t *c, const tm_layout_t *L) {
 
     char body[200];
     sb_init(&b, body, sizeof(body));
-    if (g_tm.sheet_is_app) {
-        sb_str(&b, "The window will close. Any unsaved changes in it will be lost.");
-    } else {
-        sb_str(&b, "PID "); sb_u64(&b, g_tm.sheet_pid);
-        sb_str(&b, " will be asked to quit. If it doesn't respond within ");
-        sb_u64(&b, NXPROC_GRACE_MS / 1000u);
-        sb_str(&b, " seconds it is forced to close, and unsaved work is lost.");
-    }
+    sb_str(&b, "PID "); sb_u64(&b, g_tm.sheet_pid);
+    sb_str(&b, " will be asked to quit. If it doesn't respond within ");
+    sb_u64(&b, NXPROC_GRACE_MS / 1000u);
+    sb_str(&b, " seconds it is forced to close, and unsaved work is lost.");
     tm_wrap(c, NXUI_TEXT_FOOTNOTE, tx, s.y + 50.0f, tw, 18.0f, body, th->text_secondary, 3);
 
     nxc_rect_t cb = tm_sheet_btn(s, 1), ok = tm_sheet_btn(s, 2);
@@ -1163,15 +1096,8 @@ static void tm_open_sheet(void) {
             tm_set_status(msg, 1);
             return;
         }
-        g_tm.sheet_is_app = 0;
         g_tm.sheet_pid = p->pid;
         tm_copy(g_tm.sheet_name, sizeof(g_tm.sheet_name), p->name);
-    } else if (g_tm.tab == TAB_APPS) {
-        const desktop_window_t *w = g_tm.sel_win ? tm_window(g_tm.sel_win) : 0;
-        if (!w) return;
-        g_tm.sheet_is_app = 1;
-        g_tm.sheet_win = w->id;
-        tm_copy(g_tm.sheet_name, sizeof(g_tm.sheet_name), w->title);
     } else {
         return;
     }
@@ -1184,19 +1110,6 @@ static void tm_confirm_sheet(void) {
     char msg[112];
     tm_sb_t b; sb_init(&b, msg, sizeof(msg));
     g_tm.sheet_open = 0;
-    if (g_tm.sheet_is_app) {
-        uint32_t id = g_tm.sheet_win;
-        if (desktop_close_window(id) == 0) {
-            sb_str(&b, "Closed "); sb_str(&b, g_tm.sheet_name); sb_str(&b, ".");
-            tm_set_status(msg, 0);
-            tm_log("closed an app window (End Task)");
-            if (g_tm.sel_win == id) g_tm.sel_win = 0;
-        } else {
-            sb_str(&b, g_tm.sheet_name); sb_str(&b, " is no longer open.");
-            tm_set_status(msg, 1);
-        }
-        return;
-    }
     nxproc_status_t st = nxproc_end(g_tm.sheet_pid, NXPROC_END_GRACEFUL, NXPROC_GRACE_MS);
     if (st == NXPROC_OK) {
         g_tm.pending_pid = g_tm.sheet_pid;
@@ -1238,7 +1151,6 @@ static void tm_set_tab(int tab) {
 
 static void tm_search_changed(void) {
     g_tm.scroll = 0;
-    g_tm.app_scroll = 0;
     tm_rebuild_order();
 }
 
@@ -1313,15 +1225,13 @@ void taskmgr_view_render(desktop_window_t *win, void *ctx) {
                    ? nxglass_segment_at(L.tabs, TAB_COUNT, g_tm.mx, g_tm.my) : -1;
     nxframe_tabs(c, L.tabs, k_tabs, TAB_COUNT, g_tm.tab, g_tm.hover_tab);
     if (tm_has_search()) {
-        const char *ph = g_tm.tab == TAB_APPS ? "Search windows"
-                       : (g_tm.tab == TAB_START ? "Search startup items" : "Search name or PID");
+        const char *ph = g_tm.tab == TAB_START ? "Search startup items" : "Search name or PID";
         nxglass_field(c, L.search, g_tm.search, ph, 1, g_tm.search_focus ? NXGLASS_FOCUSED : 0);
     }
 
     switch (g_tm.tab) {
         case TAB_PROC:  tm_draw_processes(c, &L); break;
         case TAB_PERF:  tm_draw_performance(c, &L); break;
-        case TAB_APPS:  tm_draw_apps(c, &L); break;
         default:        tm_draw_startup(c, &L); break;
     }
     tm_draw_footer(c, &L);
@@ -1349,18 +1259,6 @@ static void tm_move_selection(int delta, int visible_rows) {
         g_tm.sel_pid = g_tm.snap.procs[g_tm.order[nx]].pid;
         if (nx < g_tm.scroll) g_tm.scroll = nx;
         if (nx >= g_tm.scroll + visible_rows) g_tm.scroll = nx - visible_rows + 1;
-    } else if (g_tm.tab == TAB_APPS) {
-        uint32_t ids[MAX_WINDOWS];
-        int n = tm_apps(ids, MAX_WINDOWS);
-        if (n == 0) return;
-        int cur = -1;
-        for (int i = 0; i < n; i++) if (ids[i] == g_tm.sel_win) cur = i;
-        int nx = cur < 0 ? 0 : cur + delta;
-        if (nx < 0) nx = 0;
-        if (nx >= n) nx = n - 1;
-        g_tm.sel_win = ids[nx];
-        if (nx < g_tm.app_scroll) g_tm.app_scroll = nx;
-        if (nx >= g_tm.app_scroll + visible_rows) g_tm.app_scroll = nx - visible_rows + 1;
     }
 }
 
@@ -1379,8 +1277,7 @@ void taskmgr_view_key(desktop_window_t *win, uint8_t sc, uint8_t pressed, void *
     if (g_tm.prio_open && sc == 0x01) { g_tm.prio_open = 0; return; }
 
     tm_layout_t L = tm_layout(win);
-    tm_table_t T = (g_tm.tab == TAB_APPS) ? tm_table(&L, k_acols, AC_COUNT, L.body.y + 28.0f)
-                                          : tm_table(&L, k_pcols, PC_COUNT, tm_proc_table_top(&L));
+    tm_table_t T = tm_table(&L, k_pcols, PC_COUNT, tm_proc_table_top(&L));
     switch (sc) {
         case 0x0F:   /* Tab: next tab (Shift: previous) */
             tm_set_tab((g_tm.tab + (g_tm.shift ? TAB_COUNT - 1 : 1)) % TAB_COUNT);
@@ -1395,9 +1292,6 @@ void taskmgr_view_key(desktop_window_t *win, uint8_t sc, uint8_t pressed, void *
         case 0x01:                                         /* Esc: clear search, then focus */
             if (g_tm.search_len) { g_tm.search_len = 0; g_tm.search[0] = '\0'; tm_search_changed(); }
             else g_tm.search_focus = 0;
-            return;
-        case 0x1C:
-            if (g_tm.tab == TAB_APPS && g_tm.sel_win) desktop_activate_window(g_tm.sel_win);
             return;
         default: break;
     }
@@ -1417,7 +1311,7 @@ void taskmgr_view_key(desktop_window_t *win, uint8_t sc, uint8_t pressed, void *
     }
 }
 
-/* Scroll wheel: three rows per notch through the Processes or Apps table
+/* Scroll wheel: three rows per notch through the Processes table
  * (the selection stays put); the render pass clamps to the row count. */
 void taskmgr_view_scroll(desktop_window_t *win, int32_t lx, int32_t ly, int32_t notches, void *ctx) {
     (void)ctx; (void)lx; (void)ly;
@@ -1425,9 +1319,6 @@ void taskmgr_view_scroll(desktop_window_t *win, int32_t lx, int32_t ly, int32_t 
     if (g_tm.tab == TAB_PROC) {
         g_tm.scroll += notches * 3;
         if (g_tm.scroll < 0) g_tm.scroll = 0;
-    } else if (g_tm.tab == TAB_APPS) {
-        g_tm.app_scroll += notches * 3;
-        if (g_tm.app_scroll < 0) g_tm.app_scroll = 0;
     }
 }
 
@@ -1455,9 +1346,8 @@ void taskmgr_view_mouse(desktop_window_t *win, int32_t lx, int32_t ly, uint8_t b
     if (release) {
         int was = g_tm.pressed_btn;
         g_tm.pressed_btn = 0;
-        nxc_rect_t eb = tm_footer_btn(&L, 1), sb = tm_footer_btn(&L, 2);
+        nxc_rect_t eb = tm_footer_btn(&L, 1);
         if (was == 1 && nxglass_hit(eb, x, y)) tm_open_sheet();
-        else if (was == 3 && nxglass_hit(sb, x, y) && g_tm.sel_win) desktop_activate_window(g_tm.sel_win);
         return;
     }
     if (!click) return;
@@ -1481,10 +1371,9 @@ void taskmgr_view_mouse(desktop_window_t *win, int32_t lx, int32_t ly, uint8_t b
 
     /* Footer buttons (act on release) */
     nxc_rect_t eb = tm_footer_btn(&L, 1), sb = tm_footer_btn(&L, 2);
-    if (g_tm.tab == TAB_PROC || g_tm.tab == TAB_APPS) {
+    if (g_tm.tab == TAB_PROC) {
         if (nxglass_hit(eb, x, y)) { g_tm.pressed_btn = 1; return; }
         if (nxglass_hit(sb, x, y)) {
-            if (g_tm.tab == TAB_APPS) { g_tm.pressed_btn = 3; return; }
             const nxproc_info_t *p = tm_selected();
             if (p && (g_tm.caps & NXPROC_CAP_PRIORITY) && !(p->flags & (NXPROC_F_KERNEL | NXPROC_F_SYSTEM)))
                 g_tm.prio_open = 1;
@@ -1515,14 +1404,6 @@ void taskmgr_view_mouse(desktop_window_t *win, int32_t lx, int32_t ly, uint8_t b
             }
             int row = g_tm.scroll + (int)(((float)y - T.rows.y) / TM_ROW_H);
             g_tm.sel_pid = (row >= 0 && row < g_tm.nvis) ? g_tm.snap.procs[g_tm.order[row]].pid : 0;
-        }
-    } else if (g_tm.tab == TAB_APPS) {
-        tm_table_t T = tm_table(&L, k_acols, AC_COUNT, L.body.y + 28.0f);
-        if (nxglass_hit(T.rows, x, y)) {
-            uint32_t ids[MAX_WINDOWS];
-            int n = tm_apps(ids, MAX_WINDOWS);
-            int row = g_tm.app_scroll + (int)(((float)y - T.rows.y) / TM_ROW_H);
-            g_tm.sel_win = (row >= 0 && row < n) ? ids[row] : 0;
         }
     } else if (g_tm.tab == TAB_START && g_tm.startup_st == NXPROC_OK) {
         tm_table_t T = tm_table(&L, k_scols, SC_COUNT, L.body.y + 28.0f);

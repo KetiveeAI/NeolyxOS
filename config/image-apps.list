@@ -43,6 +43,8 @@ desktop/apps/Calculator.app   bin/calculator   /apps/Calculator
 # Built-in desktop views run by the view host (desktop/viewhost). The
 # window title ("Path") is the name the shell launches and focuses.
 desktop/viewhost              files/Files      /apps/Path
+desktop/viewhost              notes/Notes      /apps/Notes
+desktop/viewhost              taskmgr/TaskManager /apps/TaskManager
 
 # --- NXGPU (phase G2): a program that renders through the NXGPU software backend into a window ---
 tests/userland/nxgpudemo     nxgpudemo   /apps/nxgpudemo

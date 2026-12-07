@@ -3225,7 +3225,26 @@ static const struct {
 } g_disk_apps[] = {
     { "Calculator", "/apps/Calculator" },
     { "Path",       "/apps/Path" },      /* Files: the Path view in desktop/viewhost */
+    { "Notes",      "/apps/Notes" },     /* the text editor: Notes view in desktop/viewhost */
+    { "Task Manager", "/apps/TaskManager" }, /* Task Manager view in desktop/viewhost */
 };
+
+/* Other names the dock, app drawer, search and Settings use for the apps
+ * above (app_views.c keeps the same list for shell views). */
+static const struct { const char *alias, *name; } g_disk_app_aliases[] = {
+    { "Files", "Path" }, { "File Manager", "Path" }, { "Finder", "Path" },
+    { "Text Editor", "Notes" }, { "Note", "Notes" }, { "Notepad", "Notes" },
+    { "Activity", "Task Manager" }, { "Tasks", "Task Manager" }, { "Activity Monitor", "Task Manager" },
+    { "TaskManager", "Task Manager" },
+};
+
+static const char *disk_app_name(const char *name) {
+    if (!name) return name;
+    for (unsigned i = 0; i < sizeof(g_disk_app_aliases) / sizeof(g_disk_app_aliases[0]); i++) {
+        if (shell_streq_ci(name, g_disk_app_aliases[i].alias)) return g_disk_app_aliases[i].name;
+    }
+    return name;
+}
 #define DISK_APP_COUNT ((int)(sizeof(g_disk_apps) / sizeof(g_disk_apps[0])))
 
 /* A program needs a moment to connect and open its window; a second click
@@ -3421,6 +3440,7 @@ int desktop_start_app_with(const char *name, const char *arg) {
  * copy is starting: it is a new window on a different place. */
 static int desktop_launch_disk_app_arg(const char *name, const char *arg) {
     if (!name) return 1;
+    name = disk_app_name(name);
     for (int i = 0; i < DISK_APP_COUNT; i++) {
         if (!shell_streq_ci(name, g_disk_apps[i].name)) continue;
         uint64_t now = nx_gettime();
@@ -3481,10 +3501,9 @@ static void desktop_on_app_launched(const nx_event_t *event, void *userdata) {
     const char *name = app->app_name;
     if (!name[0]) return;
     /* Dock labels map to registered startup apps where one exists */
-    if (shell_streq_ci(name, "Files") || shell_streq_ci(name, "File Manager")) name = "Path";
-    else if (shell_streq_ci(name, "Settings")) name = "System Settings";
+    name = disk_app_name(name);
+    if (shell_streq_ci(name, "Settings")) name = "System Settings";
     else if (shell_streq_ci(name, "Fonts")) name = "Font Manager";
-    else if (shell_streq_ci(name, "Activity") || shell_streq_ci(name, "Tasks")) name = "Task Manager";
     else if (shell_streq_ci(name, "Terminal") || shell_streq_ci(name, "Console")) name = "Shell";
     /* Already open: focus and restore */
     for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -3503,12 +3522,17 @@ static void desktop_on_app_launched(const nx_event_t *event, void *userdata) {
         return;
     }
     if (desktop_launch_app(name) != 0) {
-        /* No registered window: cascade a generic one */
-        static int cascade = 0;
-        int32_t x = 180 + (cascade % 6) * 32, y = 110 + (cascade % 6) * 28;
-        cascade++;
-        uint32_t id = desktop_create_window(app->app_name, x, y, 640, 440);
-        if (id) desktop_set_window_render(id, render_empty_content, NULL);
+        /* Nothing behind this name yet (Browser, Mail, Trash, ... in the
+         * dock, or a pin saved by an older build): say so instead of
+         * opening an empty window that looks like a broken app. */
+        serial_puts("[DESKTOP] not available yet: ");
+        serial_puts(app->app_name);
+        serial_puts("\n");
+        notification_push(app->app_name, "Not available yet",
+                          "This app isn't part of this NeolyxOS build yet.", 0xFF8E8E93);
+        /* The notification centre shows no banner; say it on screen too. */
+        theme_osd_show_message(app->app_name, "Not available yet");
+        return;
     }
     dock_set_running(app->app_id, 1);
 }
@@ -4003,6 +4027,8 @@ void desktop_start_apps(void) {
 
 /* Launch a specific app by name */
 int desktop_launch_app(const char *name) {
+    if (!name) return -1;
+    name = disk_app_name(name);
     /* Apps that are their own program: focus the open window, else start it */
     for (int i = 0; i < DISK_APP_COUNT; i++) {
         if (!shell_streq_ci(name, g_disk_apps[i].name)) continue;

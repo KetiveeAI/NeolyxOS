@@ -40,7 +40,7 @@
 #define SYS_STAT        25
 #define SYS_SEEK        24
 #define SYS_MKDIR       31
-#define SYS_REMOVE      32  /* kernel name "rmdir": deletes a file or an empty directory */
+#define SYS_REMOVE      32  /* kernel name "rmdir": empty directories only (nx_remove picks) */
 #define SYS_RENAME      35
 
 /* File open flags - MUST MATCH the kernel's VFS_O_* (include/fs/vfs.h) */
@@ -245,11 +245,13 @@ static inline int nx_mkdir(const char *path) {
     return (int)syscall2(SYS_MKDIR, (int64_t)path, 0755);
 }
 
-/* Filesystem results returned by mkdir, remove and rename (kernel VFS codes) */
+/* Filesystem results of nx_remove and nx_rename. The kernel returns
+ * -errno (kernel/src/core/nx_file.c, nx_errno_from_vfs); nx_fs_result
+ * turns that into these codes, so callers keep one set of names. */
 #define NX_FS_OK            0
 #define NX_FS_NOT_FOUND    (-1)
-#define NX_FS_PROTECTED    (-2)   /* System Integrity Protection refused it */
-#define NX_FS_IO           (-3)   /* includes "this filesystem cannot do that" */
+#define NX_FS_PROTECTED    (-2)   /* no permission, or System Integrity Protection refused it */
+#define NX_FS_IO           (-3)   /* includes "this filesystem cannot do that" and a full disk */
 #define NX_FS_EXISTS       (-5)
 #define NX_FS_NOT_DIR      (-6)
 #define NX_FS_NOT_EMPTY    (-8)
@@ -257,15 +259,42 @@ static inline int nx_mkdir(const char *path) {
 #define NX_FS_INVALID     (-10)   /* bad name, across volumes, or into itself */
 #define NX_FS_READ_ONLY   (-12)   /* read-only file or volume */
 
-/* Delete a file or an empty directory. Returns NX_FS_OK or an NX_FS_* error. */
+#define SYS_UNLINK      27  /* files only */
+
+/* A kernel file result (0 or -errno) as an NX_FS_* code. */
+static inline int nx_fs_result(int64_t r) {
+    switch (r) {
+        case 0:   return NX_FS_OK;
+        case -2:  return NX_FS_NOT_FOUND;   /* ENOENT */
+        case -1:                             /* EPERM */
+        case -13: return NX_FS_PROTECTED;   /* EACCES */
+        case -17: return NX_FS_EXISTS;      /* EEXIST */
+        case -20: return NX_FS_NOT_DIR;     /* ENOTDIR */
+        case -39: return NX_FS_NOT_EMPTY;   /* ENOTEMPTY */
+        case -16: return NX_FS_BUSY;        /* EBUSY */
+        case -14:                            /* EFAULT */
+        case -18:                            /* EXDEV */
+        case -21:                            /* EISDIR */
+        case -22:                            /* EINVAL */
+        case -36: return NX_FS_INVALID;     /* ENAMETOOLONG */
+        case -30: return NX_FS_READ_ONLY;   /* EROFS */
+        default:  return r < 0 ? NX_FS_IO : NX_FS_OK;
+    }
+}
+
+/* Delete a file or an empty directory. Returns NX_FS_OK or an NX_FS_* error.
+ * The kernel has one call per kind: unlink (27) for files, rmdir (32) for
+ * directories; a directory is tried with rmdir when unlink says EISDIR. */
 static inline int nx_remove(const char *path) {
-    return (int)syscall1(SYS_REMOVE, (int64_t)path);
+    int64_t r = syscall1(SYS_UNLINK, (int64_t)path);
+    if (r == -21) r = syscall1(SYS_REMOVE, (int64_t)path);   /* EISDIR */
+    return nx_fs_result(r);
 }
 
 /* Rename or move within one volume. The target must not exist.
  * Returns NX_FS_OK or an NX_FS_* error (NX_FS_INVALID across volumes). */
 static inline int nx_rename(const char *old_path, const char *new_path) {
-    return (int)syscall2(SYS_RENAME, (int64_t)old_path, (int64_t)new_path);
+    return nx_fs_result(syscall2(SYS_RENAME, (int64_t)old_path, (int64_t)new_path));
 }
 
 /* Seek in file, returns new position or negative error */
