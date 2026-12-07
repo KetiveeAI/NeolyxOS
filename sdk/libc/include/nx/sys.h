@@ -75,6 +75,7 @@ extern "C" {
 #define NXSYS_CHDIR              33
 #define NXSYS_GETCWD             34
 #define NXSYS_RENAME             35
+#define NXSYS_FSYNC              36
 #define NXSYS_SOCKET             40
 #define NXSYS_BIND               41
 #define NXSYS_LISTEN             42
@@ -236,6 +237,9 @@ long nxsys_rmdir(const char *path);                      /* a file or an empty d
 long nxsys_chdir(const char *path);
 long nxsys_getcwd(char *buf, size_t size);               /* length without the NUL */
 long nxsys_rename(const char *oldpath, const char *newpath);
+/* Put the file's data and directory entry on the device. 0 or -errno
+ * (-EBADF, -EIO; -ENOSYS on kernels before it landed). */
+long nxsys_fsync(int fd);
 
 /* errno value (> 0) for a negative result of file syscall `num`
  * (NXSYS_OPEN ... NXSYS_RENAME), 0 for rc >= 0 */

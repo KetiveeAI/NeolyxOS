@@ -183,6 +183,33 @@ int vfs_mount(const char *path, void *device, const char *fs_type, uint32_t flag
  */
 int vfs_unmount(const char *path);
 
+/* Result of vfs_sync_all */
+typedef struct {
+    uint32_t volumes;               /* mounted volumes looked at */
+    uint32_t synced;                /* volumes whose sync succeeded */
+    uint32_t failed;                /* volumes whose sync failed */
+    char first_failed[64];          /* mount path of the first failure (cut to fit), or "" */
+} vfs_sync_report_t;
+
+/**
+ * Put every mounted volume's writes on its media: each filesystem's sync,
+ * which also flushes the drive's write cache. A failure on one volume does
+ * not skip the others; every failure is logged with its mount path.
+ *
+ * @param report  Optional; filled in when not NULL
+ * @return VFS_OK when every volume synced, VFS_ERR_IO otherwise
+ */
+int vfs_sync_all(vfs_sync_report_t *report);
+
+/**
+ * Sync the one volume a node lives on (fsync). Volumes without a sync
+ * operation (ramfs) have nothing to flush and return VFS_OK. A node that
+ * does not know its volume syncs every volume.
+ *
+ * @return VFS_OK, VFS_ERR_INVALID for a bad node, VFS_ERR_IO on failure
+ */
+int vfs_sync_node(vfs_node_t *node);
+
 /**
  * Open a file.
  * 

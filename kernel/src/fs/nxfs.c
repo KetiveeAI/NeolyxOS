@@ -1255,9 +1255,35 @@ int nxfs_unmount(vfs_mount_t *mount) {
     return VFS_OK;
 }
 
+/*
+ * nxfs_sync - Put everything written to this volume on the media.
+ *
+ * Bitmaps, inodes, directories and data are written through when they
+ * change; only the superblock's free counts live in memory. Write the
+ * superblock, then flush the drive's write cache. Both steps run even if
+ * the first fails; any failure returns VFS_ERR_IO.
+ */
 int nxfs_sync(vfs_mount_t *mount) {
-    /* TODO: Flush all dirty buffers to disk */
-    return VFS_OK;
+    if (!mount || !mount->private_data) {
+        serial_puts("[NXFS] sync: volume not mounted\n");
+        return VFS_ERR_INVALID;
+    }
+    nxfs_mount_t *nxfs = (nxfs_mount_t *)mount->private_data;
+    int rc = VFS_OK;
+
+    if (nxfs->flags & NXFS_MOUNT_RDONLY) return VFS_OK;
+
+    if (nxfs_update_superblock(nxfs) != 0) {
+        serial_puts("[NXFS] sync: superblock write FAILED\n");
+        rc = VFS_ERR_IO;
+    }
+    if (!block_ops || !block_ops->flush) {
+        serial_puts("[NXFS] sync: block device has no cache flush; data is written through\n");
+    } else if (block_ops->flush(nxfs->device) != 0) {
+        serial_puts("[NXFS] sync: disk cache flush FAILED\n");
+        rc = VFS_ERR_IO;
+    }
+    return rc;
 }
 
 /* ============ NXFS Filesystem Type ============ */

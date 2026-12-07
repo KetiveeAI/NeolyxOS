@@ -210,6 +210,62 @@ int vfs_unmount(const char *path) {
     return VFS_ERR_NOT_FOUND;
 }
 
+/* ============ Sync (fsync, shutdown) ============ */
+
+/* Sync one mount; logs a failure with the mount path. */
+static int vfs_sync_one(vfs_mount_t *m) {
+    if (!m->fs_type || !m->fs_type->sync) return VFS_OK;   /* nothing to flush (ramfs) */
+    int rc = m->fs_type->sync(m);
+    if (rc != VFS_OK) {
+        serial_puts("[VFS] sync FAILED for volume ");
+        serial_puts(m->path[0] ? m->path : "(unnamed)");
+        serial_puts("\n");
+        return VFS_ERR_IO;
+    }
+    return VFS_OK;
+}
+
+int vfs_sync_all(vfs_sync_report_t *report) {
+    vfs_sync_report_t r;
+    vfs_memset(&r, 0, sizeof(r));
+
+    serial_puts("[VFS] Syncing all mounted volumes...\n");
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        vfs_mount_t *m = &mounts[i];
+        if (!m->root) continue;
+        r.volumes++;
+        if (vfs_sync_one(m) == VFS_OK) {
+            r.synced++;
+        } else {
+            if (r.failed == 0) vfs_strcpy(r.first_failed, m->path, (int)sizeof(r.first_failed));
+            r.failed++;
+        }
+    }
+
+    if (r.failed == 0) {
+        serial_puts("[VFS] All volumes synced\n");
+    } else {
+        serial_puts("[VFS] ERROR: some volumes could not be synced; first: ");
+        serial_puts(r.first_failed);
+        serial_puts("\n");
+    }
+    if (report) *report = r;
+    return r.failed == 0 ? VFS_OK : VFS_ERR_IO;
+}
+
+int vfs_sync_node(vfs_node_t *node) {
+    if (!node) return VFS_ERR_INVALID;
+    vfs_mount_t *m = node->mount;
+    if (!m) {
+        /* A driver that did not record the node's volume: sync them all
+         * rather than report a flush that did not happen. */
+        return vfs_sync_all(NULL);
+    }
+    /* The node's mount must be one of ours and still mounted */
+    if (m < &mounts[0] || m >= &mounts[VFS_MAX_MOUNTS] || !m->root) return VFS_ERR_INVALID;
+    return vfs_sync_one(m);
+}
+
 /* Find mount point for a path */
 static vfs_mount_t *vfs_find_mount(const char *path) {
     serial_puts("[VFS_FIND_MOUNT] Looking for: ");

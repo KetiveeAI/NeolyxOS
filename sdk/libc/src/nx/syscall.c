@@ -102,6 +102,7 @@ long nxsys_getcwd(char *buf, size_t size) { return sc2(NXSYS_GETCWD, P(buf), (lo
 long nxsys_rename(const char *oldpath, const char *newpath) {
     return sc2(NXSYS_RENAME, P(oldpath), P(newpath));
 }
+long nxsys_fsync(int fd) { return sc1(NXSYS_FSYNC, (long)fd); }
 
 /* Sockets */
 long nxsys_socket(int type, int protocol) { return sc2(NXSYS_SOCKET, type, protocol); }

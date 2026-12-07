@@ -63,6 +63,8 @@ NX_SYSCALL(34, "getcwd",  sys_getcwd_impl,  2, PRIV_USER, 0)
 NX_SYSCALL(35, "rename",  sys_rename_impl,  2, PRIV_USER, NX_FLAG_AUDIT)
 
 /* --- S3: Kernel process, file and terminal (36-39: fsync, statfs) --- */
+/* 36 fsync: beta-process-abi.md 6.7 (approved 2026-11-01); landed with S9 shutdown */
+NX_SYSCALL(36, "fsync",   sys_fsync_impl,   1, PRIV_USER, 0)
 
 /* Sockets (40-47) */
 NX_SYSCALL(40, "socket",   sys_socket_impl,   2, PRIV_USER, 0)

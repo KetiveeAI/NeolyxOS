@@ -80,6 +80,7 @@
 #define SYS_RENAME      35  /* int sys_rename(const char* old_path, const char* new_path) */
 
 /* --- S3: Kernel process, file and terminal (36-39: fsync, statfs) --- */
+#define SYS_FSYNC       36  /* int sys_fsync(int32_t fd) - data and directory entry on the device */
 
 /* Networking / Sockets */
 #define SYS_SOCKET      40  /* int sys_socket(int type, int protocol) */
