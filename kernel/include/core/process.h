@@ -137,6 +137,10 @@ typedef struct process {
     uint32_t sched_class;               /* NX_CLASS_* for apps (K1); ignored for system/kernel */
     uint32_t job;                       /* Job id (a PID) for Ctrl-C and proc.kill; see
                                          * beta-process-abi.md section 7.1 */
+    struct nx_file *io_hold;            /* Open file a blocking read/write holds a
+                                         * reference on while it may sleep; dropped
+                                         * by terminate() if the process is ended
+                                         * there (core/nx_file.c) */
 } process_t;
 
 /* ============ Process API ============ */

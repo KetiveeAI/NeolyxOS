@@ -293,6 +293,33 @@ int64_t sys_close_impl(uint64_t fd, uint64_t a2, uint64_t a3, uint64_t a4, uint6
     return nx_fd_close(process_current(), (int64_t)fd);
 }
 
+/*
+ * A stream read or write may sleep. It holds its own reference on the open
+ * file meanwhile, recorded in the process: if the process is ended while
+ * asleep (Ctrl-C, hang-up, proc.kill) the syscall never returns, and
+ * terminate() drops the reference through nx_fd_drop_io_hold() instead.
+ * Without that, a reader killed in read() kept the pipe end or PTY side open
+ * for ever (the other side never saw end of file).
+ */
+static process_t *io_hold_begin(nx_file_t *f) {
+    process_t *self = process_current();
+    nx_file_ref(f);
+    if (self) self->io_hold = f;
+    return self;
+}
+
+static void io_hold_end(process_t *self, nx_file_t *f) {
+    if (self && self->io_hold == f) self->io_hold = NULL;
+    nx_file_unref(f);
+}
+
+void nx_fd_drop_io_hold(process_t *proc) {
+    if (!proc || !proc->io_hold) return;
+    nx_file_t *f = proc->io_hold;
+    proc->io_hold = NULL;
+    nx_file_unref(f);
+}
+
 int64_t sys_read_impl(uint64_t fd, uint64_t buf_ptr, uint64_t count, uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
     nx_file_t *f = nx_fd_get(process_current(), (int64_t)fd);
@@ -303,16 +330,15 @@ int64_t sys_read_impl(uint64_t fd, uint64_t buf_ptr, uint64_t count, uint64_t a4
     if (count > 0x7FFFFFFFULL) count = 0x7FFFFFFFULL;
     if (syscall_validate_ptr((void *)buf_ptr, count, 1) != 0) return -EFAULT;
 
-    /* Hold a reference while a stream read may sleep: another thread of
-     * control (a close in a dup'd fd elsewhere) cannot free it under us */
+    /* Hold a reference while a stream read may sleep (io_hold_begin) */
     switch (f->type) {
     case NX_FD_TYPE_PIPE_READ:
     case NX_FD_TYPE_PTY_MASTER:
     case NX_FD_TYPE_PTY_SLAVE: {
-        nx_file_ref(f);
+        process_t *self = io_hold_begin(f);
         int64_t r = (f->type == NX_FD_TYPE_PIPE_READ) ? nx_pipe_read(f, buf_ptr, count)
                                                        : nx_pty_read(f, buf_ptr, count);
-        nx_file_unref(f);
+        io_hold_end(self, f);
         return r;
     }
     case NX_FD_TYPE_NULL:
@@ -342,12 +368,12 @@ int64_t sys_write_impl(uint64_t fd, uint64_t buf_ptr, uint64_t count, uint64_t a
     case NX_FD_TYPE_PTY_MASTER:
     case NX_FD_TYPE_PTY_SLAVE:
     case NX_FD_TYPE_LOG: {
-        nx_file_ref(f);
+        process_t *self = io_hold_begin(f);
         int64_t w;
         if (f->type == NX_FD_TYPE_PIPE_WRITE) w = nx_pipe_write(f, buf_ptr, count);
         else if (f->type == NX_FD_TYPE_LOG)   w = nx_log_write(f, buf_ptr, count);
         else                                  w = nx_pty_write(f, buf_ptr, count);
-        nx_file_unref(f);
+        io_hold_end(self, f);
         return w;
     }
     case NX_FD_TYPE_NULL:

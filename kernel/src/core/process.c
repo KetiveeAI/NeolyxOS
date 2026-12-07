@@ -882,7 +882,9 @@ int32_t process_spawn_file_ex(const char *path, int argc, const char *const *arg
 static void terminate(process_t *proc, int exit_code) {
     proc->exit_code = exit_code;
 
-    /* A process's files are its own: nothing it left open outlives it */
+    /* A process's files are its own: nothing it left open outlives it,
+     * including the reference a read or write it was asleep in held */
+    nx_fd_drop_io_hold(proc);
     nx_fd_close_all(proc);
     network_process_exit(proc->pid);   /* sockets it still held */
 
