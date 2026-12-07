@@ -53,12 +53,19 @@ typedef struct {
     int (*open_path)(const nxbus_peer_t *caller, const char *path, void *ctx);
 
     /*
+     * INVOKE "install" (NXB_VERB_INSTALL): never routed to an app handler;
+     * the checked path goes here. 0 when the system took the request (it
+     * asks the user), or a negative NXB_E* code. NULL: -NXB_ENOEXEC.
+     */
+    int (*install_path)(const nxbus_peer_t *caller, const char *path, void *ctx);
+
+    /*
      * A connection resolve was called for has closed (any reason). The
      * desktop uses it to stop trusting the PID's identity once the process
      * holds no connection. NULL: nothing to do.
      */
     void (*closed)(const nxbus_peer_t *peer, void *ctx);
-    void *ctx;              /* passed to all four */
+    void *ctx;              /* passed to every hook */
 } nxbus_broker_hooks_t;
 
 typedef struct {

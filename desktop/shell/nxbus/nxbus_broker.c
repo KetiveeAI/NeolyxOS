@@ -687,6 +687,21 @@ static void bb_req_invoke(bb_client_t *c, const nxb_hdr_t *h, const nxb_invoke_t
     }
     c->last_invoke_ms = now ? now : 1;
 
+    /* "install" is the system's: no app handler is ever asked */
+    if (bb_streq(verb, NXB_VERB_INSTALL)) {
+        bb_lg_begin(); bb_lg_peer(&c->peer); bb_lg_str(" INVOKE install "); bb_lg_str(path);
+        bb_lg_str(" -> system installer"); bb_lg_end();
+        int r = g_bb.hooks.install_path ? g_bb.hooks.install_path(&c->peer, path, g_bb.hooks.ctx)
+                                        : -NXB_ENOEXEC;
+        if (r != 0) {
+            bb_lg_begin(); bb_lg_str("  refused by the installer: "); bb_lg_dec(r); bb_lg_end();
+            (void)bb_reply_error(c, h->id, h->op, r < 0 ? r : -NXB_EINVAL);
+        } else {
+            (void)bb_reply_ok(c, h->id, NXB_INVOKED_SYSTEM);
+        }
+        return;
+    }
+
     const nxb_handler_t *hd = nxb_handler_find(&g_bb.tables, verb, path, mime);
     if (hd && hd->client >= 0 && hd->client < NXB_CLIENTS_MAX && g_bb.clients[hd->client].used &&
         !g_bb.clients[hd->client].dead) {

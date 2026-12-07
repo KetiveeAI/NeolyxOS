@@ -646,6 +646,10 @@ int nxb_default_allow(const nxbus_peer_t *caller, int op, const char *target, vo
             if (ns == NXB_NS_SYS) return sys;
             return ns == NXB_NS_APP || ns == NXB_NS_USER;
         case NXB_OP_HANDLE:
+            /* "install" always goes to the system installer (the desktop):
+             * no app may stand in for it */
+            if (c_eq(target, NXB_VERB_INSTALL)) return sys;
+            return 1;
         case NXB_OP_INVOKE:
             return 1;
         default:

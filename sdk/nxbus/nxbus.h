@@ -91,7 +91,8 @@ int nxbus_unsubscribe(nxbus_conn_t *c, const char *pattern);
 int nxbus_publish(nxbus_conn_t *c, const char *topic, const void *data, uint32_t len);
 int nxbus_handle(nxbus_conn_t *c, const char *verb, const char *pattern);
 int nxbus_unhandle(nxbus_conn_t *c, const char *verb, const char *pattern);
-/* Returns NXB_INVOKED_APP or NXB_INVOKED_SHELL. mime may be NULL. */
+/* Returns NXB_INVOKED_APP, NXB_INVOKED_SHELL or (verb "install")
+ * NXB_INVOKED_SYSTEM. mime may be NULL. */
 int nxbus_invoke(nxbus_conn_t *c, const char *verb, const char *mime, const char *path);
 
 /*

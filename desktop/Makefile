@@ -20,7 +20,9 @@ INCLUDES = -I./include \
            -I../kernel/include \
            -I../kernel/include/drivers \
            -I../kernel/include/core \
-           -I../config
+           -I../config \
+           -I../sdk/nxpkg \
+           -I../lib/nxcrypto/include
 
 # Extra defines, e.g. EXTRA_CFLAGS=-DDESKTOP_DAMAGE_VERIFY for the frame
 # damage self-check (debug only; costs a full redraw every tick)

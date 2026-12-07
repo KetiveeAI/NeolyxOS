@@ -12,6 +12,9 @@
  *   LOOKUP, SUBSCRIBE             built-in rules only (reading, no effect on others)
  * A refusal is recorded by nxpolicy and listed in System Settings.
  *
+ * "install": always the desktop's installer (app_install.c), which
+ * verifies the package and asks the user; no app may HANDLE it.
+ *
  * "open" with no handler: the same rules as the window protocol's
  * SHELL_OPEN: the caller must have the focused window and the
  * "Open other apps and files" permission.
@@ -25,6 +28,7 @@
 #include "../../include/desktop_shell.h"
 #include "../../include/nxpolicy.h"
 #include "../nxserver/nxserver.h"
+#include "../../include/app_install.h"
 
 extern void serial_puts(const char *s);
 
@@ -94,11 +98,29 @@ static int nd_open_path(const nxbus_peer_t *caller, const char *path, void *ctx)
     return desktop_shell_open_path(path) == 0 ? 0 : -NXB_ENOENT;
 }
 
+/*
+ * INVOKE "install": App Permissions ("Talk to other apps") were checked by
+ * nd_allow like any INVOKE; the desktop then verifies the package and asks
+ * the user (app_install.c). The broker's own error codes are errno values,
+ * as app_install_request returns.
+ */
+static int nd_install_path(const nxbus_peer_t *caller, const char *path, void *ctx) {
+    (void)ctx;
+    if (!caller || !path) return -NXB_EINVAL;
+    int r = app_install_request(path, nd_app_id(caller));
+    if (r == 0) return 0;
+    if (r == -16) return -NXB_EAGAIN;
+    if (r == -2) return -NXB_ENOENT;
+    if (r == -1) return -NXB_EPERM;
+    return -NXB_EINVAL;
+}
+
 int nxbus_desktop_init(void) {
     nxbus_broker_hooks_t hooks;
     hooks.resolve = nd_resolve;
     hooks.allow = nd_allow;
     hooks.open_path = nd_open_path;
+    hooks.install_path = nd_install_path;
     hooks.closed = nd_closed;
     hooks.ctx = 0;
     int r = nxbus_broker_init(&hooks);
