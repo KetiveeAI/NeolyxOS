@@ -19,7 +19,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S4 | nxlibc, the NeolyxOS C library | In progress | | | Core headers and link flags by 2026-11-12 |
 | S5 | Shell, commands and Terminal | Not started | | | Wave 2: shell parser with host tests |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | | #52, #53, #54, #56, #57 | X.509 and TLS 1.3 client |
-| S7 | Signed packages and app store | In progress | | packages: signing, install, Installer | Owner: commit a release signing key (`config/package-keys/`); then the store client |
+| S7 | Signed packages and app store | In progress | | packages: signing, install, Installer | Store client; flush installs once fsync lands |
 | S8 | USB input and storage | Paused | | | Owner decides around 2026-12-01 (VM-only testing until then) |
 | S9 | Platform and boot | In progress | #50 | | RAM above 4 GB, from-scratch loader, shutdown and flush |
 | S10 | Release, CI and integration | In progress | #51 | | CI on every PR, Beta ABI batch on 2026-11-06 |

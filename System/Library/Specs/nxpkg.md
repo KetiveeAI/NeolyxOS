@@ -261,9 +261,8 @@ processes only (`SIP_PROT_ADMIN`), and no app is a system process.
 ## Not done yet
 
 - Permissions are declared but not enforced.
-- No release signing key is committed yet (`config/package-keys/` is
-  empty), so a normal image trusts no signer and refuses every package;
-  test images trust throwaway keys (`NEOLYX_TEST_PACKAGES`).
+- One release key is trusted (`config/package-keys/neolyx-release.pub`); no
+  key rotation or revocation yet.
 - Files are not flushed to disk before the rename (no flush call for apps
   or the desktop yet), so power loss right after an install can lose it.
 - No uninstall, and the dock does not show installed bundles.
