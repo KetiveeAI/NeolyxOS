@@ -51,7 +51,7 @@ S6 `docs/kernel/proposals/random.md`.
 |---------|-------|-----|-----------------|
 | 0 | existing | `abi.query` | in use |
 | 1-10 | existing | exit, sleep, time, yield, getpid, getppid, fork, exec, wait, brk | in use |
-| 11-12 | S3 | `mmap`, `munmap` (anonymous memory) | approved, declared |
+| 11-12 | S3 | `mmap`, `munmap` (anonymous memory) | in use |
 | 13 | existing | `spawn` | in use |
 | 14-19 | S3 | `dup`, `dup2`, `pipe`, `spawn_ex`, `fd.ctl`, `wait_ex` | approved |
 | 20-25 | existing | open, close, read, write, seek, stat | in use |

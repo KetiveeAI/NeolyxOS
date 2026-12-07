@@ -47,8 +47,8 @@
 /* Memory Management */
 #define SYS_BRK         10  /* void* sys_brk(void* addr) */
 /* --- S3: Kernel process, file and terminal (11-12) --- */
-#define SYS_MMAP        11  /* void* sys_mmap(void* addr, size_t len, int prot, int flags) */
-#define SYS_MUNMAP      12  /* int sys_munmap(void* addr, size_t len) */
+#define SYS_MMAP        11  /* void* mmap(uint64_t hint=0, uint64_t len, uint32_t prot, uint32_t flags=NX_MAP_ANON) */
+#define SYS_MUNMAP      12  /* int munmap(uint64_t addr, uint64_t len); core/nx_file.h */
 #define SYS_SPAWN       13  /* int32_t sys_spawn(const char* path, char** argv, uint32_t flags) */
 
 /* sys_spawn flags */

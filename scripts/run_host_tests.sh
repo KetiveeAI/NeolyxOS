@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(ahci_cmd_test bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
+KNOWN=(ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxgfx_canvas_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test
        nxbus_check_test nxconfig_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
        virtio_proto_test)
 
@@ -95,6 +95,8 @@ run_test ahci_cmd_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host
 run_test bootlog_test -- -std=gnu11 -Wall -Wextra -iquote kernel/include -iquote kernel/src/video \
     tests/host/bootlog_test.c kernel/src/video/bootlog.c
 run_test mem_reclaim_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/mem_reclaim_test.c
+run_test mmap_area_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
+    tests/host/mmap_area_test.c kernel/src/mm/mmap_area.c
 run_test nx_fb_clip_test -- -std=c11 -Wall -Wextra -iquote kernel/include tests/host/nx_fb_clip_test.c
 run_test nx_ldisc_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/nx_ldisc_test.c kernel/src/core/nx_ring.c kernel/src/core/nx_ldisc.c

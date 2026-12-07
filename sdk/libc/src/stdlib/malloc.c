@@ -26,8 +26,23 @@
  *
  * The heap grows with brk in steps of at least 64 KB and gives memory back
  * when the last block is free and larger than 512 KB, keeping 128 KB.
- * Large blocks will move to anonymous mmap once the kernel offers it (ABI
- * flag FILEIO, stream S3).
+ *
+ * Large blocks: a request of MMAP_THRESHOLD (256 KB) or more gets its own
+ * anonymous mapping (mmap, syscall 11) and goes back to the kernel on
+ * free (munmap, 12). So big buffers neither fragment the brk heap nor
+ * count against its 64 MB reserve; they come from the separate mmap area
+ * (about 128-170 MB for a typical program). 256 KB keeps the page
+ * rounding waste under 2% and the syscalls rare, and is below the 512 KB
+ * trim point, so blocks the heap could not give back early never pile up
+ * there. A mapped block has its own 64-byte header (big_t) just before
+ * the payload; live mapped blocks are on one list, and free() and
+ * realloc() only accept a pointer outside the brk heap if it is the
+ * payload of a block on that list, so a stray or repeated free of a mapped
+ * block is caught without reading memory the allocator does not own.
+ *
+ * Fallbacks: on a kernel without mmap (-ENOSYS) the allocator stops trying
+ * and serves everything from brk, as before. When mmap is refused for
+ * lack of memory (-ENOMEM) that one request is tried on the brk heap.
  *
  * No user threads exist, so there is no locking.
  *
@@ -53,6 +68,8 @@
 #define TRIM_KEEP      (128u * 1024u)        /* bytes kept after a trim */
 #define PAGE           4096u
 #define MAX_REQUEST    ((size_t)1 << 40)     /* far above the 64 MB reserve; avoids overflow */
+#define MMAP_THRESHOLD ((size_t)256 * 1024)  /* requests this large get their own mapping */
+#define BIG_SALT       0x4E58424947303031ull /* "NXBIG001" */
 #define CHECK_SALT     0x4E584C4942433031ull /* "NXLIBC01" */
 
 #define SMALL_BINS     64                    /* sizes 0..1008 by 16 (bins 0,1 unused) */
@@ -336,6 +353,152 @@ static size_t heap_trim_block(blk_t *b) {
     return released;
 }
 
+/* ============ Mapped blocks (mmap) ============ */
+
+typedef struct big {
+    uint64_t    map_base;   /* start of the mapping (page aligned) */
+    uint64_t    map_len;    /* bytes mapped (whole pages) */
+    struct big *next;       /* live mapped blocks, most recent first */
+    struct big *prev;
+    uint64_t    reserved;
+    uint64_t    check;      /* hash of the fields above and the header's address */
+    uint64_t    pad[2];     /* header is 64 bytes, payload 16-aligned */
+} big_t;
+
+_Static_assert(sizeof(big_t) == 64, "mapped block header layout");
+
+static big_t   *g_big;              /* list head */
+static size_t   g_big_count;
+static size_t   g_big_bytes;        /* bytes mapped for blocks */
+static int      g_mmap_off;         /* 1: the kernel has no mmap; use brk only */
+
+static uint64_t big_hash(const big_t *h) {
+    uint64_t x = h->map_base ^ (h->map_len << 1) ^ (uint64_t)(uintptr_t)h->next ^
+                 ((uint64_t)(uintptr_t)h->prev << 7) ^ h->reserved ^ (uint64_t)(uintptr_t)h ^ BIG_SALT;
+    x ^= x >> 33;
+    x *= 0xFF51AFD7ED558CCDull;
+    x ^= x >> 33;
+    x *= 0xC4CEB9FE1A85EC53ull;
+    x ^= x >> 33;
+    return x;
+}
+
+static inline void big_seal(big_t *h) { h->check = big_hash(h); }
+static inline void *big_payload(big_t *h) { return (void *)((uintptr_t)h + sizeof(big_t)); }
+
+/* Bytes the caller may use, from the payload to the end of the mapping */
+static inline size_t big_usable(const big_t *h) {
+    return (size_t)(h->map_base + h->map_len - ((uintptr_t)h + sizeof(big_t)));
+}
+
+static int big_valid(const big_t *h) {
+    uintptr_t a = (uintptr_t)h;
+    if (h->check != big_hash(h)) return 0;
+    if ((h->map_base & (PAGE - 1)) || (h->map_len & (PAGE - 1)) || h->map_len == 0) return 0;
+    if (a < h->map_base || a + sizeof(big_t) > h->map_base + h->map_len) return 0;
+    return 1;
+}
+
+/* Maps a block of at least n bytes whose payload is aligned to align
+ * (a power of two, >= ALIGN). NULL when mmap is unavailable or refused;
+ * errno is left alone so the caller can fall back to the brk heap. */
+static void *big_alloc(size_t n, size_t align) {
+    if (g_mmap_off || n > MAX_REQUEST || align > ((size_t)1 << 30)) return NULL;
+    uint64_t lead = sizeof(big_t);
+    if (align > ALIGN) lead += align;           /* room to slide the payload forward */
+    uint64_t len = ((uint64_t)n + lead + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+    long r = nxsys_mmap(0, len, NXSYS_PROT_READ | NXSYS_PROT_WRITE, NXSYS_MAP_ANON);
+    if (r < 0) {
+        if (r == -ENOSYS) {
+            g_mmap_off = 1;                     /* an older kernel: brk only from now on */
+        } else if (r != -ENOMEM) {
+            __nxc_log("nxlibc: malloc: mmap refused a valid request; using the brk heap only\n");
+            g_mmap_off = 1;
+        }
+        return NULL;
+    }
+    uintptr_t base = (uintptr_t)r;
+    uintptr_t pay = (base + sizeof(big_t) + align - 1) & ~(uintptr_t)(align - 1);
+    big_t *h = (big_t *)(pay - sizeof(big_t));
+    h->map_base = base;
+    h->map_len = len;
+    h->reserved = 0;
+    h->pad[0] = h->pad[1] = 0;
+    h->prev = NULL;
+    h->next = g_big;
+    if (g_big) {
+        g_big->prev = h;
+        big_seal(g_big);
+    }
+    g_big = h;
+    big_seal(h);
+    g_big_count++;
+    g_big_bytes += len;
+    return (void *)pay;
+}
+
+/* The mapped block whose payload is p, or NULL. Reads only headers on the
+ * list, never memory at p. */
+static big_t *big_find(const void *p) {
+    size_t seen = 0;
+    for (big_t *h = g_big; h; h = h->next) {
+        if (!big_valid(h)) heap_corrupt("mapped block header damaged at", h);
+        if (big_payload(h) == p) return h;
+        if (++seen > g_big_count) heap_corrupt("mapped block list loops at", h);
+    }
+    return NULL;
+}
+
+static void big_unlink(big_t *h) {
+    if (h->prev) {
+        h->prev->next = h->next;
+        big_seal(h->prev);
+    } else {
+        g_big = h->next;
+    }
+    if (h->next) {
+        h->next->prev = h->prev;
+        big_seal(h->next);
+    }
+    g_big_count--;
+    g_big_bytes -= h->map_len;
+}
+
+static void big_free(big_t *h) {
+    uint64_t base = h->map_base, len = h->map_len;
+    big_unlink(h);
+    long r = nxsys_munmap((void *)(uintptr_t)base, len);
+    if (r != 0) {
+        /* The block is off the list either way; the pages stay mapped */
+        __nxc_log_ptr("nxlibc: free: munmap refused a mapped block; leaking it:", (void *)(uintptr_t)base);
+    }
+}
+
+/* Gives whole pages past the first `keep` payload bytes back. Best effort:
+ * on a refusal the block keeps its pages. */
+static void big_shrink(big_t *h, size_t keep) {
+    uintptr_t pay = (uintptr_t)big_payload(h);
+    uint64_t new_len = ((uint64_t)(pay + keep) - h->map_base + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+    if (new_len >= h->map_len) return;
+    long r = nxsys_munmap((void *)(uintptr_t)(h->map_base + new_len), h->map_len - new_len);
+    if (r != 0) return;
+    g_big_bytes -= h->map_len - new_len;
+    h->map_len = new_len;
+    big_seal(h);
+}
+
+/* Is p inside the brk heap's range (so it can only be a heap block)? */
+static inline int in_brk_heap(const void *p) {
+    uintptr_t a = (uintptr_t)p;
+    return g_base != 0 && a >= g_base && a <= g_end;
+}
+
+/* Test hook (tests/host/libc_malloc_test.c): mapped blocks and bytes */
+size_t __nxc_malloc_mapped(size_t *bytes) {
+    if (bytes) *bytes = g_big_bytes;
+    return g_big_count;
+}
+
 /* ============ Public API ============ */
 
 static uint64_t request_size(size_t n) {
@@ -367,6 +530,10 @@ static blk_t *alloc_block(size_t n) {
 }
 
 void *malloc(size_t n) {
+    if (n >= MMAP_THRESHOLD && n <= MAX_REQUEST) {
+        void *p = big_alloc(n, ALIGN);
+        if (p) return p;
+    }
     blk_t *b = alloc_block(n);
     return b ? blk_payload(b) : NULL;
 }
@@ -403,6 +570,15 @@ static void release_block(blk_t *b) {
 
 void free(void *p) {
     if (!p) return;
+    if (!in_brk_heap(p)) {
+        big_t *h = big_find(p);
+        if (!h) {
+            bad_pointer("free", ": pointer not from malloc, or a mapped block already freed:", p,
+                        "invalid pointer or double free");
+        }
+        big_free(h);
+        return;
+    }
     release_block(owned_block(p, "free"));
 }
 
@@ -412,6 +588,10 @@ void *calloc(size_t count, size_t size) {
         return NULL;
     }
     size_t total = count * size;
+    if (total >= MMAP_THRESHOLD && total <= MAX_REQUEST) {
+        void *m = big_alloc(total, ALIGN);
+        if (m) return m;            /* fresh mappings are zero-filled */
+    }
     void *p = malloc(total);
     if (p) memset(p, 0, total);
     return p;
@@ -419,8 +599,46 @@ void *calloc(size_t count, size_t size) {
 
 /* realloc(p, 0) returns a valid minimum-size block (and keeps the data's
  * first bytes): it never frees p behind the caller's back. */
+static void *realloc_big(void *p, size_t n) {
+    big_t *h = big_find(p);
+    if (!h) {
+        bad_pointer("realloc", ": pointer not from malloc, or a mapped block already freed:", p,
+                    "invalid pointer passed to the allocator");
+    }
+    if (n > MAX_REQUEST) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    size_t have = big_usable(h);
+    if (n < MMAP_THRESHOLD) {
+        /* Small again: move to the brk heap and give the mapping back */
+        blk_t *nb = alloc_block(n);
+        if (nb) {
+            memcpy(blk_payload(nb), p, n < have ? n : have);
+            big_free(h);
+            return blk_payload(nb);
+        }
+        big_shrink(h, n);           /* no heap room: keep it, smaller */
+        return p;
+    }
+    if (n <= have) {
+        big_shrink(h, n);
+        return p;
+    }
+    void *q = big_alloc(n, ALIGN);
+    if (!q) {
+        blk_t *nb = alloc_block(n);
+        if (!nb) return NULL;       /* errno = ENOMEM, p stays valid */
+        q = blk_payload(nb);
+    }
+    memcpy(q, p, have);
+    big_free(h);
+    return q;
+}
+
 void *realloc(void *p, size_t n) {
     if (!p) return malloc(n);
+    if (!in_brk_heap(p)) return realloc_big(p, n);
     blk_t *b = owned_block(p, "realloc");
     if (n > MAX_REQUEST) {
         errno = ENOMEM;
@@ -445,8 +663,9 @@ void *realloc(void *p, size_t n) {
             split_tail(b, need);
             return p;
         }
-    } else {
-        /* Last block: extend the heap in place */
+    } else if (n < MMAP_THRESHOLD || g_mmap_off) {
+        /* Last block: extend the heap in place (large blocks go to mmap
+         * below instead, so they do not eat the brk reserve) */
         uint64_t extra = need - size;
         uintptr_t want = (g_end + extra + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
         long cur = nxsys_brk(NULL);
@@ -465,11 +684,11 @@ void *realloc(void *p, size_t n) {
     }
 
     /* Move */
-    blk_t *nb = alloc_block(n);
-    if (!nb) return NULL;   /* errno = ENOMEM, p stays valid */
-    memcpy(blk_payload(nb), p, size - HDR_SIZE);
+    void *q = malloc(n);
+    if (!q) return NULL;    /* errno = ENOMEM, p stays valid */
+    memcpy(q, p, size - HDR_SIZE);
     release_block(b);
-    return blk_payload(nb);
+    return q;
 }
 
 void *aligned_alloc(size_t alignment, size_t size) {
@@ -481,6 +700,10 @@ void *aligned_alloc(size_t alignment, size_t size) {
     if (size > MAX_REQUEST) {
         errno = ENOMEM;
         return NULL;
+    }
+    if (size >= MMAP_THRESHOLD) {
+        void *m = big_alloc(size, alignment);
+        if (m) return m;
     }
     /* Room to move the start forward by up to alignment + one block */
     blk_t *b = alloc_block(size + alignment + MIN_BLOCK);
@@ -532,7 +755,31 @@ int nxc_heap_stats(nxc_heap_stats_t *out) {
     return 0;
 }
 
+/* The mapped-block list: headers intact, links consistent, count right */
+static int big_check(void) {
+    size_t n = 0, bytes = 0;
+    big_t *prev = NULL;
+    for (big_t *h = g_big; h; h = h->next) {
+        if (!big_valid(h) || h->prev != prev) {
+            __nxc_log_ptr("heap check: bad mapped block", h);
+            return -1;
+        }
+        if (++n > g_big_count) {
+            __nxc_log("nxlibc: heap check: mapped block list longer than counted (loop?)\n");
+            return -1;
+        }
+        bytes += h->map_len;
+        prev = h;
+    }
+    if (n != g_big_count || bytes != g_big_bytes) {
+        __nxc_log("nxlibc: heap check: mapped block count or bytes disagree with the list\n");
+        return -1;
+    }
+    return 0;
+}
+
 int nxc_heap_check(void) {
+    if (big_check() != 0) return -1;
     if (!g_base) return 0;
     size_t free_walk = 0;
     uint64_t prev_size = 0;
