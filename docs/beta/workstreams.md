@@ -19,7 +19,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S4 | nxlibc, the NeolyxOS C library | In progress | | | Core headers and link flags by 2026-11-12 |
 | S5 | Shell, commands and Terminal | Not started | | | Wave 2: shell parser with host tests |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | | #52, #53, #54, #56, #57 | X.509 and TLS 1.3 client |
-| S7 | Signed packages and app store | Not started | | | Wave 2: NPA v2 format and host signing tools |
+| S7 | Signed packages and app store | In progress | | packages: signing, install, Installer | Owner: commit a release signing key (`config/package-keys/`); then the store client |
 | S8 | USB input and storage | Paused | | | Owner decides around 2026-12-01 (VM-only testing until then) |
 | S9 | Platform and boot | In progress | #50 | | RAM above 4 GB, from-scratch loader, shutdown and flush |
 | S10 | Release, CI and integration | In progress | #51 | | CI on every PR, Beta ABI batch on 2026-11-06 |
@@ -33,7 +33,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress |
 | Userspace shell in Terminal (PTY) | S3, S5 | Not started |
 | HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress |
-| Signed packages, real store client, Store app | S7 | Not started |
+| Signed packages, real store client, Store app | S7 | In progress (signed packages and installing; no store yet) |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files) |
 | Only the window server may touch the screen and global input | S1 | In progress |
 | CI on every PR and a QEMU boot smoke test | S10 | In progress |

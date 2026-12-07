@@ -91,6 +91,43 @@ for dir in /tmp /Users /Users/Shared; do
     echo "  ✓ $dir"
 done
 
+echo "[IMG] Preparing app installs (S7)..."
+# /Applications holds installed bundles (only the desktop may write there,
+# SIP_PROT_ADMIN); /Library/Logs holds install.log. The desktop trusts the
+# package signing keys in /System/Library/Keys/packages: the release keys
+# committed in config/package-keys/*.pub. NEOLYX_TEST_PACKAGES=DIR also
+# trusts DIR/*.pub and puts DIR/*.nxpkg in /Users/Shared (test images only;
+# scripts/make_test_packages.sh makes such a folder with throwaway keys).
+for dir in /Applications /Library /Library/Logs /System/Library /System/Library/Keys /System/Library/Keys/packages; do
+    if ! mdir -i neolyx_new.img "::$dir" >/dev/null 2>&1 && ! mmd -i neolyx_new.img "::$dir"; then
+        echo "[ERROR] cannot create $dir in the image"
+        rm -f neolyx_new.img
+        exit 1
+    fi
+done
+for key in config/package-keys/*.pub; do
+    [ -f "$key" ] || continue
+    mcopy -i neolyx_new.img "$key" "::/System/Library/Keys/packages/$(basename "$key")" \
+        || { echo "[ERROR] cannot copy $key"; rm -f neolyx_new.img; exit 1; }
+    echo "  ✓ trusted key $(basename "$key")"
+done
+if [ -n "${NEOLYX_TEST_PACKAGES:-}" ]; then
+    [ -d "$NEOLYX_TEST_PACKAGES" ] || { echo "[ERROR] NEOLYX_TEST_PACKAGES=$NEOLYX_TEST_PACKAGES is not a folder"; rm -f neolyx_new.img; exit 1; }
+    echo "  ! TEST IMAGE: trusting the test keys in $NEOLYX_TEST_PACKAGES"
+    for key in "$NEOLYX_TEST_PACKAGES"/*.pub; do
+        [ -f "$key" ] || continue
+        mcopy -i neolyx_new.img "$key" "::/System/Library/Keys/packages/$(basename "$key")" \
+            || { echo "[ERROR] cannot copy $key"; rm -f neolyx_new.img; exit 1; }
+        echo "  ✓ test key $(basename "$key")"
+    done
+    for pkg in "$NEOLYX_TEST_PACKAGES"/*.nxpkg; do
+        [ -f "$pkg" ] || continue
+        mcopy -i neolyx_new.img "$pkg" "::/Users/Shared/$(basename "$pkg")" \
+            || { echo "[ERROR] cannot copy $pkg"; rm -f neolyx_new.img; exit 1; }
+        echo "  ✓ /Users/Shared/$(basename "$pkg")"
+    done
+fi
+
 echo "[IMG] Creating installation marker..."
 echo "NeolyxOS Installed" | mcopy -i neolyx_new.img - ::/INSTALLED.MRK
 

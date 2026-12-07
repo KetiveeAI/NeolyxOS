@@ -99,6 +99,9 @@ AREA_INSTALL_SRC  = shell/app_install.c ../sdk/nxpkg/nxpkg.c ../sdk/nxpkg/nxmani
                     ../sdk/nxpkg/nxsign.c ../sdk/nxpkg/nxinstall.c \
                     ../lib/nxcrypto/src/ed25519.c ../lib/nxcrypto/src/fe25519.c ../lib/nxcrypto/src/sha256.c \
                     ../lib/nxcrypto/src/sha512.c ../lib/nxcrypto/src/util.c
+# lib/nxcrypto and NXCanvas both define nxc_status_str; the desktop uses
+# NXCanvas's, so nxcrypto's is renamed in this build (nothing here calls it).
+../lib/nxcrypto/src/util.o: CFLAGS += -Dnxc_status_str=nxcrypto_status_str
 
 SHELL_SRC += $(AREA_SHARED_SRC) $(AREA_GLASS_SRC) $(AREA_SETTINGS_SRC) $(AREA_FONTS_SRC) \
              $(AREA_SETUP_SRC) $(AREA_DOCK_SRC) $(AREA_NET_SRC) $(AREA_TASKMGR_SRC) \

@@ -475,6 +475,12 @@ int nxbus_unhandle(nxbus_conn_t *c, const char *verb, const char *pattern) {
     return handle_req(c, NXB_OP_UNHANDLE, verb, pattern);
 }
 
+static int streq_install(const char *verb) {
+    const char *w = NXB_VERB_INSTALL;
+    while (*verb && *verb == *w) { verb++; w++; }
+    return *verb == *w;
+}
+
 int nxbus_invoke(nxbus_conn_t *c, const char *verb, const char *mime, const char *path) {
     nxb_invoke_t q;
     bz(&q, sizeof(q));
@@ -484,7 +490,10 @@ int nxbus_invoke(nxbus_conn_t *c, const char *verb, const char *mime, const char
     nxb_ok_t ok;
     int r = request(c, NXB_OP_INVOKE, &q, sizeof(q), NXB_OP_OK, sizeof(ok), &ok, 0);
     if (r != 0) return r;
-    if (ok.value != NXB_INVOKED_APP && ok.value != NXB_INVOKED_SHELL) return -NXB_EPROTO;
+    if (ok.value != NXB_INVOKED_APP && ok.value != NXB_INVOKED_SHELL && ok.value != NXB_INVOKED_SYSTEM)
+        return -NXB_EPROTO;
+    /* Only the system installer answers "install", and only it says SYSTEM */
+    if ((ok.value == NXB_INVOKED_SYSTEM) != streq_install(verb)) return -NXB_EPROTO;
     return (int)ok.value;
 }
 

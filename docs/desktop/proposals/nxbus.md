@@ -30,7 +30,7 @@ structs with size asserts, every message at most 1024 bytes, the kernel's
 | Client library (freestanding, no libc, no allocation) | `sdk/nxbus/nxbus.c`, `make -C sdk/nxbus` |
 | Pure checks, tables, built-in policy | `desktop/shell/nxbus/nxbus_check.c` |
 | Broker (accept, requests, queues, delivery) | `desktop/shell/nxbus/nxbus_broker.c` |
-| Desktop hooks (identity, App Permissions, "open" fallback) | `desktop/shell/nxbus/nxbus_desktop.c` |
+| Desktop hooks (identity, App Permissions, "open" fallback, "install") | `desktop/shell/nxbus/nxbus_desktop.c` |
 
 The desktop starts the broker right after the window server and polls it once
 per frame loop iteration, so a request waits at most one frame tick (16 ms).
@@ -81,6 +81,16 @@ longest name it lies under, and only that service's owner may publish on it.
 - **Invoke "open" with no handler** follows the window protocol's SHELL_OPEN
   rules: the caller must own the focused window and have "Open other apps and
   files".
+- **Invoke "install"** (verb reserved for the system: no app can HANDLE it)
+  goes to the desktop's installer, never to an app. The path must be an
+  absolute `.nxpkg` path; App Permissions gate it as "Talk to other apps".
+  The desktop verifies the package and its signature, then asks the user in
+  a dialog the caller cannot answer (apps cannot send input to the desktop).
+  The reply is `NXB_INVOKED_SYSTEM` when the dialog is shown;
+  `-NXB_EAGAIN` while another install waits for an answer, `-NXB_EPERM` when
+  the package is refused (the desktop shows and logs why), `-NXB_ENOENT`
+  for a missing file. See `System/Library/Specs/nxpkg.md`, "Installing on
+  NeolyxOS".
 - **Events of private services** reach only system processes and the same
   identified app (`nxb_event_visible`).
 - **Links** are plain channels between two apps; each side must check what it

@@ -776,6 +776,25 @@ int app_drawer_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
         }
     }
     
+    /* Page dots (drawn 16 px above the bottom edge, 14 px apart): a click
+     * near one shows that page, so apps past the first page can be reached
+     * with the pointer too */
+    if ((buttons & 0x01) && g_drawer.total_pages > 1) {
+        int32_t dot_y = g_drawer.drawer_y + (int32_t)g_drawer.drawer_height - 16;
+        int32_t first_x = g_drawer.drawer_x +
+                          ((int32_t)g_drawer.drawer_width - (int32_t)g_drawer.total_pages * 14) / 2 + 7;
+        if (y >= dot_y - 10 && y <= dot_y + 10) {
+            for (uint32_t pg = 0; pg < g_drawer.total_pages && pg < APP_DRAWER_PAGE_DOTS; pg++) {
+                int32_t cx = first_x + (int32_t)pg * 14;
+                if (x >= cx - 7 && x < cx + 7) {
+                    g_drawer.current_page = pg;
+                    g_drawer.hover_index = -1;
+                    return 1;
+                }
+            }
+        }
+    }
+
     /* Check category tabs click */
     if (buttons & 0x01) {
         int32_t tab_x = g_drawer.drawer_x + 40;
@@ -798,6 +817,14 @@ int app_drawer_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
     return 1;  /* Always consume when drawer is open */
 }
 
+/* Show the page that holds the keyboard selection */
+static void drawer_follow_selection(void) {
+    uint32_t per_page = APP_DRAWER_COLS * APP_DRAWER_ROWS;
+    if (g_drawer.selected_index < 0) return;
+    uint32_t pg = (uint32_t)g_drawer.selected_index / per_page;
+    if (pg < g_drawer.total_pages) g_drawer.current_page = pg;
+}
+
 int app_drawer_handle_key(uint8_t scancode, uint8_t pressed) {
     if (!g_drawer.visible) return 0;
     
@@ -813,24 +840,28 @@ int app_drawer_handle_key(uint8_t scancode, uint8_t pressed) {
     if (scancode == 0x48) {  /* Up */
         if (g_drawer.selected_index >= APP_DRAWER_COLS) {
             g_drawer.selected_index -= APP_DRAWER_COLS;
+            drawer_follow_selection();
         }
         return 1;
     }
     if (scancode == 0x50) {  /* Down */
         if (g_drawer.selected_index + APP_DRAWER_COLS < (int32_t)g_drawer.filtered_count) {
             g_drawer.selected_index += APP_DRAWER_COLS;
+            drawer_follow_selection();
         }
         return 1;
     }
     if (scancode == 0x4B) {  /* Left */
         if (g_drawer.selected_index > 0) {
             g_drawer.selected_index--;
+            drawer_follow_selection();
         }
         return 1;
     }
     if (scancode == 0x4D) {  /* Right */
         if (g_drawer.selected_index < (int32_t)g_drawer.filtered_count - 1) {
             g_drawer.selected_index++;
+            drawer_follow_selection();
         }
         return 1;
     }

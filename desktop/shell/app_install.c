@@ -263,8 +263,14 @@ static void ai_load_keys(void) {
         char text[NXSIGN_KEY_TEXT_MAX];
         long n = fs_read(0, path, (uint8_t *)text, sizeof(text));
         uint8_t pub[NXSIGN_KEY_LEN];
+        /* The key's name, as the dialog and the log show it: the file name
+         * without ".pub" */
+        char name[NXSIGN_NAME_MAX];
+        ai_copy(name, (int)sizeof(name), e->name);
+        int nl = ai_len(name);
+        if (nl > 4 && ai_ends_with_ci(name, ".pub")) name[nl - 4] = '\0';
         if (n <= 0 || nxsign_parse_public(text, (size_t)n, pub) != NXSIGN_OK ||
-            nxsign_key_init(&g_ai.keys[g_ai.key_count], pub, e->name) != NXSIGN_OK) {
+            nxsign_key_init(&g_ai.keys[g_ai.key_count], pub, name) != NXSIGN_OK) {
             ai_log2("ignored a malformed key file: ", path);
             continue;
         }
@@ -335,8 +341,9 @@ int app_install_request(const char *path, const char *requester) {
     if (nxapp_check_package(g_ai.buf, g_ai.len, &pkg, &g_ai.manifest, why) != NXAPP_OK) {
         ai_log2("refused: ", why);
         char msg[AI_TEXT_MAX];
-        ai_copy(msg, (int)sizeof(msg), "This package is damaged or not a NeolyxOS app, so it was not installed. ");
+        ai_copy(msg, (int)sizeof(msg), "This package is damaged or not a NeolyxOS app, so it was not installed (");
         ai_cat(msg, (int)sizeof(msg), why);
+        ai_cat(msg, (int)sizeof(msg), ").");
         ai_show_result("Cannot Install", msg);
         return AI_ERR_PERM;
     }
