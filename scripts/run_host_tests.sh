@@ -74,8 +74,9 @@ KNOWN=(acpi_power_test ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_tes
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
+#   nxhttp_*  lib/nxhttp "make test" (ASan and UBSan, links nxtls and nxcrypto)
 #   libc_*    sdk/libc "make check-host" (tests/host/libc.mk)
-SUITE_PREFIXES=(crypto_ libc_)
+SUITE_PREFIXES=(crypto_ libc_ nxhttp_)
 
 # Every tests/host/*.c must be known here
 for f in tests/host/*.c; do
@@ -184,6 +185,9 @@ run_suite() {
 # Wycheproof vectors are fetched once (tests/host/crypto_fetch_vectors.sh).
 run_suite nxcrypto_tests -C lib/nxcrypto test
 run_suite nxtls_tests -C lib/nxtls test
+# HTTP/1.1 client: canned server answers (truncated, oversized, malformed
+# chunked, redirect loops, https -> http), timeouts on a virtual clock
+run_suite nxhttp_tests -C lib/nxhttp test
 # The constant-time check needs Valgrind; say so when it is missing.
 if command -v valgrind > /dev/null 2>&1; then
     run_suite nxcrypto_ct_test -C lib/nxcrypto ct-test
