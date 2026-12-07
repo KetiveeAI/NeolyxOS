@@ -9,7 +9,13 @@ PKIDIR is the folder gen_pki.sh wrote (chain.pem, server.key); the
 Makefile puts it in tests/userland/tlstest/build/pki.
 
 Every request gets "HTTP/1.1 200 OK" with a short body, then the server
-sends close_notify and closes. TLS 1.3 only, ALPN http/1.1.
+sends close_notify and closes. TLS 1.3 only, ALPN http/1.1. A few paths
+answer differently, for the nxhttp checks in tlstest:
+  /chunked    the body in chunked transfer coding
+  /redirect   302 to /
+  /down       302 to http://10.0.2.2:8080/ (nxhttp must refuse it)
+  /cut        a body delimited by the end of the connection, and TCP
+              closed without close_notify (nxhttp must call it truncated)
 """
 import argparse
 import os
@@ -31,11 +37,24 @@ def handle(conn: ssl.SSLSocket, addr) -> None:
                 return
             data += chunk
         line = data.split(b"\r\n", 1)[0].decode("latin-1", "replace")
-        resp = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
-                + str(len(BODY)).encode() + b"\r\nConnection: close\r\n\r\n" + BODY)
-        conn.sendall(resp)
+        parts = line.split(" ")
+        path = parts[1] if len(parts) == 3 else "/"
         print(f"tls_server: {addr[0]} {line!r} alpn={conn.selected_alpn_protocol()} "
               f"{conn.version()} {conn.cipher()[0]}", flush=True)
+        if path == "/cut":
+            conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npartial body")
+            return  # close without close_notify
+        if path == "/chunked":
+            resp = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    + b"".join(b"%x\r\n%s\r\n" % (len(p), p) for p in (BODY[:10], BODY[10:]))
+                    + b"0\r\n\r\n")
+        elif path in ("/redirect", "/down"):
+            loc = b"/" if path == "/redirect" else b"http://10.0.2.2:8080/"
+            resp = b"HTTP/1.1 302 Found\r\nLocation: " + loc + b"\r\nContent-Length: 0\r\n\r\n"
+        else:
+            resp = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+                    + str(len(BODY)).encode() + b"\r\nConnection: close\r\n\r\n" + BODY)
+        conn.sendall(resp)
         conn.unwrap()
     except (OSError, ssl.SSLError) as e:
         print(f"tls_server: {addr[0]}: {e}", flush=True)

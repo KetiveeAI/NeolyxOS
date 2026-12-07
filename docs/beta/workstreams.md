@@ -18,7 +18,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S3 | Kernel process, file and terminal syscalls | In progress | #49 | #58 | PR 1 (mmap, fstat, dup, pipe) by 2026-11-10; proposal approved |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | | Core headers and link flags by 2026-11-12 |
 | S5 | Shell, commands and Terminal | Not started | | | Wave 2: shell parser with host tests |
-| S6 | Crypto, TLS 1.3 and HTTP | In progress | | #52, #53, #54, #56, #57 | X.509 and TLS 1.3 client |
+| S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66 | nxhttp (`lib/nxhttp`) | Root store on the image: owner decision D5 (nxhttp takes the roots from the caller) |
 | S7 | Signed packages and app store | Not started | | | Wave 2: NPA v2 format and host signing tools |
 | S8 | USB input and storage | Paused | | | Owner decides around 2026-12-01 (VM-only testing until then) |
 | S9 | Platform and boot | In progress | #50 | | RAM above 4 GB, from-scratch loader, shutdown and flush |
@@ -32,7 +32,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | C library (stdio, stdlib, string, time) | S4 | In progress |
 | mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress |
 | Userspace shell in Terminal (PTY) | S3, S5 | Not started |
-| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress |
+| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` in review (host test, `tlstest` in QEMU 2026-12-07); no root store on the image (D5) |
 | Signed packages, real store client, Store app | S7 | Not started |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files) |
 | Only the window server may touch the screen and global input | S1 | In progress |

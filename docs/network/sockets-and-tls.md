@@ -217,6 +217,51 @@ browser can connect non-blocking, wait for `NX_POLL_OUT`, then run the
 handshake; while one handshake runs, other sockets wait. The connection
 needs the current time (`rtc.unix`, 132) for certificate validity.
 
+## HTTP: `lib/nxhttp`
+
+`lib/nxhttp` is the HTTP/1.1 client on top of everything above
+(`lib/nxhttp/README.md`). One call does the whole request:
+`nxh_request_run()` resolves the host, connects, runs the TLS handshake
+for https, sends the request, reads the response, follows redirects and
+closes the connection.
+
+Its NeolyxOS platform (`nxhttp/neolyx.h`) uses the calls above this way:
+
+- `net.resolve` finds the addresses.
+- `connect` is non-blocking (`NX_SO_NONBLOCK_CONNECT`) and finished with
+  `sock.poll`.
+- send and recv wait in `sock.poll`. The socket's own send and receive
+  timeouts are 0, so no call blocks past the request's connect, I/O or
+  total time limit. That includes the TLS handshake.
+
+The library checks every server byte against a limit:
+
+- header bytes and header count
+- Content-Length and chunk sizes
+- the body limit
+
+It refuses redirects from https to http, and sends Authorization and
+Cookie only to the original origin.
+
+The caller passes the trust store, as with nxtls (D5).
+
+```c
+static nxh_client client;   /* about 150 KiB, holds the nxt_tls_conn */
+nxh_platform plat;
+nxh_neolyx nx;
+nxh_platform_neolyx(&plat, &nx);
+nxh_client_init(&client, &plat);
+nxh_options opt = { .roots = &store, .body_buf = buf, .body_cap = sizeof buf };
+nxh_request rq = { NXH_GET, "https://example.com/", NULL, 0, NULL, 0 };
+int rc = nxh_request_run(&client, &rq, &opt, &resp);   /* nxh_err_str(rc) */
+```
+
+**Left out:**
+- HTTP/2, cookies, caching, proxies and keep-alive.
+- IDN/punycode: Unicode host names are refused.
+- Non-blocking requests: the call blocks its thread until the request
+  ends or a timeout fires.
+
 ## Mapping for Zepra's `zepra::os` net layer
 
 Zepra's `source/platform/include/zepra/os/net.h` (branch
@@ -248,6 +293,9 @@ the C libraries. Link `lib/nxtls/build/libnxtls.a` and
 `lib/nxcrypto/build/libnxcrypto.a` (built freestanding with
 `-mgeneral-regs-only`, so they are safe in any NeolyxOS process).
 
+**HTTP.** Zepra can use `lib/nxhttp` (above) for plain fetches, or keep
+its own HTTP layer and use only the socket and TLS calls.
+
 **Limits Zepra should plan for:** TLS 1.3 with X25519 only (a server
 that insists on TLS 1.2, or on a P-256-only key exchange, fails with
 `NXT_TLS_ERR_PROTOCOL_VERSION` or `NXT_TLS_ERR_HANDSHAKE_FAILURE`), IPv4
@@ -265,6 +313,22 @@ user networking, KVM, 2026-11-30:
   without its root; HTTPS GETs to example.com, www.google.com,
   www.cloudflare.com and letsencrypt.org (ALPN http/1.1, handshakes of
   14 to 93 ms, up to 264 KB read).
+
+`scripts/qemu_run.sh --run tlstest:300`, KVM, 2026-12-07, with the
+nxhttp step: every earlier check passes, plus nxhttp on the NeolyxOS
+platform.
+
+Against the local server, all as expected:
+- a GET and a chunked body
+- one redirect followed
+- a redirect to http refused
+- a body cut without close_notify reported as truncated
+- an empty trust store refused as unknown issuer
+
+Real sites:
+- https://example.com/ and http://example.com/: status 200
+- https://google.com/: a 301 to www.google.com, followed, then 200
+  (91 KB in 660 ms)
 
 Host side for the local checks (they report SKIP without it):
 

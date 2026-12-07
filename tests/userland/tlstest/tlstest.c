@@ -17,6 +17,12 @@
  *   4. Real sites over the internet: example.com, www.google.com,
  *      www.cloudflare.com, letsencrypt.org - handshake, GET /, status
  *      line, close_notify.
+ *   5. lib/nxhttp on the NeolyxOS platform (nxhttp/neolyx.h: non-blocking
+ *      connect, sock.poll, net.resolve, random.get): against the local
+ *      server a GET, a chunked body, a redirect, a refused https -> http
+ *      redirect, a body cut without close_notify (truncated), and an empty
+ *      trust store; then https://example.com/, http://example.com/ and
+ *      https://google.com/ (a redirect to www.google.com).
  *
  * Results go to the serial log as "[TLSTEST] PASS/FAIL/SKIP ...", ending
  * with "[TLSTEST] RESULT: PASS" when every required check passed.
@@ -36,6 +42,9 @@
 #include "nxtls/roots.h"
 #include "nxtls/tls.h"
 #include "nxtls/x509.h"
+
+#include "nxhttp/http.h"
+#include "nxhttp/neolyx.h"
 
 #include "roots_blob.h"     /* generated: ROOTS_BLOB, ROOTS_SOURCES */
 
@@ -322,10 +331,12 @@ static int load_roots(void) {
 }
 
 static const uint8_t QEMU_HOST[4] = { 10, 0, 2, 2 };
+static int g_local_up;
 
 static void check_local_server(void) {
     static fetch_result res;
     fetch("10.0.2.2", QEMU_HOST, 8443, &g_store, &res);
+    g_local_up = res.sock_rc != -ECONNREFUSED;
     if (res.sock_rc == -ECONNREFUSED) {
         out_str("[TLSTEST] SKIP local server: nothing listens on 10.0.2.2:8443 "
                 "(tests/userland/tlstest/tls_server.py build/pki)");
@@ -370,6 +381,118 @@ static void check_site(const char *host) {
     report_fetch("site", host, &res, 1);
 }
 
+/* ============ nxhttp ============ */
+
+static nxh_client g_http;           /* ~150 KiB: static */
+static nxh_response g_hresp;
+static nxh_neolyx g_nx;
+static uint8_t g_hbody[4096];
+static uint64_t g_sink_bytes;
+
+static int count_sink(void *ctx, const uint8_t *d, size_t n) {
+    (void)ctx;
+    (void)d;
+    g_sink_bytes += n;
+    return 0;
+}
+
+static void http_log(void *ctx, const char *line) {
+    (void)ctx;
+    out_str("[TLSTEST]   ");
+    out_str(line);
+    flush();
+}
+
+/* GET url with nxhttp; small bodies land in g_hbody, large ones are counted. */
+static int http_get(const char *url, const nxt_trust_store *roots, int stream, uint64_t *ms) {
+    static nxh_options o;
+    uint8_t *z = (uint8_t *)&o;
+    for (uint32_t i = 0; i < sizeof(o); i++) z[i] = 0;
+    o.roots = roots;
+    o.connect_timeout_ms = 10000;
+    o.io_timeout_ms = 10000;
+    o.total_timeout_ms = 30000;
+    o.log = http_log;
+    if (stream) {
+        o.body_fn = count_sink;
+        o.max_body = 8u << 20;
+    } else {
+        o.body_buf = g_hbody;
+        o.body_cap = sizeof(g_hbody);
+    }
+    g_sink_bytes = 0;
+    nxh_request rq = { NXH_GET, url, 0, 0, 0, 0 };
+    uint64_t t0 = now_ms();
+    int rc = nxh_request_run(&g_http, &rq, &o, &g_hresp);
+    if (ms) *ms = now_ms() - t0;
+    return rc;
+}
+
+static int body_eq(const char *s) {
+    int n = str_len(s);
+    if (g_hresp.body_len != (uint64_t)n) return 0;
+    for (int i = 0; i < n; i++) if (g_hbody[i] != (uint8_t)s[i]) return 0;
+    return 1;
+}
+
+static void report_http(int ok, const char *what, int rc, uint64_t ms) {
+    verdict(ok, 1);
+    out_str("nxhttp "); out_str(what); out_str(": "); out_str(nxh_err_str(rc));
+    out_str(", status "); out_dec(g_hresp.status);
+    out_str(", "); out_dec((int64_t)(g_hresp.body_len)); out_str(" bytes, ");
+    out_dec(g_hresp.redirects); out_str(" redirects, ");
+    out_dec((int64_t)ms); out_str(" ms");
+    if (rc == NXH_ERR_TLS) {
+        out_str(" (TLS "); out_str(nxt_tls_err_str(g_hresp.tls_rc));
+        out_str(", certificate "); out_str(nxt_x509_err_str(g_hresp.tls_info.cert_error)); out_str(")");
+    }
+    if (g_nx.last_errno) { out_str(", last errno "); out_dec(g_nx.last_errno); }
+    flush();
+}
+
+static void check_nxhttp(void) {
+    static const char BODY[] = "hello from the NeolyxOS tlstest server\n";
+    nxh_platform plat;
+    nxh_platform_neolyx(&plat, &g_nx);
+    int rc = nxh_client_init(&g_http, &plat);
+    verdict(rc == NXH_OK, 1);
+    out_str("nxhttp client init: "); out_str(nxh_err_str(rc));
+    flush();
+    if (rc != NXH_OK) return;
+    uint64_t ms;
+
+    if (g_local_up) {
+        rc = http_get("https://10.0.2.2:8443/", &g_store, 0, &ms);
+        report_http(rc == NXH_OK && g_hresp.status == 200 && body_eq(BODY) && g_hresp.tls &&
+                    g_hresp.tls_info.alpn[0] == 'h', "local GET", rc, ms);
+        rc = http_get("https://10.0.2.2:8443/chunked", &g_store, 0, &ms);
+        report_http(rc == NXH_OK && g_hresp.status == 200 && body_eq(BODY), "local chunked", rc, ms);
+        rc = http_get("https://10.0.2.2:8443/redirect", &g_store, 0, &ms);
+        report_http(rc == NXH_OK && g_hresp.status == 200 && g_hresp.redirects == 1 && body_eq(BODY),
+                    "local redirect", rc, ms);
+        rc = http_get("https://10.0.2.2:8443/down", &g_store, 0, &ms);
+        report_http(rc == NXH_ERR_REDIRECT_DOWNGRADE, "local https->http refused", rc, ms);
+        rc = http_get("https://10.0.2.2:8443/cut", &g_store, 0, &ms);
+        report_http(rc == NXH_ERR_TRUNCATED, "local cut without close_notify", rc, ms);
+        static const nxt_trust_store empty = { 0, 0 };
+        rc = http_get("https://10.0.2.2:8443/", &empty, 0, &ms);
+        report_http(rc == NXH_ERR_TLS && g_hresp.tls_rc == NXT_TLS_ERR_CERTIFICATE &&
+                    g_hresp.tls_info.cert_error == NXT_X509_ERR_UNKNOWN_ISSUER,
+                    "local untrusted root refused", rc, ms);
+    } else {
+        out_str("[TLSTEST] SKIP nxhttp local checks: no server on 10.0.2.2:8443");
+        flush();
+    }
+
+    rc = http_get("https://example.com/", &g_store, 1, &ms);
+    report_http(rc == NXH_OK && g_hresp.status == 200 && g_sink_bytes > 0, "https://example.com/", rc, ms);
+    rc = http_get("http://example.com/", &g_store, 1, &ms);
+    report_http(rc == NXH_OK && g_hresp.status == 200 && g_sink_bytes > 0, "http://example.com/", rc, ms);
+    rc = http_get("https://google.com/", &g_store, 1, &ms);
+    report_http(rc == NXH_OK && g_hresp.redirects >= 1 && g_hresp.status == 200 && g_sink_bytes > 0,
+                "https://google.com/", rc, ms);
+}
+
 void _start(void) {
     out_str("[TLSTEST] start");
     flush();
@@ -381,6 +504,7 @@ void _start(void) {
         check_site("www.google.com");
         check_site("www.cloudflare.com");
         check_site("letsencrypt.org");
+        check_nxhttp();
     }
 
     out_str(g_fail ? "[TLSTEST] RESULT: FAIL" : "[TLSTEST] RESULT: PASS");
