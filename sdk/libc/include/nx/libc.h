@@ -36,10 +36,13 @@ typedef struct {
     size_t peak_heap_bytes; /* highest heap_bytes seen */
 } nxc_heap_stats_t;
 
-/* Fills *out. 0, or -1 (errno EINVAL) when out is NULL. */
+/* Fills *out. 0, or -1 (errno EINVAL) when out is NULL. Covers the brk
+ * heap only: blocks of 256 KB or more that got their own mapping (mmap)
+ * are not counted here. */
 int nxc_heap_stats(nxc_heap_stats_t *out);
 
 /* Walks the whole heap and checks every header and free-list link.
+ * Also checks the list of mapped (mmap) blocks.
  * 0 if consistent; otherwise logs the first problem and returns -1. */
 int nxc_heap_check(void);
 

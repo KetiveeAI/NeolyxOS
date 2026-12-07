@@ -37,6 +37,7 @@
 #include "fs/vfs.h"
 #include "core/panic.h"
 #include "core/nx_handle.h"
+#include "core/nx_mmap.h"
 
 /* ============ External Dependencies ============ */
 
@@ -233,6 +234,7 @@ static void free_process(process_t *proc) {
     release_stacks(proc);
     nx_fd_free_table(proc); /* closes anything a failed creation path left */
     nx_ipc_release(proc);   /* no-op unless a creation path failed late */
+    nx_mmap_release(proc);  /* the frames go with the address space below */
     if (proc->as) {
         addrspace_destroy(proc->as);
         proc->as = NULL;
@@ -892,6 +894,10 @@ static void terminate(process_t *proc, int exit_code) {
      * once no other process holds them. Must run before addrspace_destroy. */
     nx_ipc_release(proc);
 
+    /* mmap bookkeeping; the mapped frames are freed with the address
+     * space below */
+    nx_mmap_release(proc);
+
     scheduler_remove(proc);
     if (proc->state == PROC_STATE_SLEEPING && sleeping_count) sleeping_count--;
     proc->state = PROC_STATE_ZOMBIE;
@@ -1249,6 +1255,7 @@ int process_exec(const char *path, char *const argv[], char *const envp[]) {
     /* exec starts the new program with no handles and no mappings, and
      * without the fds marked close-on-exec */
     nx_ipc_release(self);
+    nx_mmap_release(self);      /* frames go with the old address space */
     nx_fd_close_on_exec(self);
 
     addrspace_t *old = self->as;

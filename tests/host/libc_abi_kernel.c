@@ -14,6 +14,7 @@
 #include "core/process.h"
 #include "core/nx_ipc.h"
 #include "core/nx_mem.h"
+#include "core/nx_file.h"
 #include "core/nx_net.h"
 #include "core/nx_fb.h"
 #include "fs/vfs.h"

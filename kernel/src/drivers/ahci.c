@@ -10,6 +10,8 @@
 #include "storage/write_guard.h"
 #include "mm/kheap.h"
 #include "mm/pmm.h"
+#include "drivers/ahci_cmd.h"
+#include "drivers/pit.h"
 
 /* ============ External Dependencies ============ */
 
@@ -167,28 +169,237 @@ static void ahci_port_rebase(int port_num) {
 
 /* ============ Command Execution ============ */
 
-static int ahci_find_slot(hba_port_t *port) {
-    uint32_t slots = port->sact | port->ci;
-    for (int i = 0; i < 32; i++) {
-        if (!(slots & (1 << i))) return i;
-    }
-    return -1;
+/*
+ * Every command uses slot 0: the port has one command table (set up in
+ * ahci_port_rebase for slot 0 only) and commands are issued one at a time.
+ * port_busy guards against a second command entering while one is running
+ * (for example from an interrupt path); port_down marks a port whose reset
+ * failed, so later commands fail at once instead of waiting out a timeout.
+ */
+#define AHCI_SLOT       0u
+#define AHCI_SLOT_MASK  (1u << AHCI_SLOT)
+
+static volatile uint8_t port_busy[AHCI_MAX_PORTS];
+static uint8_t port_down[AHCI_MAX_PORTS];
+static uint32_t ahci_timeouts;      /* commands that timed out since boot */
+static uint32_t ahci_dev_errors;    /* commands the drive or HBA failed */
+
+#ifdef AHCI_FAULT_TIMEOUT_WRITE
+/*
+ * Fault injection (test builds only; off unless the kernel is built with
+ * -DAHCI_FAULT_TIMEOUT_WRITE=N): the Nth write command after boot is
+ * issued to the drive but treated as if it never completed, so the real
+ * timeout, port recovery and error paths up through FAT and the VFS run.
+ */
+static uint32_t fault_write_seq;
+#endif
+
+static void serial_dec32(uint32_t v) {
+    char buf[11];
+    int i = 0;
+    if (v == 0) { serial_putc('0'); return; }
+    while (v && i < 10) { buf[i++] = (char)('0' + v % 10); v /= 10; }
+    while (i--) serial_putc(buf[i]);
 }
 
+static void ahci_log_failure(int port_num, const char *what, uint64_t lba,
+                             int rc, hba_port_t *port) {
+    serial_puts("[AHCI] ERROR: port ");
+    serial_dec32((uint32_t)port_num);
+    serial_puts(" ");
+    serial_puts(what);
+    serial_puts(" lba ");
+    serial_hex((uint32_t)(lba >> 32));
+    serial_puts(":");
+    serial_hex((uint32_t)lba);
+    serial_puts(" failed: ");
+    serial_puts(ahci_err_name(rc));
+    serial_puts(" (is ");
+    serial_hex(port->is);
+    serial_puts(" tfd ");
+    serial_hex(port->tfd);
+    serial_puts(" serr ");
+    serial_hex(port->serr);
+    serial_puts(" ci ");
+    serial_hex(port->ci);
+    serial_puts("); since boot: ");
+    serial_dec32(ahci_timeouts);
+    serial_puts(" timeouts, ");
+    serial_dec32(ahci_dev_errors);
+    serial_puts(" errors\n");
+}
+
+/*
+ * ahci_wait_engine - Wait until (cmd & mask) == 0, bounded.
+ * Returns 0 when the bits cleared, AHCI_ERR_TIMEOUT otherwise.
+ */
+static int ahci_wait_engine(hba_port_t *port, uint32_t mask) {
+    uint64_t start = pit_get_uptime_ms();
+    uint64_t spins = 0;
+    while (port->cmd & mask) {
+        if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
+                                  AHCI_ENGINE_TIMEOUT_MS, AHCI_SPIN_CAP / 10)) {
+            return AHCI_ERR_TIMEOUT;
+        }
+        __asm__ volatile("pause");
+    }
+    return 0;
+}
+
+/*
+ * ahci_port_recover - Put a port back in a known state after a command
+ * timed out or failed (AHCI 1.3.1, 6.2.2.2 software error recovery).
+ *
+ * Clearing PxCMD.ST makes the HBA drop every outstanding command (PxCI
+ * clears), so a late DMA cannot land in a buffer the caller has already
+ * reused. If the drive still reports BSY or DRQ, a COMRESET is sent.
+ * Returns 0 when the port is running again; otherwise marks it down
+ * (later commands fail at once with AHCI_ERR_PORT_DOWN) and returns -1.
+ */
+static int ahci_port_recover(int port_num) {
+    hba_port_t *port = ahci_ports[port_num];
+
+    serial_puts("[AHCI] Recovering port ");
+    serial_dec32((uint32_t)port_num);
+    serial_puts("\n");
+
+    port->cmd &= ~HBA_PORT_CMD_ST;
+    if (ahci_wait_engine(port, HBA_PORT_CMD_CR) != 0) {
+        serial_puts("[AHCI] ERROR: command engine did not stop\n");
+        port_down[port_num] = 1;
+        return -1;
+    }
+
+    port->serr = (uint32_t)-1;  /* write 1 to clear */
+    port->is = (uint32_t)-1;
+
+    if (!ahci_port_ready(port->tfd)) {
+        serial_puts("[AHCI] Drive still busy; sending COMRESET\n");
+        port->sctl = (port->sctl & ~0xFu) | 0x1u;     /* DET = 1: COMRESET */
+        uint64_t start = pit_get_uptime_ms();
+        uint64_t spins = 0;
+        /* Hold COMRESET at least 1 ms (AHCI 10.4.2); bounded by the spin cap */
+        while (!ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins, 2, 200000)) {
+            __asm__ volatile("pause");
+        }
+        port->sctl &= ~0xFu;                            /* DET = 0 */
+        start = pit_get_uptime_ms();
+        spins = 0;
+        while ((port->ssts & 0xFu) != 3u) {
+            if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
+                                      AHCI_READY_TIMEOUT_MS, AHCI_SPIN_CAP / 10)) {
+                serial_puts("[AHCI] ERROR: drive did not come back after COMRESET\n");
+                port_down[port_num] = 1;
+                return -1;
+            }
+            __asm__ volatile("pause");
+        }
+        port->serr = (uint32_t)-1;
+        start = pit_get_uptime_ms();
+        spins = 0;
+        while (!ahci_port_ready(port->tfd)) {
+            if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
+                                      AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP)) {
+                serial_puts("[AHCI] ERROR: drive still busy after COMRESET\n");
+                port_down[port_num] = 1;
+                return -1;
+            }
+            __asm__ volatile("pause");
+        }
+    }
+
+    port->is = (uint32_t)-1;
+    port->cmd |= HBA_PORT_CMD_FRE;
+    port->cmd |= HBA_PORT_CMD_ST;
+    serial_puts("[AHCI] Port ");
+    serial_dec32((uint32_t)port_num);
+    serial_puts(" recovered\n");
+    return 0;
+}
+
+/*
+ * ahci_run_slot0 - Issue the command already built in slot 0 and wait for it.
+ *
+ * @fault: 1 to treat the command as never completing (fault injection)
+ *
+ * Returns AHCI_OK only when PxCI cleared, no error interrupt was raised
+ * and the drive's final status has neither ERR nor DF. Every failure is
+ * logged and leaves the port recovered (or marked down), never with the
+ * command still outstanding.
+ */
+static int ahci_run_slot0(int port_num, const char *what, uint64_t lba, int fault) {
+    hba_port_t *port = ahci_ports[port_num];
+    int rc;
+
+    /* Wait for the port to be ready (BSY and DRQ clear) */
+    uint64_t start = pit_get_uptime_ms();
+    uint64_t spins = 0;
+    while (!ahci_port_ready(port->tfd)) {
+        if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
+                                  AHCI_READY_TIMEOUT_MS, AHCI_SPIN_CAP / 5)) {
+            rc = AHCI_ERR_BUSY;
+            goto fail;
+        }
+        __asm__ volatile("pause");
+    }
+
+    port->is = (uint32_t)-1;           /* clear stale status before issuing */
+    port->ci = AHCI_SLOT_MASK;
+
+    start = pit_get_uptime_ms();
+    spins = 0;
+    for (;;) {
+        uint32_t ci = port->ci;
+        if (fault) ci |= AHCI_SLOT_MASK;
+        rc = ahci_cmd_poll(ci, port->is, port->tfd, AHCI_SLOT_MASK);
+        if (rc != AHCI_POLL_PENDING) break;
+        if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
+                                  AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP)) {
+            rc = AHCI_ERR_TIMEOUT;
+            break;
+        }
+        __asm__ volatile("pause");
+    }
+    if (rc == AHCI_OK) return AHCI_OK;
+
+fail:
+    if (rc == AHCI_ERR_TIMEOUT) ahci_timeouts++;
+    else ahci_dev_errors++;
+    ahci_log_failure(port_num, what, lba, rc, port);
+    (void)ahci_port_recover(port_num);
+    return rc;
+}
+
+/*
+ * ahci_issue_command - Read or write @count sectors at @lba through slot 0.
+ *
+ * @buffer must be physically addressable (identity mapped) and hold
+ * count * 512 bytes. Returns AHCI_OK, or a negative AHCI_ERR_* code; on any
+ * error the buffer contents are undefined and must not be used.
+ */
 static int ahci_issue_command(int port_num, uint64_t lba, uint32_t count, 
                               void *buffer, int write) {
-    if (write && !storage_write_allowed("AHCI", lba, count)) return -1;
-    hba_port_t *port = ahci_ports[port_num];
+    if (!buffer || !ahci_transfer_valid(lba, count)) {
+        serial_puts("[AHCI] ERROR: refused transfer (bad buffer, count or LBA)\n");
+        return AHCI_ERR_INVALID;
+    }
+    if (!cmd_headers[port_num] || !cmd_tables[port_num]) {
+        serial_puts("[AHCI] ERROR: port not set up\n");
+        return AHCI_ERR_INVALID;
+    }
+    if (port_down[port_num]) return AHCI_ERR_PORT_DOWN;
+    if (write && !storage_write_allowed("AHCI", lba, count)) return AHCI_ERR_INVALID;
+    if (port_busy[port_num]) {
+        serial_puts("[AHCI] ERROR: command issued while another is running on the port\n");
+        return AHCI_ERR_BUSY;
+    }
+    port_busy[port_num] = 1;
     
-    port->is = (uint32_t)-1;  /* Clear interrupts */
-    
-    int slot = ahci_find_slot(port);
-    if (slot < 0) return -1;
-    
-    hba_cmd_header_t *hdr = &cmd_headers[port_num][slot];
+    hba_cmd_header_t *hdr = &cmd_headers[port_num][AHCI_SLOT];
     hdr->cfl = sizeof(fis_reg_h2d_t) / 4;
     hdr->write = write ? 1 : 0;
     hdr->prdtl = 1;
+    hdr->prdbc = 0;
     
     hba_cmd_tbl_t *tbl = cmd_tables[port_num];
     ahci_memset(tbl, 0, sizeof(hba_cmd_tbl_t));
@@ -218,27 +429,16 @@ static int ahci_issue_command(int port_num, uint64_t lba, uint32_t count,
     fis->count_low = count & 0xFF;
     fis->count_high = (count >> 8) & 0xFF;
     
-    /* Wait for port ready */
-    int timeout = 100000;
-    while ((port->tfd & 0x88) && timeout--) {
-        __asm__ volatile("pause");
+    int fault = 0;
+#ifdef AHCI_FAULT_TIMEOUT_WRITE
+    if (write && ++fault_write_seq == (uint32_t)(AHCI_FAULT_TIMEOUT_WRITE)) {
+        serial_puts("[AHCI] FAULT INJECTION: treating this write as timed out\n");
+        fault = 1;
     }
-    if (timeout <= 0) return -1;
-    
-    /* Issue command */
-    port->ci = 1 << slot;
-    
-    /* Wait for completion */
-    timeout = 1000000;
-    while (timeout--) {
-        if (!(port->ci & (1 << slot))) break;
-        if (port->is & (1 << 30)) return -1;  /* Error */
-        __asm__ volatile("pause");
-    }
-    
-    if (port->is & (1 << 30)) return -1;
-    
-    return 0;
+#endif
+    int rc = ahci_run_slot0(port_num, write ? "write" : "read", lba, fault);
+    port_busy[port_num] = 0;
+    return rc;
 }
 
 /* ============ Public API ============ */
@@ -355,45 +555,57 @@ int ahci_probe_drives(ahci_drive_t *drives, int max) {
     return count;
 }
 
+/*
+ * ahci_read - Read @count sectors at @lba into @buffer (identity mapped).
+ * Returns 0 on success or a negative AHCI_ERR_* code (all logged); after an
+ * error the buffer holds nothing the caller may use.
+ */
 int ahci_read(int port, uint64_t lba, uint32_t count, void *buffer) {
-    if (!ahci_initialized || port >= AHCI_MAX_PORTS) return -1;
-    if (!ahci_ports[port]) return -1;
+    if (!ahci_initialized || port < 0 || port >= AHCI_MAX_PORTS) return AHCI_ERR_INVALID;
+    if (!ahci_ports[port]) return AHCI_ERR_INVALID;
     
     return ahci_issue_command(port, lba, count, buffer, 0);
 }
 
+/*
+ * ahci_write - Write @count sectors at @lba from @buffer (identity mapped).
+ * Returns 0 only when the drive reported the write complete without error;
+ * otherwise a negative AHCI_ERR_* code (all logged).
+ */
 int ahci_write(int port, uint64_t lba, uint32_t count, const void *buffer) {
-    if (!ahci_initialized || port >= AHCI_MAX_PORTS) return -1;
-    if (!ahci_ports[port]) return -1;
+    if (!ahci_initialized || port < 0 || port >= AHCI_MAX_PORTS) return AHCI_ERR_INVALID;
+    if (!ahci_ports[port]) return AHCI_ERR_INVALID;
     
     return ahci_issue_command(port, lba, count, (void *)buffer, 1);
 }
 
 int ahci_identify(int port, ahci_drive_t *info) {
-    if (!ahci_initialized) return -1;
-    if (!cmd_headers[port] || !cmd_tables[port]) {
+    if (!ahci_initialized || !info || port < 0 || port >= AHCI_MAX_PORTS) return AHCI_ERR_INVALID;
+    if (!ahci_ports[port] || !cmd_headers[port] || !cmd_tables[port]) {
         serial_puts("[AHCI] Port not initialized\n");
-        return -1;
+        return AHCI_ERR_INVALID;
+    }
+    if (port_down[port]) return AHCI_ERR_PORT_DOWN;
+    if (port_busy[port]) {
+        serial_puts("[AHCI] ERROR: IDENTIFY while another command is running\n");
+        return AHCI_ERR_BUSY;
     }
     
     /* Use PMM for DMA buffer (physical address required) */
     uint64_t ident_phys = pmm_alloc_page();
     if (!ident_phys) {
         serial_puts("[AHCI] Failed to allocate identify buffer\n");
-        return -1;
+        return AHCI_ERR_INVALID;
     }
     uint16_t *ident = (uint16_t *)ident_phys;
     ahci_memset(ident, 0, 512);
     
-    hba_port_t *p = ahci_ports[port];
-    
-    /* Clear pending interrupts */
-    p->is = (uint32_t)-1;
-    
-    hba_cmd_header_t *hdr = &cmd_headers[port][0];
+    port_busy[port] = 1;
+    hba_cmd_header_t *hdr = &cmd_headers[port][AHCI_SLOT];
     hdr->cfl = sizeof(fis_reg_h2d_t) / 4;
     hdr->write = 0;
     hdr->prdtl = 1;
+    hdr->prdbc = 0;
     
     hba_cmd_tbl_t *tbl = cmd_tables[port];
     ahci_memset(tbl, 0, sizeof(hba_cmd_tbl_t));
@@ -410,26 +622,11 @@ int ahci_identify(int port, ahci_drive_t *info) {
     fis->c = 1;
     fis->command = ATA_CMD_IDENTIFY;
     
-    /* Issue command */
-    p->ci = 1;
-    
-    /* Wait for completion with timeout */
-    int timeout = 500000;
-    while ((p->ci & 1) && timeout--) {
-        __asm__ volatile("pause");
-    }
-    
-    if (timeout <= 0) {
-        serial_puts("[AHCI] IDENTIFY timeout\n");
+    int rc = ahci_run_slot0(port, "IDENTIFY", 0, 0);
+    port_busy[port] = 0;
+    if (rc != AHCI_OK) {
         pmm_free_page(ident_phys);
-        return -1;
-    }
-    
-    /* Check for errors */
-    if (p->is & (1 << 30)) {
-        serial_puts("[AHCI] IDENTIFY error\n");
-        pmm_free_page(ident_phys);
-        return -1;
+        return rc;
     }
     
     /* Parse identify data */
@@ -481,8 +678,12 @@ int ahci_flush(int port) {
     /* Clear pending interrupts */
     p->is = (uint32_t)-1;
     
-    int slot = ahci_find_slot(p);
-    if (slot < 0) return -1;
+    /* Slot 0 only: it is the one slot with a command table */
+    if (port_down[port] || port_busy[port]) {
+        serial_puts("[AHCI] Flush refused: port down or busy\n");
+        return -1;
+    }
+    int slot = (int)AHCI_SLOT;
     
     hba_cmd_header_t *hdr = &cmd_headers[port][slot];
     hdr->cfl = sizeof(fis_reg_h2d_t) / 4;

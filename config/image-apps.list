@@ -57,6 +57,9 @@ tests/userland/bustest       bustest     /apps/bustest
 # --- NXVideo: plays a built-in Motion JPEG clip in a window (nxvideo/ engine) ---
 tests/userland/nxvideodemo   nxvideodemo /apps/nxvideodemo
 
+# --- S3: anonymous memory (mmap/munmap) ---
+tests/userland/mmaptest    mmaptest    /apps/mmaptest
+
 # --- S5: the userspace shell; Terminal runs it on a PTY (desktop/shell/views/shell_view.c) ---
 tests/userland/nxsh          nxsh        /bin/nxsh
 tests/userland/ptytest       ptytest     /apps/ptytest

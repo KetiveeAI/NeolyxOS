@@ -42,6 +42,11 @@ CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fno-omit-frame-pointer -Wall -W
 	-Isrc/fs \
 	-Isrc/config
 
+# Extra flags for test builds only, empty by default. Example (fault
+# injection, see src/drivers/ahci.c): make KCFLAGS=-DAHCI_FAULT_TIMEOUT_WRITE=1
+KCFLAGS ?=
+CFLAGS += $(KCFLAGS)
+
 LDFLAGS = -T linker.ld -static
 
 # Entry point (MUST BE FIRST!)
@@ -72,6 +77,7 @@ obj-y += heap.o
 obj-y += pmm.o
 obj-y += vmm.o
 obj-y += addrspace.o
+obj-y += mmap_area.o
 
 # System calls and process management
 obj-y += syscall.o
@@ -79,6 +85,7 @@ obj-y += nx_syscall.o
 obj-y += nx_handle.o
 obj-y += nx_shm.o
 obj-y += nx_mem.o
+obj-y += nx_mmap.o
 obj-y += nx_chan.o
 obj-y += nx_fb.o
 obj-y += process.o
@@ -293,6 +300,9 @@ pmm.o: src/mm/pmm.c
 addrspace.o: src/mm/addrspace.c include/mm/addrspace.h
 	$(CC) $(CFLAGS) -c src/mm/addrspace.c -o addrspace.o
 
+mmap_area.o: src/mm/mmap_area.c include/mm/mmap_area.h
+	$(CC) $(CFLAGS) -c src/mm/mmap_area.c -o mmap_area.o
+
 vmm.o: src/mm/vmm.c
 	$(CC) $(CFLAGS) -c src/mm/vmm.c -o vmm.o
 
@@ -311,6 +321,9 @@ nx_chan.o: src/core/nx_chan.c include/core/nx_handle.h include/core/nx_ipc.h inc
 
 nx_mem.o: src/core/nx_mem.c include/core/nx_mem.h include/core/nx_handle.h include/core/process.h include/mm/pmm.h include/mm/addrspace.h
 	$(CC) $(CFLAGS) -c src/core/nx_mem.c -o nx_mem.o
+
+nx_mmap.o: src/core/nx_mmap.c include/core/nx_mmap.h include/core/nx_file.h include/core/process.h include/mm/addrspace.h include/mm/mmap_area.h
+	$(CC) $(CFLAGS) -c src/core/nx_mmap.c -o nx_mmap.o
 
 nx_fb.o: src/core/nx_fb.c include/drivers/virtio_gpu.h include/core/nx_fb.h include/core/process.h include/core/syscall.h
 	$(CC) $(CFLAGS) -c src/core/nx_fb.c -o nx_fb.o

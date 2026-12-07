@@ -31,6 +31,10 @@ NX_SYSCALL(9,  "wait",    sys_wait_impl,    2, PRIV_USER, 0)
 NX_SYSCALL(10, "brk",     sys_brk_impl,     1, PRIV_USER, 0)
 
 /* --- S3: Kernel process, file and terminal (11-12: mmap, munmap) --- */
+/* Spec: docs/kernel/proposals/beta-process-abi.md section 5, core/nx_file.h.
+ * Handlers in core/nx_mmap.c. */
+NX_SYSCALL(11, "mmap",    sys_mmap_impl,    4, PRIV_USER, 0)
+NX_SYSCALL(12, "munmap",  sys_munmap_impl,  2, PRIV_USER, 0)
 
 /* Process creation (13) - program from disk in a new address space */
 NX_SYSCALL(13, "spawn",   sys_spawn_impl,   3, PRIV_USER, NX_FLAG_AUDIT)

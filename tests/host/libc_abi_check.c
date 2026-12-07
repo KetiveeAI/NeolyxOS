@@ -44,7 +44,7 @@ extern const size_t abi_kernel_syscall_count;
 #define N(x) { NXSYS_##x, #x }
 static const abi_syscall_t libc_syscalls[] = {
     N(ABI_QUERY), N(EXIT), N(SLEEP), N(TIME), N(YIELD), N(GETPID), N(GETPPID), N(FORK),
-    N(EXEC), N(WAIT), N(BRK), N(SPAWN), N(DUP), N(DUP2), N(PIPE), N(SPAWN_EX), N(FD_CTL), N(WAIT_EX), N(OPEN), N(CLOSE), N(READ), N(WRITE), N(SEEK),
+    N(EXEC), N(WAIT), N(BRK), N(MMAP), N(MUNMAP), N(SPAWN), N(DUP), N(DUP2), N(PIPE), N(SPAWN_EX), N(FD_CTL), N(WAIT_EX), N(OPEN), N(CLOSE), N(READ), N(WRITE), N(SEEK),
     N(STAT), N(FSTAT), N(UNLINK), N(READDIR), N(MKDIR), N(RMDIR), N(CHDIR), N(GETCWD), N(RENAME), N(SOCKET),
     N(BIND), N(LISTEN), N(ACCEPT), N(CONNECT), N(SEND), N(RECV), N(CLOSESOCK), N(SOCK_SETOPT),
     N(SOCK_POLL), N(INFO), N(RANDOM_GET), N(NET_RESOLVE), N(PTY_OPEN), N(PTY_SET_SIZE),
