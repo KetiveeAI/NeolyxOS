@@ -15,6 +15,8 @@
 #include "mm/pmm.h"
 #include "mm/addrspace.h"
 #include "core/nx_fdtab.h"
+#include "core/acpi_power.h"
+#include "core/nx_power.h"
 #include "drivers/virtio_gpu.h"
 
 /* ============ External Dependencies ============ */
@@ -57,9 +59,21 @@ static int sc_strlen(const char *s) {
     return len;
 }
 
+/* Copy at most max - 1 characters and always terminate (max > 0) */
 static void sc_strcpy(char *dst, const char *src, int max) {
+    if (!dst || max <= 0) return;
     int i = 0;
-    while (src[i] && i < max - 1) { dst[i] = src[i]; i++; }
+    while (src && src[i] && i < max - 1) { dst[i] = src[i]; i++; }
+    dst[i] = '\0';
+}
+
+/*
+ * sc_zero - Clear a structure before it is filled and copied to user space,
+ * so no byte of it (padding, unused string tails) carries old kernel stack.
+ */
+static void sc_zero(void *p, size_t n) {
+    volatile uint8_t *b = (volatile uint8_t *)p;
+    while (n--) *b++ = 0;
 }
 
 static void serial_hex64(uint64_t v) {
@@ -399,6 +413,7 @@ int64_t sys_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, 
     (void)a2; (void)a3; (void)a4; (void)a5;
     
     sysinfo_t info;
+    sc_zero(&info, sizeof(info));
     sc_strcpy(info.os_name, "NeolyxOS", 32);
     sc_strcpy(info.os_version, "1.0.0", 32);
     sc_strcpy(info.arch, "x86_64", 16);
@@ -418,38 +433,64 @@ int64_t sys_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, 
     return 0;
 }
 
-/* System Control (requires privilege) */
+/* System Control: reboot (100), shutdown (101)
+ * Spec: docs/kernel/proposals/shutdown-flush.md (approved 2026-12-07) */
 
-int64_t sys_reboot_impl(uint64_t cmd, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)cmd; (void)a2; (void)a3; (void)a4; (void)a5;
-    
-    if (!syscall_has_priv(PRIV_SYSTEM)) {
+/* Checks shared by both calls. Returns 0 to go ahead, or -errno. */
+static int64_t power_request_check(const char *what, uint64_t flags) {
+    process_t *proc = process_current();
+    if (!proc || !(proc->flags & PROC_FLAG_SYSTEM)) {
+        serial_puts("[POWER] ");
+        serial_puts(what);
+        serial_puts(" refused: caller is not a system process\n");
         return -EPERM;
     }
-    
-    serial_puts("[SYSCALL] Rebooting system...\n");
-    
-    /* Triple fault to reboot */
-    __asm__ volatile("cli");
-    uint64_t null_idt[2] = {0, 0};
-    __asm__ volatile("lidt %0" : : "m"(null_idt));
-    __asm__ volatile("int $3");
-    
-    while (1) __asm__ volatile("hlt");
+    if (flags & ~(uint64_t)NX_POWER_VALID) {
+        serial_puts("[POWER] ");
+        serial_puts(what);
+        serial_puts(" refused: unknown flags\n");
+        return -EINVAL;
+    }
+    return 0;
 }
 
-int64_t sys_shutdown_impl(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-    
-    if (!syscall_has_priv(PRIV_SYSTEM)) {
-        return -EPERM;
+/* Put every volume on its disk. Returns 0 to go on, -EIO to stop. */
+static int64_t power_flush(const char *what, uint64_t flags) {
+    vfs_sync_report_t rep;
+    int rc = vfs_sync_all(&rep);
+    if (rc == VFS_OK) return 0;
+    serial_puts("[POWER] ");
+    serial_puts(what);
+    if (flags & NX_POWER_FORCE) {
+        serial_puts(": flush FAILED (first: ");
+        serial_puts(rep.first_failed);
+        serial_puts("); going ahead because NX_POWER_FORCE is set\n");
+        return 0;
     }
-    
-    serial_puts("[SYSCALL] Shutting down...\n");
-    
-    /* ACPI shutdown or halt */
-    __asm__ volatile("cli");
-    while (1) __asm__ volatile("hlt");
+    serial_puts(": flush FAILED (first: ");
+    serial_puts(rep.first_failed);
+    serial_puts("); nothing turned off\n");
+    return -EIO;
+}
+
+int64_t sys_reboot_impl(uint64_t flags, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    int64_t rc = power_request_check("restart", flags);
+    if (rc != 0) return rc;
+    serial_puts("[POWER] Restart requested: saving files\n");
+    rc = power_flush("restart", flags);
+    if (rc != 0) return rc;
+    acpi_power_reset();             /* does not return */
+}
+
+int64_t sys_shutdown_impl(uint64_t flags, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    int64_t rc = power_request_check("shut down", flags);
+    if (rc != 0) return rc;
+    serial_puts("[POWER] Shut down requested: saving files\n");
+    rc = power_flush("shut down", flags);
+    if (rc != 0) return rc;
+    acpi_power_off();               /* does not return */
 }
 
 /* ============ NXGame Bridge Syscalls ============ */
@@ -459,6 +500,7 @@ extern int nxgame_init(void);
 extern void *nxgame_session_create(int type, uint32_t caps, void *quotas);
 extern int nxgame_session_destroy(void *session);
 extern const uint32_t g_nxgame_quotas_size;
+extern const uint32_t g_nxgame_buffer_size;
 extern int nxgame_session_start(void *session);
 extern int nxgame_session_stop(void *session);
 extern int nxgame_gpu_acquire(void *session);
@@ -646,8 +688,16 @@ int64_t sys_nxgame_get_buffer_impl(uint64_t handle, uint64_t buf_info_ptr, uint6
         return -ENODEV;
     }
     
-    /* Copy buffer info to user (first 64 bytes = nxgame_buffer_t) */
-    if (syscall_copy_to_user((void *)buf_info_ptr, buffer, 64) != 0) {
+    /* Copy buffer info to user: 64 bytes, nxgame_buffer_t first, the rest
+     * zero. The kernel struct is smaller than 64 bytes and lives inside the
+     * session, so copying 64 bytes straight from it would hand out the
+     * session fields that follow it. */
+    uint8_t info[64];
+    sc_zero(info, sizeof(info));
+    uint32_t n = g_nxgame_buffer_size < sizeof(info) ? g_nxgame_buffer_size : (uint32_t)sizeof(info);
+    const uint8_t *src = (const uint8_t *)buffer;
+    for (uint32_t i = 0; i < n; i++) info[i] = src[i];
+    if (syscall_copy_to_user((void *)buf_info_ptr, info, sizeof(info)) != 0) {
         return -EFAULT;
     }
     
@@ -808,6 +858,7 @@ int64_t sys_fb_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a
     }
     
     fb_info_t info;
+    sc_zero(&info, sizeof(info));   /* 4 bytes of padding before size */
     info.base_addr = g_framebuffer_addr;
     info.width = g_framebuffer_width;
     info.height = g_framebuffer_height;
@@ -856,6 +907,7 @@ int64_t sys_fb_map_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4
         }
         
         fb_info_t info;
+        sc_zero(&info, sizeof(info));   /* 4 bytes of padding before size */
         info.base_addr = g_framebuffer_addr;
         info.width = g_framebuffer_width;
         info.height = g_framebuffer_height;
@@ -1134,6 +1186,7 @@ int64_t sys_rtc_get_impl(uint64_t time_ptr, uint64_t a2, uint64_t a3, uint64_t a
     }
     
     rtc_time_syscall_t time;
+    sc_zero(&time, sizeof(time));   /* packed, but zeroed in case rtc_read_time stops early */
     rtc_read_time(&time);
     
     if (syscall_copy_to_user((void *)time_ptr, &time, sizeof(time)) != 0) {
@@ -1206,4 +1259,4 @@ void syscall_trace(uint64_t num, uint64_t ret) {
     serial_puts(" = ");
     serial_dec(ret);
     serial_puts("\n");
-}
+}

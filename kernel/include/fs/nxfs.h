@@ -185,6 +185,7 @@ typedef struct {
     int (*write_block)(void *device, uint64_t block, const void *buffer);
     uint64_t (*get_block_count)(void *device);
     uint32_t (*get_block_size)(void *device);
+    int (*flush)(void *device);     /* drive write cache to media; 0 = ok. May be NULL */
 } nxfs_block_ops_t;
 
 /**

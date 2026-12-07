@@ -20,7 +20,8 @@ INCLUDES = -I./include \
            -I../kernel/include \
            -I../kernel/include/drivers \
            -I../kernel/include/core \
-           -I../config
+           -I../config \
+           -I../lib/nxcrypto/include
 
 # Extra defines, e.g. EXTRA_CFLAGS=-DDESKTOP_DAMAGE_VERIFY for the frame
 # damage self-check (debug only; costs a full redraw every tick)
@@ -56,6 +57,9 @@ $(TARGET): $(OBJS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# nxcrypto objects: see NXCRYPTO_DEFS in sources.mk
+$(NXCRYPTO_SRC:.c=.o): CFLAGS += $(NXCRYPTO_DEFS)
 
 # Assets reference files relative to desktop/ (.incbin)
 %.o: %.S

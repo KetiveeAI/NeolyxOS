@@ -10,6 +10,9 @@
  *   /Library/   - System libraries
  *   /Boot/      - Bootloader files
  * 
+ *   /System/Security/ - Account store: SECRET, so ordinary user processes
+ *                 cannot even read or list it (docs/kernel/sip.md)
+ * 
  * User-writable paths:
  *   /Users/     - User data
  *   /Applications/ - User apps (admin to install)
@@ -40,6 +43,7 @@ typedef enum {
     SIP_PROT_SYSTEM     = 0x04,  /* Only system processes can modify */
     SIP_PROT_ADMIN      = 0x08,  /* Requires admin privilege */
     SIP_PROT_IMMUTABLE  = 0x10,  /* Can never be modified (even recovery) */
+    SIP_PROT_SECRET     = 0x20,  /* Only system processes can read or list it */
 } sip_protection_t;
 
 /* ============ Path Rule ============ */

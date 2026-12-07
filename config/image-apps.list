@@ -13,7 +13,8 @@
 #   - folders are relative to the repository root and built files to their
 #     folder, with no "..",
 #     no leading "/" and only letters, digits, "_", "-", ".", "/";
-#   - image paths start with /apps/ or /System/ and use the same characters;
+#   - image paths start with /apps/, /System/ or /bin/ and use the same
+#     characters;
 #   - an image path appears only once.
 #
 # Owner of this file: stream S10. Lines below the S10 block are owned by
@@ -57,3 +58,13 @@ tests/userland/bustest       bustest     /apps/bustest
 
 # --- NXVideo: plays a built-in Motion JPEG clip in a window (nxvideo/ engine) ---
 tests/userland/nxvideodemo   nxvideodemo /apps/nxvideodemo
+
+# --- S3: anonymous memory (mmap/munmap) ---
+tests/userland/mmaptest    mmaptest    /apps/mmaptest
+
+# --- S5: the userspace shell; Terminal runs it on a PTY (desktop/shell/views/shell_view.c) ---
+tests/userland/nxsh          nxsh        /bin/nxsh
+tests/userland/ptytest       ptytest     /apps/ptytest
+
+# --- S9: file written before Shut Down / Restart is intact after the next boot ---
+tests/userland/powertest     powertest   /apps/powertest

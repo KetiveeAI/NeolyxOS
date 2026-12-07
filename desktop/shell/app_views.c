@@ -7,9 +7,9 @@
 #include "app_view.h"
 
 static const app_view_t g_views[] = {
-    { "System Settings", 860, 560, settings_view_open, settings_view_render, settings_view_key, settings_view_mouse, settings_view_scroll },
-    { "Font Manager",    760, 500, fonts_view_open,    fonts_view_render,    fonts_view_key,    fonts_view_mouse,    0 },
-    { "Shell",           720, 440, shell_view_open,    shell_view_render,    shell_view_key,    shell_view_mouse,    shell_view_scroll },
+    { "System Settings", 860, 560, settings_view_open, settings_view_render, settings_view_key, settings_view_mouse, settings_view_scroll, 0 },
+    { "Font Manager",    760, 500, fonts_view_open,    fonts_view_render,    fonts_view_key,    fonts_view_mouse,    0, 0 },
+    { "Shell",           720, 440, shell_view_open,    shell_view_render,    shell_view_key,    shell_view_mouse,    shell_view_scroll, shell_view_close },
 };
 
 static int view_streq_ci(const char *a, const char *b) {

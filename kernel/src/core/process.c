@@ -28,6 +28,7 @@
 #include "core/sched_queue.h"
 #include "core/nx_mem.h"
 #include "core/nx_fdtab.h"
+#include "core/nx_stream.h"
 #include "core/syscall.h"
 #include "core/elf.h"
 #include "mm/kheap.h"
@@ -36,6 +37,7 @@
 #include "fs/vfs.h"
 #include "core/panic.h"
 #include "core/nx_handle.h"
+#include "core/nx_mmap.h"
 
 /* ============ External Dependencies ============ */
 
@@ -232,6 +234,7 @@ static void free_process(process_t *proc) {
     release_stacks(proc);
     nx_fd_free_table(proc); /* closes anything a failed creation path left */
     nx_ipc_release(proc);   /* no-op unless a creation path failed late */
+    nx_mmap_release(proc);  /* the frames go with the address space below */
     if (proc->as) {
         addrspace_destroy(proc->as);
         proc->as = NULL;
@@ -538,35 +541,49 @@ process_t *process_get(uint32_t pid) {
  * called. Above it: argc, argv[0..argc-1], NULL, envp NULL, strings.
  */
 static int setup_user_stack(addrspace_t *as, int argc, const char *const *argv,
+                            int envc, const char *const *envp, int max_len,
                             uint64_t *out_rsp, uint64_t *out_argv) {
-    uint64_t str_va[PROCESS_ARGV_MAX];
+    /* ret, argc, argv[argc], NULL, envp[envc], NULL */
+    int nframe = argc + envc + 4;
+    uint64_t *frame = (uint64_t *)kmalloc((uint64_t)nframe * 8);
+    if (!frame) return -1;
     uint64_t sp = USER_STACK_TOP;
+    int rc = -1;
 
+    /* Strings first (environment above arguments), then the pointers */
+    for (int i = envc - 1; i >= 0; i--) {
+        int len = proc_strlen(envp[i]);
+        if (len >= max_len) goto out;
+        if (sp - (USER_STACK_TOP - USER_STACK_SIZE_MAX) < (uint64_t)len + 1 + 4096) goto out;
+        sp -= (uint64_t)len + 1;
+        if (addrspace_copy_in(as, sp, envp[i], (uint64_t)len + 1) != 0) goto out;
+        frame[argc + 3 + i] = sp;
+    }
     for (int i = argc - 1; i >= 0; i--) {
         int len = proc_strlen(argv[i]);
-        if (len >= PROCESS_ARG_LEN) return -1;
+        if (len >= max_len) goto out;
+        if (sp - (USER_STACK_TOP - USER_STACK_SIZE_MAX) < (uint64_t)len + 1 + 4096) goto out;
         sp -= (uint64_t)len + 1;
-        if (addrspace_copy_in(as, sp, argv[i], (uint64_t)len + 1) != 0) return -1;
-        str_va[i] = sp;
+        if (addrspace_copy_in(as, sp, argv[i], (uint64_t)len + 1) != 0) goto out;
+        frame[2 + i] = sp;
     }
     sp &= ~15ULL;
 
-    /* ret, argc, argv[argc+1], envp[1] */
-    uint64_t frame[PROCESS_ARGV_MAX + 4];
-    int n = 0;
-    frame[n++] = 0;                         /* Fake return address */
-    frame[n++] = (uint64_t)argc;
-    for (int i = 0; i < argc; i++) frame[n++] = str_va[i];
-    frame[n++] = 0;                         /* argv terminator */
-    frame[n++] = 0;                         /* empty envp */
+    frame[0] = 0;                           /* Fake return address */
+    frame[1] = (uint64_t)argc;
+    frame[2 + argc] = 0;                    /* argv terminator */
+    frame[argc + 3 + envc] = 0;             /* envp terminator */
 
-    uint64_t rsp = ((sp - (uint64_t)n * 8) & ~15ULL) - 8;
-    if (rsp < USER_STACK_TOP - USER_STACK_SIZE_MAX) return -1;
-    if (addrspace_copy_in(as, rsp, frame, (uint64_t)n * 8) != 0) return -1;
+    uint64_t rsp = ((sp - (uint64_t)nframe * 8) & ~15ULL) - 8;
+    if (rsp < USER_STACK_TOP - USER_STACK_SIZE_MAX + 4096) goto out;
+    if (addrspace_copy_in(as, rsp, frame, (uint64_t)nframe * 8) != 0) goto out;
 
     *out_rsp = rsp;
     *out_argv = rsp + 16;
-    return 0;
+    rc = 0;
+out:
+    kfree(frame);
+    return rc;
 }
 
 /*
@@ -574,15 +591,24 @@ static int setup_user_stack(addrspace_t *as, int argc, const char *const *argv,
  * address space. On success returns the space and fills the out values.
  */
 static addrspace_t *build_image(const void *image, uint64_t size,
-                                int argc, const char *const *argv, uint32_t proc_flags,
+                                int argc, const char *const *argv,
+                                int envc, const char *const *envp,
+                                int max_args, int max_len, uint32_t proc_flags,
                                 uint32_t sched_class,
                                 elf_info_t *info, uint64_t *rsp, uint64_t *uargv) {
-    if (argc < 0 || argc > PROCESS_ARGV_MAX || (argc > 0 && !argv)) {
+    if (argc < 0 || argc > max_args || (argc > 0 && !argv)) {
         serial_puts("[PROC] ERROR: bad argument vector\n");
+        return NULL;
+    }
+    if (envc < 0 || envc > max_args || (envc > 0 && !envp)) {
+        serial_puts("[PROC] ERROR: bad environment vector\n");
         return NULL;
     }
     for (int i = 0; i < argc; i++) {
         if (!argv[i]) return NULL;
+    }
+    for (int i = 0; i < envc; i++) {
+        if (!envp[i]) return NULL;
     }
 
     addrspace_t *as = addrspace_create();
@@ -599,7 +625,7 @@ static addrspace_t *build_image(const void *image, uint64_t size,
         addrspace_destroy(as);
         return NULL;
     }
-    if (setup_user_stack(as, argc, argv, rsp, uargv) != 0) {
+    if (setup_user_stack(as, argc, argv, envc, envp, max_len, rsp, uargv) != 0) {
         serial_puts("[PROC] ERROR: arguments do not fit on the user stack\n");
         addrspace_destroy(as);
         return NULL;
@@ -617,8 +643,44 @@ static void init_heap(process_t *proc, const elf_info_t *info) {
     if (proc->heap_max > limit) proc->heap_max = limit;
 }
 
+static int32_t spawn_image_common(const char *name, const void *image, uint64_t size,
+                                  int argc, const char *const *argv, uint32_t flags,
+                                  const process_spawn_opts_t *opts);
+
 int32_t process_spawn_image(const char *name, const void *image, uint64_t size,
                             int argc, const char *const *argv, uint32_t flags) {
+    return spawn_image_common(name, image, size, argc, argv, flags, NULL);
+}
+
+/*
+ * Give a new process (not yet on the ready queue) its fd table, working
+ * directory and job from spawn_ex options. Returns 0 or -ENOMEM; on failure
+ * the caller frees the process, which drops any references taken here.
+ */
+static int apply_spawn_opts(process_t *proc, const process_spawn_opts_t *opts) {
+    if (opts->cwd) proc_strcpy(proc->cwd, opts->cwd, 256);
+
+    if (opts->new_job) proc->job = proc->pid;
+    else if (opts->job) proc->job = opts->job;
+
+    int any = 0;
+    for (int fd = 0; fd < PROCESS_FD_MAX; fd++) if (opts->fds[fd]) any = 1;
+    if (any) {
+        nx_fdtab_t *t = nx_fd_table(proc, 1);
+        if (!t) return -ENOMEM;
+        for (int fd = 0; fd < PROCESS_FD_MAX; fd++) {
+            if (!opts->fds[fd]) continue;
+            nx_file_ref(opts->fds[fd]);
+            t->e[fd].file = opts->fds[fd];
+            t->e[fd].flags = 0;             /* as dup2: close-on-exec clear */
+        }
+    }
+    return 0;
+}
+
+static int32_t spawn_image_common(const char *name, const void *image, uint64_t size,
+                                  int argc, const char *const *argv, uint32_t flags,
+                                  const process_spawn_opts_t *opts) {
     if (!image || size == 0) return -EINVAL;
     if (!fpu_ready) {
         serial_puts("[PROC] ERROR: spawn before process_fpu_init\n");
@@ -628,7 +690,11 @@ int32_t process_spawn_image(const char *name, const void *image, uint64_t size,
     elf_info_t info;
     uint64_t user_rsp = 0, user_argv = 0;
     /* New apps start FOREGROUND (K1), so they get the foreground limit */
-    addrspace_t *as = build_image(image, size, argc, argv, flags, NX_CLASS_FOREGROUND,
+    addrspace_t *as = build_image(image, size, argc, argv,
+                                  opts ? opts->envc : 0, opts ? opts->envp : NULL,
+                                  opts ? opts->max_args : PROCESS_ARGV_MAX,
+                                  opts ? opts->max_len : PROCESS_ARG_LEN,
+                                  flags, NX_CLASS_FOREGROUND,
                                   &info, &user_rsp, &user_argv);
     if (!as) return -ENOEXEC;
 
@@ -653,11 +719,19 @@ int32_t process_spawn_image(const char *name, const void *image, uint64_t size,
         proc_strcpy(proc->cwd, "/", 256);
     }
     proc->as = as;
+    /* Job (section 7.1): the caller's job, or the child's own PID when the
+     * kernel starts it or the caller has none */
+    proc->job = (current_process && (current_process->flags & PROC_FLAG_USER) && current_process->job)
+                ? current_process->job : proc->pid;
 
-    if (alloc_kernel_stack(proc) != 0 || alloc_fpu_area(proc) != 0) {
-        free_process(proc);     /* Also destroys the address space */
+    if (alloc_kernel_stack(proc) != 0 || alloc_fpu_area(proc) != 0 ||
+        (opts && apply_spawn_opts(proc, opts) != 0)) {
+        free_process(proc);     /* Also destroys the address space and drops fds */
         irq_restore(irq);
         return -ENOMEM;
+    }
+    if (opts && opts->log_file) {
+        nx_log_file_set_owner(opts->log_file, proc->pid, proc->name);
     }
 
     init_heap(proc, &info);
@@ -776,6 +850,31 @@ int32_t process_spawn_file(const char *path, int argc, const char *const *argv,
     return pid;
 }
 
+int32_t process_spawn_file_ex(const char *path, int argc, const char *const *argv,
+                              uint32_t flags, const process_spawn_opts_t *opts) {
+    if (!path || !path[0] || !opts) return -EINVAL;
+
+    uint64_t buf = 0, pages = 0, size = 0;
+    int err = read_program_file(path, &buf, &pages, &size);
+    if (err != 0) {
+        serial_puts("[PROC] spawn_ex failed: cannot read ");
+        serial_puts(path);
+        serial_puts(" (");
+        serial_sdec(err);
+        serial_puts(")\n");
+        return err;
+    }
+    const char *default_argv[1] = { path };
+    if (argc == 0 || !argv) {
+        argc = 1;
+        argv = default_argv;
+    }
+    int32_t pid = spawn_image_common(path_basename(path), (const void *)buf, size,
+                                     argc, argv, flags, opts);
+    pmm_free_pages(buf, pages);
+    return pid;
+}
+
 /* ============ Exit / Kill ============ */
 
 /*
@@ -785,13 +884,19 @@ int32_t process_spawn_file(const char *path, int argc, const char *const *argv,
 static void terminate(process_t *proc, int exit_code) {
     proc->exit_code = exit_code;
 
-    /* A process's files are its own: nothing it left open outlives it */
+    /* A process's files are its own: nothing it left open outlives it,
+     * including the reference a read or write it was asleep in held */
+    nx_fd_drop_io_hold(proc);
     nx_fd_close_all(proc);
     network_process_exit(proc->pid);   /* sockets it still held */
 
     /* Handles and shm mappings die with it; shm frames return to the PMM
      * once no other process holds them. Must run before addrspace_destroy. */
     nx_ipc_release(proc);
+
+    /* mmap bookkeeping; the mapped frames are freed with the address
+     * space below */
+    nx_mmap_release(proc);
 
     scheduler_remove(proc);
     if (proc->state == PROC_STATE_SLEEPING && sleeping_count) sleeping_count--;
@@ -1138,7 +1243,8 @@ int process_exec(const char *path, char *const argv[], char *const envp[]) {
 
     elf_info_t info;
     uint64_t user_rsp = 0, user_argv = 0;
-    addrspace_t *as = build_image((const void *)buf, size, argc, use_argv, self->flags,
+    addrspace_t *as = build_image((const void *)buf, size, argc, use_argv, 0, NULL,
+                                  PROCESS_ARGV_MAX, PROCESS_ARG_LEN, self->flags,
                                   self->sched_class, &info, &user_rsp, &user_argv);
     pmm_free_pages(buf, pages);
     if (!as) return -ENOEXEC;
@@ -1149,6 +1255,7 @@ int process_exec(const char *path, char *const argv[], char *const envp[]) {
     /* exec starts the new program with no handles and no mappings, and
      * without the fds marked close-on-exec */
     nx_ipc_release(self);
+    nx_mmap_release(self);      /* frames go with the old address space */
     nx_fd_close_on_exec(self);
 
     addrspace_t *old = self->as;
@@ -1210,6 +1317,52 @@ int32_t process_wait(int32_t pid, int *status) {
         }
 
         /* Sleep until a child exits (terminate() requeues us) */
+        self->state = PROC_STATE_BLOCKED;
+        schedule();
+        reap_dead();
+    }
+}
+
+/*
+ * wait_ex (19): wait for a waitable child. Detached children are never
+ * waitable. Returns the PID, 0 with nohang when none has exited yet, or
+ * -ECHILD when there is no such child.
+ */
+int32_t process_wait_ex(int32_t pid, int *status, int nohang) {
+    process_t *self = current_process;
+    if (!self || self == idle_process) return -ECHILD;
+
+    uint64_t flags = irq_save();
+    reap_dead();                /* children that exited since we last ran */
+    for (;;) {
+        int has_child = 0;
+
+        for (uint32_t i = 1; i < MAX_PROCESSES; i++) {
+            process_t *child = process_table[i];
+            if (!child || child == self || child->ppid != self->pid) continue;
+            if (child->flags & PROC_FLAG_DETACHED) continue;
+            if (pid > 0 && child->pid != (uint32_t)pid) continue;
+
+            has_child = 1;
+            if (child->state == PROC_STATE_ZOMBIE && child->stack_released) {
+                int32_t child_pid = (int32_t)child->pid;
+                if (status) *status = child->exit_code;
+                free_process(child);
+                irq_restore(flags);
+                return child_pid;
+            }
+        }
+
+        if (!has_child) {
+            irq_restore(flags);
+            return -ECHILD;
+        }
+        if (nohang) {
+            /* A zombie whose stack is not yet released counts as not yet exited */
+            irq_restore(flags);
+            return 0;
+        }
+
         self->state = PROC_STATE_BLOCKED;
         schedule();
         reap_dead();

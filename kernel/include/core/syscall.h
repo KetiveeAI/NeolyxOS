@@ -47,8 +47,8 @@
 /* Memory Management */
 #define SYS_BRK         10  /* void* sys_brk(void* addr) */
 /* --- S3: Kernel process, file and terminal (11-12) --- */
-#define SYS_MMAP        11  /* void* sys_mmap(void* addr, size_t len, int prot, int flags) */
-#define SYS_MUNMAP      12  /* int sys_munmap(void* addr, size_t len) */
+#define SYS_MMAP        11  /* void* mmap(uint64_t hint=0, uint64_t len, uint32_t prot, uint32_t flags=NX_MAP_ANON) */
+#define SYS_MUNMAP      12  /* int munmap(uint64_t addr, uint64_t len); core/nx_file.h */
 #define SYS_SPAWN       13  /* int32_t sys_spawn(const char* path, char** argv, uint32_t flags) */
 
 /* sys_spawn flags */
@@ -58,7 +58,10 @@
 /* Descriptors: core/nx_file.h, beta-process-abi.md section 6 */
 #define SYS_DUP         14  /* int32_t sys_dup(int32_t fd) */
 #define SYS_DUP2        15  /* int32_t sys_dup2(int32_t fd, int32_t new_fd) */
+#define SYS_PIPE        16  /* int sys_pipe(int32_t fds[2], uint32_t flags) */
+#define SYS_SPAWN_EX    17  /* int32_t sys_spawn_ex(const nx_spawn_args_t *args), core/nx_proc.h */
 #define SYS_FD_CTL      18  /* int64_t sys_fd_ctl(int32_t fd, uint32_t cmd, uint64_t arg) */
+#define SYS_WAIT_EX     19  /* int32_t sys_wait_ex(int32_t pid, int32_t *status, uint32_t flags) */
 
 /* File I/O (VFS-backed) */
 #define SYS_OPEN        20  /* int sys_open(const char* path, int flags, int mode) */
@@ -80,6 +83,7 @@
 #define SYS_RENAME      35  /* int sys_rename(const char* old_path, const char* new_path) */
 
 /* --- S3: Kernel process, file and terminal (36-39: fsync, statfs) --- */
+#define SYS_FSYNC       36  /* int sys_fsync(int32_t fd) - data and directory entry on the device */
 
 /* Networking / Sockets */
 #define SYS_SOCKET      40  /* int sys_socket(int type, int protocol) */
@@ -107,23 +111,22 @@
 
 /* --- S3: Kernel process, file and terminal (58-69: spares, PTY 60-67) --- */
 
-/* Pseudo-Terminal (PTY) for Terminal.app */
-#define SYS_PTY_OPEN    60  /* int sys_pty_open(int* master_fd, int* slave_fd) */
-#define SYS_PTY_READ    61  /* ssize_t sys_pty_read(int fd, void* buf, size_t count) */
-#define SYS_PTY_WRITE   62  /* ssize_t sys_pty_write(int fd, const void* buf, size_t count) */
-#define SYS_PTY_CLOSE   63  /* int sys_pty_close(int fd) */
-#define SYS_PTY_RESIZE  64  /* int sys_pty_resize(int fd, int cols, int rows) */
-#define SYS_PTY_IOCTL   65  /* int sys_pty_ioctl(int fd, int cmd, void* arg) */
-#define SYS_SPAWN_SHELL 66  /* int sys_spawn_shell(int pty_slave_fd, const char* shell) */
-#define SYS_PTY_POLL    67  /* int sys_pty_poll(int fd, int timeout_ms) */
+/* Pseudo-terminals (beta-process-abi.md section 8, core/nx_pty.h). PTY ends
+ * are fds: read (22), write (23) and close (21) work on them. 66-69 spare. */
+#define SYS_PTY_OPEN     60  /* int sys_pty_open(int32_t fds[2], uint32_t flags) */
+#define SYS_PTY_SET_SIZE 61  /* int sys_pty_set_size(int32_t fd, const nx_pty_size_t *size) */
+#define SYS_PTY_GET_SIZE 62  /* int sys_pty_get_size(int32_t fd, nx_pty_size_t *size) */
+#define SYS_PTY_SET_MODE 63  /* int sys_pty_set_mode(int32_t fd, uint32_t mode) */
+#define SYS_PTY_GET_MODE 64  /* int64_t sys_pty_get_mode(int32_t fd) */
+#define SYS_PTY_SET_FG   65  /* int sys_pty_set_fg(int32_t fd, uint32_t job) */
 
 /* 70-89: unallocated (threads and later work, not in the beta) */
 
 /* --- S3: Kernel process, file and terminal (90-99: process capabilities) --- */
 
 /* System Control (requires SYS privilege) */
-#define SYS_REBOOT      100 /* int sys_reboot(int cmd) - SYS ONLY */
-#define SYS_SHUTDOWN    101 /* int sys_shutdown(void) - SYS ONLY */
+#define SYS_REBOOT      100 /* int64_t sys_reboot(uint32_t flags) - system processes; core/nx_power.h */
+#define SYS_SHUTDOWN    101 /* int64_t sys_shutdown(uint32_t flags) - system processes; core/nx_power.h */
 /* --- S9: Platform and boot (102-109: mount, umount, power, boot volume) --- */
 #define SYS_MOUNT       102 /* int sys_mount(...) - SYS ONLY */
 #define SYS_UMOUNT      103 /* int sys_umount(const char* path) - SYS ONLY */

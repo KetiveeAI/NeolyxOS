@@ -29,6 +29,7 @@ enum {
     MB_VIEW_ICONS, MB_VIEW_LIST, MB_VIEW_SIDEBAR, MB_VIEW_APPEARANCE, MB_VIEW_GRID,
     MB_WIN_MINIMIZE, MB_WIN_ZOOM, MB_WIN_TILE_LEFT, MB_WIN_TILE_RIGHT, MB_WIN_BRING_ALL,
     MB_HELP_SHORTCUTS, MB_HELP_ABOUT,
+    MB_SYS_ABOUT, MB_SYS_RESTART, MB_SYS_SHUTDOWN,     /* = MENUBAR_SYS_* in menubar.h */
 };
 
 static const menubar_item_t g_file_items[] = {
@@ -72,7 +73,17 @@ static const menubar_item_t g_help_items[] = {
     { "About This System",  NULL,      1, MB_HELP_ABOUT },
 };
 
+/* The system menu: the power symbol at the far left, present whichever
+ * app has focus. Its actions always go to the shell handler. */
+static const menubar_item_t g_sys_items[] = {
+    { "About This System",       NULL, 1, MB_SYS_ABOUT },
+    { NULL, NULL, 0, 0 },
+    { "Restart\xE2\x80\xA6",     NULL, 1, MB_SYS_RESTART },
+    { "Shut Down\xE2\x80\xA6",   NULL, 1, MB_SYS_SHUTDOWN },
+};
+
 #define N(a) ((int)(sizeof(a) / sizeof(a[0])))
+static const menubar_menu_t g_sys_menu = { "System", g_sys_items, N(g_sys_items) };
 static const menubar_menu_t g_menus[] = {
     { "File",   g_file_items,   N(g_file_items) },
     { "Edit",   g_edit_items,   N(g_edit_items) },
@@ -122,6 +133,7 @@ typedef struct {
     int   hover_title;
     int   hover_item;      /* index into items, -1 */
     float title_x[MENUBAR_MENU_MAX], title_w[MENUBAR_MENU_MAX];
+    float sys_x, sys_w;    /* system menu (power symbol) hit area */
     float bar_h;
     float anim;            /* 0..1 open progress */
     menubar_action_fn handler;
@@ -213,6 +225,14 @@ static void select_set(const char *app_name) {
 int menubar_is_open(void) { return g_mb.open >= 0; }
 void menubar_close(void) { g_mb.open = -1; g_mb.hover_item = -1; }
 
+/* The menu at index idx: MENUBAR_SYS_MENU or an index into the current set. */
+static const menubar_menu_t *menu_at(int idx) {
+    return idx == MENUBAR_SYS_MENU ? &g_sys_menu : &cur_menus()[idx];
+}
+static float menu_x(int idx) {
+    return idx == MENUBAR_SYS_MENU ? g_mb.sys_x : g_mb.title_x[idx];
+}
+
 static float menu_height(const menubar_menu_t *m) {
     float h = 2.0f * MENU_PAD;
     for (int i = 0; i < m->count; i++) h += m->items[i].label ? ITEM_H : SEP_H;
@@ -244,9 +264,9 @@ void menubar_render(nxc_canvas_t *c) {
     g_mb.anim = nxui_approach(g_mb.anim, g_mb.open >= 0 ? 1.0f : 0.0f, 0.035f, nxui_frame_dt());
     if (g_mb.open < 0 || g_mb.anim < 0.02f) return;
     const nxui_theme_t *th = nxui_theme();
-    const menubar_menu_t *m = &cur_menus()[g_mb.open];
+    const menubar_menu_t *m = menu_at(g_mb.open);
     float mh = menu_height(m);
-    float x = g_mb.title_x[g_mb.open];
+    float x = menu_x(g_mb.open);
     float y = g_mb.bar_h - 1.0f;
     float ease = nxui_ease_out_cubic(g_mb.anim);
     nxc_rect_t box = nxc_rect(x, y - (1.0f - ease) * 6.0f, MENU_W, mh);
@@ -282,6 +302,7 @@ void menubar_render(nxc_canvas_t *c) {
 
 static int title_at(int x, int y) {
     if (y < 0 || (float)y >= g_mb.bar_h) return -1;
+    if (g_mb.sys_w > 0.0f && (float)x >= g_mb.sys_x && (float)x < g_mb.sys_x + g_mb.sys_w) return MENUBAR_SYS_MENU;
     for (int i = 0; i < MENU_COUNT; i++) {
         if ((float)x >= g_mb.title_x[i] && (float)x < g_mb.title_x[i] + g_mb.title_w[i]) return i;
     }
@@ -292,8 +313,8 @@ static int title_at(int x, int y) {
 static int item_at(int x, int y, int *inside_box) {
     *inside_box = 0;
     if (g_mb.open < 0) return -1;
-    const menubar_menu_t *m = &cur_menus()[g_mb.open];
-    float bx = g_mb.title_x[g_mb.open], by = g_mb.bar_h - 1.0f, mh = menu_height(m);
+    const menubar_menu_t *m = menu_at(g_mb.open);
+    float bx = menu_x(g_mb.open), by = g_mb.bar_h - 1.0f, mh = menu_height(m);
     if ((float)x < bx || (float)x >= bx + MENU_W || (float)y < by || (float)y >= by + mh) return -1;
     *inside_box = 1;
     float iy = by + MENU_PAD;
@@ -306,10 +327,11 @@ static int item_at(int x, int y, int *inside_box) {
 }
 
 static void activate(int item) {
-    const menubar_menu_t *m = &cur_menus()[g_mb.open];
+    const menubar_menu_t *m = menu_at(g_mb.open);
     if (item >= 0 && item < m->count && m->items[item].label && m->items[item].enabled) {
         int action = m->items[item].action;
-        if (g_cur_set && action >= MENUBAR_APP_ACTION_BASE) g_cur_set->handler(g_mb.open, action);
+        if (g_mb.open != MENUBAR_SYS_MENU && g_cur_set && action >= MENUBAR_APP_ACTION_BASE)
+            g_cur_set->handler(g_mb.open, action);
         else if (g_mb.handler) g_mb.handler(g_mb.open, action);
     }
     menubar_close();
@@ -351,11 +373,22 @@ int menubar_handle_mouse(int x, int y, uint8_t buttons, uint8_t prev_buttons) {
 
 int menubar_handle_key(uint8_t scancode, uint8_t pressed) {
     if (!g_mb.initialized || g_mb.open < 0 || !pressed) return 0;
-    const menubar_menu_t *m = &cur_menus()[g_mb.open];
+    const menubar_menu_t *m = menu_at(g_mb.open);
     switch (scancode) {
         case 0x01: menubar_close(); return 1;                           /* Esc */
-        case 0x4B: g_mb.open = (g_mb.open + MENU_COUNT - 1) % MENU_COUNT; g_mb.hover_item = -1; return 1;
-        case 0x4D: g_mb.open = (g_mb.open + 1) % MENU_COUNT; g_mb.hover_item = -1; return 1;
+        /* Left/Right walk: System, then the menus of the current set */
+        case 0x4B:
+            if (g_mb.open == MENUBAR_SYS_MENU) g_mb.open = MENU_COUNT - 1;
+            else if (g_mb.open == 0) g_mb.open = MENUBAR_SYS_MENU;
+            else g_mb.open--;
+            g_mb.hover_item = -1;
+            return 1;
+        case 0x4D:
+            if (g_mb.open == MENUBAR_SYS_MENU) g_mb.open = 0;
+            else if (g_mb.open >= MENU_COUNT - 1) g_mb.open = MENUBAR_SYS_MENU;
+            else g_mb.open++;
+            g_mb.hover_item = -1;
+            return 1;
         case 0x50: {                                                    /* Down */
             int i = g_mb.hover_item;
             for (int k = 0; k < m->count; k++) {
@@ -457,9 +490,16 @@ void menubar_render_bar(nxc_canvas_t *c, float w, float h, const char *clock_tex
     nxglass_panel(c, bar, 0.0f, NXGLASS_CHROME, 0, 0);
     nxc_fill_rect(c, nxc_rect(0.0f, h - 1.0f, w, 1.0f), th->separator);
 
-    /* Left: focused app (bold), then the menus */
+    /* Left: the system menu (power symbol), the focused app (bold), then
+     * the menus */
     refresh_app_name();
-    float x = 14.0f;
+    g_mb.sys_x = 6.0f;
+    g_mb.sys_w = 30.0f;
+    if (g_mb.open == MENUBAR_SYS_MENU) {
+        nxc_fill_rrect(c, nxc_rect(g_mb.sys_x, 3.0f, g_mb.sys_w, h - 6.0f), 6.0f, th->control_fill_pressed);
+    }
+    nxsym_draw(c, NXSYM_POWER, g_mb.sys_x + g_mb.sys_w * 0.5f, h * 0.5f, 15.0f, th->text_primary, 0.0f);
+    float x = g_mb.sys_x + g_mb.sys_w + 8.0f;
     nxui_text_in_rect(c, NXUI_TEXT_MENU_BOLD, nxc_rect(x, 0.0f, g_app_name_w + 2.0f, h), g_app_name,
                       th->text_primary, NXC_ALIGN_LEFT);
     x += g_app_name_w + 22.0f;

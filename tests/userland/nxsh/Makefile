@@ -1,25 +1,37 @@
-# NeolyxOS Userland Shell (nxsh) Makefile
+# nxsh - NeolyxOS userspace shell (/bin/nxsh), built on nxlibc
+#
+#   make        builds ./nxsh (static ELF, nxlibc layout)
+#   make clean
+#
+# The parser (nxsh_parse.c) is also built for the host by
+# scripts/run_host_tests.sh (tests/host/nxsh_parse_test.c).
+#
+# Copyright (c) 2025 KetiveeAI
+# SPDX-License-Identifier: MIT
 
-CC = gcc
-LD = ld
+NXLIBC_DIR := $(abspath ../../../sdk/libc)
+include $(NXLIBC_DIR)/nxlibc.mk
 
-CFLAGS = -ffreestanding -nostdlib -nostdinc -fno-builtin -fno-stack-protector \
-         -mno-red-zone -m64 -fno-pie -I../include -Wall -Wextra
+TARGET := nxsh
+OBJS   := nxsh.o nxsh_parse.o
 
-LDFLAGS = -T linker.ld -nostdlib
+CFLAGS := $(NXLIBC_CFLAGS) -O2 -Wall -Wextra \
+          -Werror=implicit-function-declaration -Werror=implicit-int \
+          -Werror=int-conversion -Werror=incompatible-pointer-types
 
-TARGET = nxsh
-OBJS = nxsh.o
+.PHONY: all clean libc
 
 all: $(TARGET)
 
-$(TARGET): $(OBJS)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+libc:
+	@$(MAKE) --no-print-directory -C $(NXLIBC_DIR)
 
-%.o: %.c
+$(TARGET): $(OBJS) libc
+	$(LD) $(NXLIBC_LDFLAGS) -o $@ $(NXLIBC_CRT0) $(OBJS) $(NXLIBC_LIB)
+	@echo "Built: $(TARGET)"
+
+%.o: %.c nxsh_parse.h nxsh_sys.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
 	rm -f $(OBJS) $(TARGET)
-
-.PHONY: all clean
