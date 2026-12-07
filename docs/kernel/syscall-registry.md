@@ -53,7 +53,7 @@ S6 `docs/kernel/proposals/random.md`.
 | 1-10 | existing | exit, sleep, time, yield, getpid, getppid, fork, exec, wait, brk | in use |
 | 11-12 | S3 | `mmap`, `munmap` (anonymous memory) | approved, declared |
 | 13 | existing | `spawn` | in use |
-| 14-19 | S3 | `dup`, `dup2`, `pipe`, `spawn_ex`, `fd.ctl`, `wait_ex` | approved |
+| 14-19 | S3 | `dup`, `dup2`, `pipe`, `spawn_ex`, `fd.ctl`, `wait_ex` | in use |
 | 20-25 | existing | open, close, read, write, seek, stat | in use |
 | 26-29 | S3 | `fstat`, `unlink`, `ftruncate`, spare (29) | 26-28 approved, 29 reserved |
 | 30-35 | existing | readdir, mkdir, rmdir, chdir, getcwd, rename | in use |
@@ -64,7 +64,7 @@ S6 `docs/kernel/proposals/random.md`.
 | 51-56 | S3 | `uname`, `sys.stats`, `proc.list`, `proc.info`, `proc.kill`, `proc.setprio` | approved |
 | 57 | S6 | `random.get` (kernel entropy, `kernel/src/security/random.c`) | proposed (beta batch); code ready, waits for sign-off |
 | 58-59 | S3 | spares | reserved |
-| 60-69 | S3 | `pty.open`, `pty.set_size`, `pty.get_size`, `pty.set_mode`, `pty.get_mode`, `pty.set_fg` (60-65), spares (66-69) | 60-65 approved (replace the old declarations), 66-69 reserved |
+| 60-69 | S3 | `pty.open`, `pty.set_size`, `pty.get_size`, `pty.set_mode`, `pty.get_mode`, `pty.set_fg` (60-65), spares (66-69) | 60-65 in use (old declarations removed), 66-69 reserved |
 | 70-89 | unallocated | threads and later work, not used in the beta | free |
 | 90-99 | S3 | process capabilities (`docs/desktop/proposals/sys-capabilities.md`), stretch | reserved |
 | 100-101 | existing | `reboot`, `shutdown` | in use |
@@ -102,7 +102,7 @@ kernel ever had `net.if_list` at 157, so rule 9 (no reuse) does not apply.
 | 0x0010 | S1 | `NX_ABI_FLAG_DISPLAY_SECURE`: display and input security (`nx_fb.h`) | proposed (beta batch) |
 | 0x0020 | N | `NX_ABI_FLAG_NET`: network info (`net.if_list`, resolve) | in use (`nx_net.h`) |
 | 0x0040 | S3 | FILEIO: mmap, fstat, unlink, dup, pipe, spawn_ex | approved |
-| 0x0080 | S3 | PTY | approved |
+| 0x0080 | S3 | PTY | in use |
 | 0x0100 | S3 | PROC: uname, sys.stats, proc.list, proc.info, proc.kill, proc.setprio | approved |
 | 0x0200 | S6 | RANDOM: random.get | proposed (beta batch) |
 | 0x0400 | S9 | PLATFORM: mount, power, boot volume | reserved |

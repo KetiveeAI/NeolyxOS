@@ -17,7 +17,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S2 | Built-in apps out of the desktop process | In progress | Files (Path) out of process, protocol 1.1 shell open | Calculator out of process | Settings next, then fonts loaded from disk |
 | S3 | Kernel process, file and terminal syscalls | In progress | #49 | #58 | PR 1 (mmap, fstat, dup, pipe) by 2026-11-10; proposal approved |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | | Core headers and link flags by 2026-11-12 |
-| S5 | Shell, commands and Terminal | Not started | | | Wave 2: shell parser with host tests |
+| S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY; next: file commands (`ls`, `cat`, `cp`), history and arrow keys |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | | #52, #53, #54, #56, #57 | X.509 and TLS 1.3 client |
 | S7 | Signed packages and app store | Not started | | | Wave 2: NPA v2 format and host signing tools |
 | S8 | USB input and storage | Paused | | | Owner decides around 2026-12-01 (VM-only testing until then) |
@@ -30,8 +30,8 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Gap | Stream | State |
 |-----|--------|-------|
 | C library (stdio, stdlib, string, time) | S4 | In progress |
-| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress |
-| Userspace shell in Terminal (PTY) | S3, S5 | Not started |
+| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress (pipe and spawn_ex in review with the shell) |
+| Userspace shell in Terminal (PTY) | S3, S5 | In progress (pipe, spawn_ex, wait_ex, PTY 60 to 65, `/bin/nxsh` and Terminal in review) |
 | HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress |
 | Signed packages, real store client, Store app | S7 | Not started |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files) |
