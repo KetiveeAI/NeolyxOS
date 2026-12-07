@@ -35,6 +35,7 @@
 #include "../include/nxglass.h"
 #include "../include/nxframe.h"
 #include "../include/desktop_items.h"
+#include "../include/power_dialog.h"
 #include "../include/menubar.h"
 #include "../include/app_view.h"
 #include "../include/nxpolicy.h"
@@ -1673,7 +1674,7 @@ static int shell_busy(void) {
         menubar_is_open() || dock_menu_is_open() || anveshan_is_active() || control_center_is_visible() ||
         notification_center_is_visible() || volume_osd_is_visible() || keyboard_osd_is_visible() ||
         theme_osd_is_visible() || battery_warning_is_visible() || keyboard_osd_help_visible() ||
-        (qm && qm->visible) || g_ges.kind != GES_NONE || dock_is_animating()) {
+        power_dialog_visible() || (qm && qm->visible) || g_ges.kind != GES_NONE || dock_is_animating()) {
         return 1;
     }
     for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -1887,6 +1888,9 @@ static void frame_draw(int first_pass) {
 
     /* Render keyboard shortcut help overlay (full-screen, above everything) */
     keyboard_osd_help_render(frame);
+
+    /* Shut Down / Restart dialog: modal, above every other overlay */
+    power_dialog_render(frame, (float)g_desktop.width, (float)g_desktop.height);
 
     /* Quick Access Menu (window mode switcher) */
     wm_quick_menu_t *qm = wm_get_quick_menu();
@@ -2130,6 +2134,8 @@ static void render_desktop_tick(int had_input) {
     (void)drew;
     nxs_damage_clear(&g_damage);
     frame_log();
+    /* After "Saving files..." is on screen, the power dialog makes its call */
+    power_dialog_after_frame();
 }
 
 /* ============ Window Management ============ */
@@ -2976,6 +2982,11 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
         return;
     }
 
+    /* Shut Down / Restart dialog is modal */
+    if (power_dialog_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) {
+        return;
+    }
+
     /* If App Drawer is open, forward mouse to it first */
     if (app_drawer_is_open()) {
         app_drawer_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons);
@@ -3551,7 +3562,14 @@ static void desktop_menu_action(int menu, int action) {
             keyboard_osd_help_show();
             break;
         case 23: /* About This System -> Settings */
+        case MENUBAR_SYS_ABOUT:
             if (settings_view_show_pane("about") != 0) serial_puts("[DESKTOP] About This System failed to open\n");
+            break;
+        case MENUBAR_SYS_RESTART:
+            power_dialog_open(1);
+            break;
+        case MENUBAR_SYS_SHUTDOWN:
+            power_dialog_open(0);
             break;
         default:
             serial_puts("[MENU] action not wired yet\n");
@@ -3623,6 +3641,8 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
     if (scancode == 0x2A || scancode == 0x36) g_shift_down = pressed ? 1 : 0;
     if (scancode == 0x1D) g_ctrl_down = pressed ? 1 : 0;
     if (scancode == 0x38) g_alt_down = pressed ? 1 : 0;
+    /* Shut Down / Restart dialog is modal (modifier state above stays current) */
+    if (power_dialog_handle_key(scancode, pressed)) return;
     /* Ctrl+Shift+Esc opens (or focuses) Task Manager */
     if (scancode == 0x01 && pressed && g_ctrl_down && g_shift_down) {
         for (int i = 0; i < MAX_WINDOWS; i++) {
