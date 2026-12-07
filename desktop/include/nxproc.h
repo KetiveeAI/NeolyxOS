@@ -112,6 +112,12 @@ typedef struct {
 #define NXPROC_SYS_CPU        0x0004u   /* cpu_pct_x10 */
 #define NXPROC_SYS_PER_CORE   0x0008u   /* core_pct_x10[0..cpu_count) */
 #define NXPROC_SYS_PROCS      0x0010u   /* proc_count / thread_count */
+#define NXPROC_SYS_MEM_DETAIL 0x0020u   /* mem_apps .. mem_level (mem.stats, 156) */
+
+/* Memory pressure (mem_level), the kernel's NX_MEM_* levels */
+#define NXPROC_MEM_NORMAL     0u
+#define NXPROC_MEM_LOW        1u        /* the kernel warns apps */
+#define NXPROC_MEM_CRITICAL   2u        /* the kernel ends background apps */
 
 typedef struct {
     uint32_t valid;                            /* NXPROC_SYS_* */
@@ -125,7 +131,31 @@ typedef struct {
     uint64_t uptime_ms;
     uint32_t proc_count;
     uint32_t thread_count;
+    /* NXPROC_SYS_MEM_DETAIL: where the used memory is (bytes) */
+    uint64_t mem_apps;                         /* private pages of all user processes */
+    uint64_t mem_shared;                       /* shared memory (window buffers, ...) */
+    uint64_t mem_kernel;                       /* kernel heap in use */
+    uint64_t mem_reserve;                      /* kept back for the system; apps cannot take it */
+    uint64_t mem_self;                         /* the calling process */
+    uint32_t mem_level;                        /* NXPROC_MEM_* */
 } nxproc_sys_stats_t;
+
+/* The kernel's mem.stats figures (nx_mem_stats_t, kernel/include/core/
+ * nx_mem.h) as nxproc reads them. */
+typedef struct {
+    uint32_t level;
+    uint64_t total, free, reserve, user, shm, kheap, self;
+} nxproc_mem_raw_t;
+
+/* Check raw mem.stats figures and copy them into out (mem_apps ..
+ * mem_level, and NXPROC_SYS_MEM_DETAIL in out->valid). Figures that cannot
+ * be true (free above total, parts larger than what is in use, an unknown
+ * level) are refused with NXPROC_ERR_KERNEL and out is left unchanged. Pure:
+ * no syscalls, used by nxproc_sys_stats and the host tests. */
+nxproc_status_t nxproc_mem_detail_apply(const nxproc_mem_raw_t *raw, nxproc_sys_stats_t *out);
+
+/* "Normal", "Low", "Critical" (never NULL). */
+const char *nxproc_mem_level_name(uint32_t level);
 
 /* ============ Sampler (delta state between samples) ============ */
 

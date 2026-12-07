@@ -322,8 +322,11 @@ static void load_pins(void) {
         if (g_dock.icon_count > 0) return;
         dock_log("warning: saved pinned list empty or invalid, using defaults");
     }
+    /* Only apps that exist in this build. Browser, Messages, Photos, Music
+     * and Mail were placeholders (an empty window) and are left out until
+     * they ship; a saved pin for one gets "Not available yet" instead. */
     static const char *defaults[] = {
-        "Files", "Browser", "Messages", "Notes", "Photos", "Music", "Mail", "Settings", "Shell"
+        "Files", "Notes", "Calculator", "Settings", "Shell"
     };
     for (unsigned i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
         dock_add_icon(hash_ci(defaults[i]), defaults[i], 0);

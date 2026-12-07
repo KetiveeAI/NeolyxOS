@@ -5,6 +5,12 @@
 > **protocol 1.2**. Its op numbers (0x0107 to 0x010B, 0x0208 to 0x0209) stay
 > reserved for it and are unchanged. Where this document says 1.1 for Part B,
 > read 1.2. The file name is kept so existing links work.
+>
+> **Renumbered again 2026-12-07.** Protocol 1.2 went to the window list for
+> Task Manager (`WINDOW_LIST`, `WINDOW_CLOSE_OTHER`; see
+> `nxserver-window-protocol.md`), so Part B becomes **protocol 1.3**. Its op
+> numbers are still reserved and unchanged. Where this document says 1.1 or
+> 1.2 for Part B, read 1.3.
 
 Status: **proposal, needs the project owner's sign-off** (Beta ABI batch,
 decision D2 in the beta plan). Nothing here is implemented yet.

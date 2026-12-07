@@ -34,12 +34,19 @@ uint32_t nxw_request_size(uint16_t op) {
         case NXW_OP_BUF_ATTACH:    return (uint32_t)sizeof(nxw_buf_attach_t);
         case NXW_OP_COMMIT:        return (uint32_t)sizeof(nxw_commit_t);
         case NXW_OP_SHELL_OPEN:    return (uint32_t)sizeof(nxw_shell_open_t);
+        case NXW_OP_WINDOW_LIST:   return (uint32_t)sizeof(nxw_window_list_t);
+        case NXW_OP_WINDOW_CLOSE_OTHER: return (uint32_t)sizeof(nxw_window_close_other_t);
         default:                   return 0;
     }
 }
 
 uint16_t nxw_request_minor(uint16_t op) {
-    return op == NXW_OP_SHELL_OPEN ? 1u : 0u;
+    switch (op) {
+        case NXW_OP_SHELL_OPEN:         return 1u;
+        case NXW_OP_WINDOW_LIST:
+        case NXW_OP_WINDOW_CLOSE_OTHER: return 2u;
+        default:                        return 0u;
+    }
 }
 
 int nxw_path_check(const char in[NXW_PATH_MAX], char out[NXW_PATH_MAX]) {
@@ -165,4 +172,51 @@ int nxw_clip_rect(const nxw_rect_t *r, uint32_t bw, uint32_t bh, nxw_rect_t *out
     out->w = (uint32_t)(x1 - x0);
     out->h = (uint32_t)(y1 - y0);
     return 1;
+}
+
+int nxw_wl_title(const char in[NXW_TITLE_MAX], char out[NXW_WL_TITLE_MAX]) {
+    if (!out) return -NXW_EINVAL;
+    for (uint32_t k = 0; k < NXW_WL_TITLE_MAX; k++) out[k] = '\0';
+    char clean[NXW_TITLE_MAX];
+    if (nxw_title_sanitize(in, clean) != 0) return -NXW_EINVAL;
+    /* clean is valid UTF-8: copy whole sequences while they fit */
+    const uint8_t *s = (const uint8_t *)clean;
+    uint32_t n = 0;
+    while (clean[n] != '\0') n++;
+    uint32_t i = 0;
+    while (i < n) {
+        uint32_t len = utf8_seq_len(s + i, n - i);
+        if (len == 0 || i + len > NXW_WL_TITLE_MAX - 1) break;
+        for (uint32_t k = 0; k < len; k++) out[i + k] = clean[i + k];
+        i += len;
+    }
+    return 0;
+}
+
+int nxw_wl_caller_check(int caller_is_task_manager, const char **why) {
+    if (why) *why = 0;
+    if (!caller_is_task_manager) {
+        if (why) *why = "only the Task Manager the desktop started may use it";
+        return -NXW_EPERM;
+    }
+    return 0;
+}
+
+int nxw_close_other_check(int caller_is_task_manager, uint32_t caller_pid,
+                          const nxw_window_close_other_t *m, const nxw_wl_target_t *t,
+                          const char **why) {
+    const char *dummy;
+    if (!why) why = &dummy;
+    *why = 0;
+    if (!m || !t) { *why = "bad arguments"; return -NXW_EINVAL; }
+    int r = nxw_wl_caller_check(caller_is_task_manager, why);
+    if (r != 0) return r;
+    if ((m->flags & ~NXW_CLOSE_FORCE) != 0) { *why = "unknown flags"; return -NXW_EINVAL; }
+    if (m->window == 0 || !t->exists) { *why = "no such window"; return -NXW_EBADF; }
+    if (t->system || t->owner_pid == 0) { *why = "the desktop's own window"; return -NXW_EPERM; }
+    if (t->owner_pid != m->pid) { *why = "the window now belongs to another process"; return -NXW_EBADF; }
+    if (t->owner_pid == caller_pid) { *why = "the caller's own window (use WIN_DESTROY)"; return -NXW_EPERM; }
+    if (t->owner_pid == 1u) { *why = "a window of the first process"; return -NXW_EPERM; }
+    if (t->closing) { *why = "the window is already closing"; return -NXW_EBADF; }
+    return 0;
 }

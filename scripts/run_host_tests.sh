@@ -69,8 +69,8 @@ run_test() {
 }
 
 KNOWN=(acpi_power_test ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxbus_check_test
-       nxconfig_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxpkg_test nxs_damage_test nxsec_test nxsh_parse_test nxvideo_avi_test nxvideo_codec_test
-       nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
+       nxconfig_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxpkg_test nxproc_test nxs_damage_test nxsec_test nxsh_parse_test nxvideo_avi_test
+       nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -129,6 +129,8 @@ run_test nxaccount_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include -Ilib/nx
     lib/nxcrypto/src/hmac.c lib/nxcrypto/src/pbkdf2.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxsec_test.c desktop/lib/nxpolicy.c desktop/lib/nxpassword.c
+run_test nxproc_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -DNXPROC_NO_DEMO -Idesktop/include \
+    -Ikernel/include -Ikernel/include/core -Ikernel/include/drivers tests/host/nxproc_test.c desktop/lib/nxproc.c
 run_test nxs_damage_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxs_damage_test.c
 run_test nxbus_check_test -- -std=c11 -O1 -Wall -Wextra \
     tests/host/nxbus_check_test.c desktop/shell/nxbus/nxbus_check.c

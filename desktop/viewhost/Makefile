@@ -1,6 +1,8 @@
 # NeolyxOS view host - built-in desktop views as their own processes
 #
-#   files/Files   the Path view (system file browser) -> /apps/Files
+#   files/Files   the Path view (system file browser) -> /apps/Path
+#   notes/Notes   the Notes view (text editor)         -> /apps/Notes
+#   taskmgr/TaskManager  the Task Manager view         -> /apps/TaskManager
 #
 # Each program links one view from desktop/shell/views with the NxUI
 # toolkit (desktop/shell/nxui.c in app mode), NXCanvas, the icon set,
@@ -35,23 +37,38 @@ TOOLKIT_SRC := shell/nxui.c lib/nxframe.c lib/nxfont_registry.c \
                lib/nxcanvas/nxc_effects.c lib/nxcanvas/nxc_font.c lib/nxcanvas/nxc_text.c \
                lib/nx_malloc.c lib/libc_stubs.c
 TOOLKIT_ASM := shell/nxui_assets.S shell/nxicon_pack.S
-HOST_SRC    := viewhost.c viewhost_open.c
+HOST_SRC    := viewhost.c viewhost_menubar.c
 
 FILES_VIEW_SRC := shell/views/path_view.c lib/nxpath_relay.c
 
 d2o = $(patsubst %.c,$(BUILD)/desktop/%.o,$(1))
 TOOLKIT_OBJ := $(call d2o,$(TOOLKIT_SRC)) $(patsubst %.S,$(BUILD)/desktop/%.o,$(TOOLKIT_ASM))
 HOST_OBJ    := $(patsubst %.c,$(BUILD)/host/%.o,$(HOST_SRC))
-FILES_OBJ   := $(BUILD)/host/files/files_main.o $(call d2o,$(FILES_VIEW_SRC))
+FILES_OBJ   := $(BUILD)/host/files/files_main.o $(BUILD)/host/files/files_shell.o \
+               $(call d2o,$(FILES_VIEW_SRC))
+
+NOTES_VIEW_SRC := shell/views/notes_view.c lib/nxpath_relay.c
+NOTES_OBJ   := $(BUILD)/host/notes/notes_main.o $(call d2o,$(NOTES_VIEW_SRC))
+
+TASKMGR_VIEW_SRC := shell/views/taskmgr_view.c lib/nxproc.c lib/nxglass.c
+TASKMGR_OBJ := $(BUILD)/host/taskmgr/taskmgr_main.o $(call d2o,$(TASKMGR_VIEW_SRC))
 
 .PHONY: all clean $(NXWINDOW_DIR)/libnxwindow.a
-all: files/Files
+all: files/Files notes/Notes taskmgr/TaskManager
 
 $(NXWINDOW_DIR)/libnxwindow.a:
 	$(MAKE) -C $(NXWINDOW_DIR)
 
 files/Files: $(FILES_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a $(DESKTOP)/user.ld
 	$(LD) $(LDFLAGS) -o $@ $(FILES_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a
+	@echo "Built $@"
+
+notes/Notes: $(NOTES_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a $(DESKTOP)/user.ld
+	$(LD) $(LDFLAGS) -o $@ $(NOTES_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a
+	@echo "Built $@"
+
+taskmgr/TaskManager: $(TASKMGR_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a $(DESKTOP)/user.ld
+	$(LD) $(LDFLAGS) -o $@ $(TASKMGR_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a
 	@echo "Built $@"
 
 $(BUILD)/desktop/%.o: $(DESKTOP)/%.c
@@ -68,4 +85,4 @@ $(BUILD)/host/%.o: %.c viewhost.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf $(BUILD) files/Files
+	rm -rf $(BUILD) files/Files notes/Notes taskmgr/TaskManager

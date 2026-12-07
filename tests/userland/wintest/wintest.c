@@ -585,6 +585,56 @@ static void test_hostile(void) {
     sleep_ms(100);
 }
 
+/* Protocol 1.2 from a client that is not Task Manager: WINDOW_LIST and
+ * WINDOW_CLOSE_OTHER are refused with -EPERM (the connection stays), and a
+ * 1.2 request on a 1.1 connection is a violation that closes it. */
+static void test_proto_1_2(void) {
+    int64_t c = connect_display();
+    nxw_welcome_t wl;
+    if (c <= 0 || !do_hello(c, &wl)) { check(0, "1.2: connect", c); if (c > 0) h_close(c); return; }
+    check(wl.minor == NXW_PROTO_MINOR, "1.2: the server negotiates 1.2", wl.minor);
+    nxw_window_list_t l;
+    mzero(&l, sizeof(l));
+    hdr(&l, NXW_OP_WINDOW_LIST, sizeof(l));
+    int64_t r = send_raw(c, &l, sizeof(l), 0, 0);
+    int32_t code = (r == 0) ? expect_error(c, NXW_OP_WINDOW_LIST) : 0;
+    check(code == -NXW_EPERM, "1.2: WINDOW_LIST from a non-Task Manager is -EPERM", code);
+    nxw_window_close_other_t co;
+    mzero(&co, sizeof(co));
+    hdr(&co, NXW_OP_WINDOW_CLOSE_OTHER, sizeof(co));
+    co.window = 1;
+    co.pid = 1;
+    co.flags = NXW_CLOSE_FORCE;
+    r = send_raw(c, &co, sizeof(co), 0, 0);
+    code = (r == 0) ? expect_error(c, NXW_OP_WINDOW_CLOSE_OTHER) : 0;
+    check(code == -NXW_EPERM, "1.2: WINDOW_CLOSE_OTHER from a non-Task Manager is -EPERM", code);
+    uint32_t gw = 0, gh = 0;
+    int64_t w2 = win_create(c, 64, 64, 0, "after 1.2 refusals", &gw, &gh);
+    check(w2 > 0, "1.2: the connection still works after the refusals", w2);
+    if (w2 > 0) win_destroy(c, (uint32_t)w2);
+    h_close(c);
+
+    /* A 1.1 client must not send 1.2 requests */
+    c = connect_display();
+    if (c <= 0) { check(0, "1.2: connect as 1.1", c); return; }
+    nxw_hello_t h;
+    mzero(&h, sizeof(h));
+    hdr(&h, NXW_OP_HELLO, sizeof(h));
+    h.major = NXW_PROTO_MAJOR;
+    h.minor = 1;
+    nxw_welcome_t w;
+    uint32_t len = 0;
+    int ok = send_raw(c, &h, sizeof(h), 0, 0) == 0 && next_msg(c, &w, sizeof(w), &len, REPLY_MS) == 0 &&
+             len == sizeof(w) && w.hdr.op == NXW_OP_WELCOME && w.minor == 1;
+    check(ok, "1.2: a 1.1 client negotiates 1.1", ok);
+    mzero(&l, sizeof(l));
+    hdr(&l, NXW_OP_WINDOW_LIST, sizeof(l));
+    r = send_raw(c, &l, sizeof(l), 0, 0);
+    check(r == 0 && closed_by_server(c), "1.2: WINDOW_LIST on a 1.1 connection closes it", r);
+    h_close(c);
+    sleep_ms(100);
+}
+
 /* ============ 2. Crash cleanup ============ */
 
 /* Child: show a window, wait until it is on screen, crash. Exit codes
@@ -898,6 +948,7 @@ void _start(long argc, char **argv) {
     h_close(c);
 
     test_hostile();
+    test_proto_1_2();
     test_crash();
     test_window();
 

@@ -350,3 +350,21 @@ the week 5 restriction.
 - A raw-pixel REOX API. REOX can only pass `int`, `float`, `bool` and
   `string` to `extern fn` today (`sdk/REOXC_REQUIREMENTS.md`, 3.2 and 3.3),
   so REOX apps draw through NxUI.
+
+## Addition: protocol 1.2 calls (API 1.2, 2026-12-07)
+
+Two calls for Task Manager only; see "Protocol 1.2" in
+`nxserver-window-protocol.md` for the rules the server applies.
+
+```c
+int nxw_window_list(nxw_wl_entry_t *out, uint32_t cap, uint32_t *count);
+int nxw_window_close_other(uint32_t window, uint32_t pid, uint32_t flags);
+```
+
+Both return `-NXW_EPROTO` without sending anything when the server
+negotiated less than 1.2. `nxw_window_list` waits up to 2 s for its reply
+(events that arrive meanwhile are queued as usual) and returns `-NXW_EAGAIN`
+(not logged) when the server asks it to try again. `nxw_window_close_other`
+returns once sent; a refusal arrives as `NXW_EV_ERROR` with op
+`NXW_OP_WINDOW_CLOSE_OTHER`.
+

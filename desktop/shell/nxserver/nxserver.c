@@ -802,6 +802,136 @@ int nxserver_open_path(uint32_t shell_id, const char *path) {
     return 0;
 }
 
+/* ============ Protocol 1.2: window list for Task Manager ============ */
+
+/* 1 if client c is the Task Manager process the desktop started itself
+ * (same trust as OPEN_PATH: the PID the shell spawned for that app, still
+ * holding its connection). A window title is never trusted for this. */
+static int is_task_manager(const nxs_client_t *c) {
+    return c && c->used && !c->dead && c->pid != 0 && desktop_app_started_pid("Task Manager", c->pid);
+}
+
+/* The desktop's own PID, for NXW_WL_SYSTEM entries (asked once). */
+static uint32_t desktop_pid(void) {
+    static uint32_t s_pid;
+    if (!s_pid) {
+        int64_t r = syscall0(SYS_GETPID);
+        s_pid = r > 0 ? (uint32_t)r : 1u;
+    }
+    return s_pid;
+}
+
+static void req_window_list(nxs_client_t *c, const nxw_window_list_t *m) {
+    uint32_t seq = m->hdr.seq;
+    const char *why = 0;
+    if (m->flags != 0) {
+        lg_begin(); lg_client(c); lg_str(" WINDOW_LIST refused: unknown flags"); lg_end();
+        send_error(c, seq, NXW_OP_WINDOW_LIST, -NXW_EINVAL, 0);
+        return;
+    }
+    if (nxw_wl_caller_check(is_task_manager(c), &why) != 0) {
+        lg_begin(); lg_client(c); lg_str(" WINDOW_LIST refused: "); lg_str(why); lg_end();
+        send_error(c, seq, NXW_OP_WINDOW_LIST, -NXW_EPERM, 0);
+        return;
+    }
+    /* Too big for the event queue: sent only when nothing is queued ahead
+     * of it (as OPEN_PATH), otherwise the client asks again. */
+    if (c->qcount != 0) {
+        send_error(c, seq, NXW_OP_WINDOW_LIST, -NXW_EAGAIN, 0);
+        return;
+    }
+    static nxw_window_list_reply_t r;   /* 976 bytes: kept off the stack */
+    s_zero(&r, sizeof(r));
+    r.hdr.op = NXW_OP_WINDOW_LIST_REPLY;
+    r.hdr.len = (uint16_t)sizeof(r);
+    r.hdr.seq = seq;
+    /* Front to back: highest z_order first */
+    const desktop_window_t *order[NXW_WL_MAX];
+    uint32_t n = 0;
+    for (int i = 0; i < MAX_WINDOWS && n < NXW_WL_MAX; i++) {
+        const desktop_window_t *sw = desktop_window_slot(i);
+        if (!sw || !sw->visible) continue;
+        uint32_t k = n++;
+        while (k > 0 && order[k - 1]->z_order < sw->z_order) { order[k] = order[k - 1]; k--; }
+        order[k] = sw;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        const desktop_window_t *sw = order[i];
+        nxw_wl_entry_t *e = &r.entries[r.count];
+        nxs_win_t *w = win_by_shell(sw->id);
+        const nxs_client_t *owner = w ? client_of(w) : NULL;
+        if (w && (w->closing || !owner || !owner->used || owner->dead)) continue;
+        e->window = sw->id;
+        if (owner) {
+            e->pid = owner->pid;
+            if (owner == c) e->flags |= NXW_WL_SELF;
+        } else {
+            e->pid = desktop_pid();
+            e->flags |= NXW_WL_SYSTEM;
+        }
+        if (sw->focused) e->flags |= NXW_WL_FOCUSED;
+        if (sw->minimized) e->flags |= NXW_WL_MINIMIZED;
+        char t[NXW_TITLE_MAX];
+        uint32_t k = 0;
+        const char *src = w ? w->title : sw->title;
+        while (k < NXW_TITLE_MAX - 1 && src[k]) { t[k] = src[k]; k++; }
+        while (k < NXW_TITLE_MAX) t[k++] = '\0';
+        (void)nxw_wl_title(t, e->title);    /* t always holds a NUL */
+        r.count++;
+    }
+    int sr = raw_send(c, &r, sizeof(r));
+    if (sr == -NXS_EAGAIN) {
+        send_error(c, seq, NXW_OP_WINDOW_LIST, -NXW_EAGAIN, 0);
+    } else if (sr != 0 && sr != -NXS_EPIPE) {
+        lg_begin(); lg_str("WINDOW_LIST_REPLY to "); lg_client(c); lg_str(" failed: "); lg_dec(sr); lg_end();
+    }
+}
+
+static void req_window_close_other(nxs_client_t *c, const nxw_window_close_other_t *m) {
+    uint32_t seq = m->hdr.seq;
+    nxw_wl_target_t t;
+    s_zero(&t, sizeof(t));
+    nxs_win_t *w = NULL;
+    nxs_client_t *owner = NULL;
+    if (m->window != 0) {
+        desktop_window_info_t info;
+        if (desktop_window_info(m->window, &info) == 0) {
+            t.exists = 1;
+            w = win_by_shell(m->window);
+            owner = w ? &g_clients[w->client] : NULL;
+            if (!w) {
+                t.system = 1;               /* drawn by the desktop itself */
+            } else if (!owner->used || owner->dead) {
+                t.exists = 0;               /* its app is gone already */
+            } else {
+                t.owner_pid = owner->pid;
+                t.closing = w->closing;
+            }
+        }
+    }
+    const char *why = 0;
+    int r = nxw_close_other_check(is_task_manager(c), c->pid, m, &t, &why);
+    if (r != 0) {
+        lg_begin(); lg_client(c); lg_str(" WINDOW_CLOSE_OTHER of window "); lg_dec(m->window);
+        lg_str(" (PID "); lg_dec(m->pid); lg_str(") refused: "); lg_str(why ? why : "?"); lg_end();
+        send_error(c, seq, NXW_OP_WINDOW_CLOSE_OTHER, r, 0);
+        return;
+    }
+    if (m->flags & NXW_CLOSE_FORCE) {
+        lg_begin(); lg_str("FORCED CLOSE by Task Manager "); lg_client(c); lg_str(": window "); lg_dec(m->window);
+        lg_str(" \""); lg_str(w->title); lg_str("\" of "); lg_client(owner);
+        lg_str(", ending its connection"); lg_end();
+        disconnect(owner, "force-closed by Task Manager");
+        return;
+    }
+    lg_begin(); lg_str("Task Manager "); lg_client(c); lg_str(" asks "); lg_client(owner);
+    lg_str(" to close window "); lg_dec(m->window); lg_end();
+    if (!nxserver_close_requested(m->window)) {
+        lg_begin(); lg_str("  close request not sent (window not live)"); lg_end();
+        send_error(c, seq, NXW_OP_WINDOW_CLOSE_OTHER, -NXW_EBADF, 0);
+    }
+}
+
 /* Handle every queued request of one client (bounded per frame). */
 static void serve_client(nxs_client_t *c) {
     for (int n = 0; n < NXS_MSGS_PER_POLL && c->used; n++) {
@@ -844,6 +974,10 @@ static void serve_client(nxs_client_t *c) {
                 break;
             case NXW_OP_COMMIT:        req_commit(c, (const nxw_commit_t *)(const void *)g_rx); break;
             case NXW_OP_SHELL_OPEN:    req_shell_open(c, (const nxw_shell_open_t *)(const void *)g_rx); break;
+            case NXW_OP_WINDOW_LIST:   req_window_list(c, (const nxw_window_list_t *)(const void *)g_rx); break;
+            case NXW_OP_WINDOW_CLOSE_OTHER:
+                req_window_close_other(c, (const nxw_window_close_other_t *)(const void *)g_rx);
+                break;
             default:                   break;   /* nxw_check_frame admits requests only */
         }
     }

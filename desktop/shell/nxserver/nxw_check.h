@@ -82,4 +82,35 @@ int nxw_title_sanitize(const char in[NXW_TITLE_MAX], char out[NXW_TITLE_MAX]);
  * is left, 0 when the result is empty. */
 int nxw_clip_rect(const nxw_rect_t *r, uint32_t bw, uint32_t bh, nxw_rect_t *out);
 
+/* ============ Protocol 1.2: window list for Task Manager ============ */
+
+/* Title for a WINDOW_LIST_REPLY entry: in sanitized as nxw_title_sanitize
+ * does, then cut at a character boundary to fit NXW_WL_TITLE_MAX with the
+ * NUL; the rest of out is zeroed. 0, or -NXW_EINVAL (no NUL in in: out is
+ * all zero). */
+int nxw_wl_title(const char in[NXW_TITLE_MAX], char out[NXW_WL_TITLE_MAX]);
+
+/* WINDOW_LIST and WINDOW_CLOSE_OTHER caller rule: only the Task Manager
+ * process the desktop started itself. 0, or -NXW_EPERM with *why set. */
+int nxw_wl_caller_check(int caller_is_task_manager, const char **why);
+
+/* What the server knows about the window a WINDOW_CLOSE_OTHER names. */
+typedef struct {
+    int      exists;        /* a window with that id is on screen */
+    int      system;        /* the desktop's own window (not a client's) */
+    int      closing;       /* already being closed */
+    uint32_t owner_pid;     /* client PID; 0 for the desktop's own windows */
+} nxw_wl_target_t;
+
+/*
+ * The whole WINDOW_CLOSE_OTHER decision, in this order: caller (EPERM),
+ * flags (EINVAL), window exists (EBADF), desktop window (EPERM), owner still
+ * m->pid (EBADF), the caller's own window or PID 1's (EPERM), already
+ * closing (EBADF). 0 when the close may go ahead. *why (may be NULL) gets a
+ * short reason for the log on refusal.
+ */
+int nxw_close_other_check(int caller_is_task_manager, uint32_t caller_pid,
+                          const nxw_window_close_other_t *m, const nxw_wl_target_t *t,
+                          const char **why);
+
 #endif /* NXSERVER_NXW_CHECK_H */

@@ -74,7 +74,9 @@ AREA_DOCK_SRC     = shell/dock_menu.c shell/taskbar_bar.c
 
 AREA_NET_SRC      = shell/views/settings_network_pane.c lib/nxnet.c
 
-AREA_TASKMGR_SRC  = shell/views/taskmgr_view.c lib/nxproc.c
+# Task Manager runs as its own process (desktop/viewhost/taskmgr); the
+# desktop keeps nxproc for the Shell's process commands.
+AREA_TASKMGR_SRC  = lib/nxproc.c
 
 AREA_WINDOWS_SRC  = shell/stage.c shell/overview.c shell/switcher.c
 
@@ -84,7 +86,9 @@ AREA_PATH_SRC     = lib/nxpath_relay.c shell/files_launcher.c shell/desktop_item
 
 AREA_SHELL_SRC    = shell/views/shell_view.c
 
-AREA_NOTES_SRC    = shell/views/notes_view.c
+# Notes (the text editor) runs as its own process (desktop/viewhost/notes);
+# the desktop keeps notes_view_open_file in shell/files_launcher.c.
+AREA_NOTES_SRC    =
 
 # App policy store, password rules, the account store and the file/random
 # seam they use
