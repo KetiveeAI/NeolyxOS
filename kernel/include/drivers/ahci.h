@@ -12,6 +12,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "drivers/ahci_cmd.h"   /* AHCI_OK / AHCI_ERR_* result codes */
 
 /* ============ AHCI Constants ============ */
 
@@ -182,11 +183,16 @@ int ahci_probe_drives(ahci_drive_t *drives, int max);
 
 /**
  * Read sectors from drive.
+ * Returns AHCI_OK (0), or a negative AHCI_ERR_* code: timeout, device
+ * error, busy or down port, invalid request. After an error the buffer
+ * holds nothing the caller may use.
  */
 int ahci_read(int port, uint64_t lba, uint32_t count, void *buffer);
 
 /**
  * Write sectors to drive.
+ * Returns AHCI_OK (0) only when the drive reported the write complete
+ * without error; otherwise a negative AHCI_ERR_* code.
  */
 int ahci_write(int port, uint64_t lba, uint32_t count, const void *buffer);
 

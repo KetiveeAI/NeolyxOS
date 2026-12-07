@@ -40,6 +40,14 @@ static inline long sc3(long n, long a1, long a2, long a3) {
     return r;
 }
 
+static inline long sc4(long n, long a1, long a2, long a3, long a4) {
+    long r;
+    register long r10 __asm__("r10") = a4;
+    __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10)
+                     : "rcx", "r11", "memory");
+    return r;
+}
+
 static inline long sc5(long n, long a1, long a2, long a3, long a4, long a5) {
     long r;
     register long r10 __asm__("r10") = a4;
@@ -77,6 +85,10 @@ long nxsys_exec(const char *path, char *const argv[], char *const envp[]) {
 }
 long nxsys_wait(long pid, int *status) { return sc2(NXSYS_WAIT, pid, P(status)); }
 long nxsys_brk(void *addr) { return sc1(NXSYS_BRK, P(addr)); }
+long nxsys_mmap(uint64_t hint, uint64_t len, uint32_t prot, uint32_t flags) {
+    return sc4(NXSYS_MMAP, (long)hint, (long)len, (long)prot, (long)flags);
+}
+long nxsys_munmap(void *addr, uint64_t len) { return sc2(NXSYS_MUNMAP, P(addr), (long)len); }
 long nxsys_spawn(const char *path, char *const argv[], uint32_t flags) {
     return sc3(NXSYS_SPAWN, P(path), P(argv), (long)flags);
 }

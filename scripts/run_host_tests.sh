@@ -68,9 +68,9 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
-       nxbus_check_test nxconfig_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test
-       virtio_proto_test)
+KNOWN=(acpi_power_test ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxbus_check_test
+       nxconfig_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxpkg_test nxs_damage_test nxsec_test nxsh_parse_test nxvideo_avi_test
+       nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -93,9 +93,12 @@ echo "[HOST-TESTS] building and running tests/host (${EXTRA[*]:-default flags})"
 
 run_test acpi_power_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/acpi_power_test.c kernel/src/core/acpi_tables.c
+run_test ahci_cmd_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/ahci_cmd_test.c
 run_test bootlog_test -- -std=gnu11 -Wall -Wextra -iquote kernel/include -iquote kernel/src/video \
     tests/host/bootlog_test.c kernel/src/video/bootlog.c
 run_test mem_reclaim_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/mem_reclaim_test.c
+run_test mmap_area_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
+    tests/host/mmap_area_test.c kernel/src/mm/mmap_area.c
 run_test nx_fb_clip_test -- -std=c11 -Wall -Wextra -iquote kernel/include tests/host/nx_fb_clip_test.c
 run_test nx_ldisc_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/nx_ldisc_test.c kernel/src/core/nx_ring.c kernel/src/core/nx_ldisc.c
@@ -103,6 +106,8 @@ run_test nx_malloc_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Ikernel
     tests/host/nx_malloc_test.c
 run_test nx_path_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/nx_path_test.c kernel/src/core/nx_path.c
+run_test nxsh_parse_test -- -std=c11 -O1 -Wall -Wextra -Itests/userland/nxsh \
+    tests/host/nxsh_parse_test.c tests/userland/nxsh/nxsh_parse.c
 run_test nxgpu_soft_test -- -std=c11 -O1 -Wall -Wextra -ffp-contract=off -Isdk/nxgpu -Isdk/nxgpu/soft \
     tests/host/nxgpu_soft_test.c sdk/nxgpu/nxir_validate.c sdk/nxgpu/soft/nxgpu_soft.c \
     sdk/nxgpu/soft/nxgpu_exec.c -lm

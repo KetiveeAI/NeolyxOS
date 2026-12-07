@@ -915,25 +915,77 @@ nvme_controller_t *nvme_get_controller(int index) {
     return &controllers[index];
 }
 
+/*
+ * nvme_io_finish - Handle the result of an I/O completion wait.
+ *
+ * @rc: nvme_poll_completion() result (0 ok, -1 error status, -2 timeout)
+ *
+ * On success or an error status the completion entry was consumed, so the
+ * CQ head doorbell is rung either way (otherwise the queue fills up). A
+ * timeout leaves the command outstanding: it may still complete later and
+ * DMA into nvme_data_buffer while another command is using it, and its
+ * late completion entry would sit at the queue head. The controller is
+ * therefore taken out of service (io_failed) until it is reset.
+ * Returns 0 on success, -3 on any failure (logged).
+ */
+static int nvme_io_finish(nvme_controller_t *ctrl, int rc, const char *what, uint64_t lba) {
+    if (rc != -2) nvme_ring_cq_doorbell(ctrl, 1);
+    if (rc == 0) return 0;
+    serial_puts("[NVMe] ERROR: ");
+    serial_puts(what);
+    serial_puts(rc == -2 ? " timed out" : " failed: error status from the drive");
+    char num[21];
+    int n = 0;
+    uint64_t v = lba;
+    do { num[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < 20);
+    char out[21];
+    for (int i = 0; i < n; i++) out[i] = num[n - 1 - i];
+    out[n] = '\0';
+    serial_puts(" (lba ");
+    serial_puts(out);
+    serial_puts(")\r\n");
+    if (rc == -2) {
+        ctrl->io_failed = 1;
+        serial_puts("[NVMe] ERROR: controller stopped for I/O after a timeout (reset required)\r\n");
+    }
+    return -3;
+}
+
+/*
+ * nvme_io_check - Common checks before an I/O command.
+ * Returns the number of bytes to move, or a negative error (logged).
+ */
+static int64_t nvme_io_check(nvme_controller_t *ctrl, uint32_t nsid, uint32_t count,
+                             const char *what) {
+    if (ctrl->io_failed) {
+        serial_puts("[NVMe] ERROR: ");
+        serial_puts(what);
+        serial_puts(" refused: controller stopped after a timeout\r\n");
+        return -4;
+    }
+    if (nsid == 0 || nsid > ctrl->namespace_count) return -2;
+    nvme_namespace_t *ns = &ctrl->namespaces[nsid - 1];
+    uint32_t block_size = ns->block_size > 0 ? ns->block_size : NVME_SECTOR_SIZE;
+    uint32_t max_blocks = (NVME_DATA_PAGES * NVME_PAGE_SIZE) / block_size;
+    /* Refuse rather than truncate: a silent short transfer looks like success */
+    if (count == 0 || count > max_blocks) {
+        serial_puts("[NVMe] ERROR: ");
+        serial_puts(what);
+        serial_puts(" refused: block count 0 or larger than the transfer buffer\r\n");
+        return -2;
+    }
+    return (int64_t)count * block_size;
+}
+
 int nvme_read(nvme_controller_t *ctrl, uint32_t nsid, 
               uint64_t lba, uint32_t count, void *buffer) {
     if (!ctrl || !ctrl->initialized || !buffer) {
         return -1;
     }
     
-    if (nsid == 0 || nsid > ctrl->namespace_count) {
-        return -2;
-    }
-    
-    /* Get block size from namespace */
-    nvme_namespace_t *ns = &ctrl->namespaces[nsid - 1];
-    uint32_t block_size = ns->block_size > 0 ? ns->block_size : NVME_SECTOR_SIZE;
-    
-    /* Calculate transfer size and limit to our buffer */
-    uint32_t max_blocks = (NVME_DATA_PAGES * NVME_PAGE_SIZE) / block_size;
-    if (count > max_blocks) count = max_blocks;
-    
-    uint32_t bytes = count * block_size;
+    int64_t checked = nvme_io_check(ctrl, nsid, count, "read");
+    if (checked < 0) return (int)checked;
+    uint32_t bytes = (uint32_t)checked;
     
     nvme_sqe_t cmd = {0};
     uint16_t cmd_id = nvme_get_cmd_id();
@@ -952,14 +1004,12 @@ int nvme_read(nvme_controller_t *ctrl, uint32_t nsid,
     /* Submit to I/O queue (QID 1) */
     nvme_submit_command(ctrl, &ctrl->io_queue, 1, &cmd);
     
-    /* Wait for completion (uses interrupt-assisted polling if available) */
-    if (nvme_poll_completion(ctrl, &ctrl->io_queue, cmd_id, 5000) != 0) {
-        serial_puts("[NVMe] Read command failed\r\n");
+    /* Wait for completion (uses interrupt-assisted polling if available).
+     * On failure the DMA buffer is not copied: no stale data is returned. */
+    if (nvme_io_finish(ctrl, nvme_poll_completion(ctrl, &ctrl->io_queue, cmd_id, 5000),
+                       "read", lba) != 0) {
         return -3;
     }
-    
-    /* Ring CQ doorbell to acknowledge completion */
-    nvme_ring_cq_doorbell(ctrl, 1);
     
     /* Copy data from DMA buffer to user buffer */
     uint8_t *dst = (uint8_t*)buffer;
@@ -979,19 +1029,9 @@ int nvme_write(nvme_controller_t *ctrl, uint32_t nsid,
         return -1;
     }
     
-    if (nsid == 0 || nsid > ctrl->namespace_count) {
-        return -2;
-    }
-    
-    /* Get block size from namespace */
-    nvme_namespace_t *ns = &ctrl->namespaces[nsid - 1];
-    uint32_t block_size = ns->block_size > 0 ? ns->block_size : NVME_SECTOR_SIZE;
-    
-    /* Calculate transfer size and limit to our buffer */
-    uint32_t max_blocks = (NVME_DATA_PAGES * NVME_PAGE_SIZE) / block_size;
-    if (count > max_blocks) count = max_blocks;
-    
-    uint32_t bytes = count * block_size;
+    int64_t checked = nvme_io_check(ctrl, nsid, count, "write");
+    if (checked < 0) return (int)checked;
+    uint32_t bytes = (uint32_t)checked;
     
     /* Copy data from user buffer to DMA buffer */
     const uint8_t *src = (const uint8_t*)buffer;
@@ -1017,13 +1057,10 @@ int nvme_write(nvme_controller_t *ctrl, uint32_t nsid,
     nvme_submit_command(ctrl, &ctrl->io_queue, 1, &cmd);
     
     /* Wait for completion (uses interrupt-assisted polling if available) */
-    if (nvme_poll_completion(ctrl, &ctrl->io_queue, cmd_id, 5000) != 0) {
-        serial_puts("[NVMe] Write command failed\r\n");
+    if (nvme_io_finish(ctrl, nvme_poll_completion(ctrl, &ctrl->io_queue, cmd_id, 5000),
+                       "write", lba) != 0) {
         return -3;
     }
-    
-    /* Ring CQ doorbell to acknowledge completion */
-    nvme_ring_cq_doorbell(ctrl, 1);
     
     return (int)bytes;
 }

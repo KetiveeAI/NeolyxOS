@@ -52,8 +52,8 @@ image_apps_load() {
         case "$dir" in /*) echo "[IMAGE-APPS] ERROR: $list:$n: build folder must be relative: '$dir'" >&2; return 1 ;; esac
         case "$file" in /*|*/) echo "[IMAGE-APPS] ERROR: $list:$n: built file must be a relative file path: '$file'" >&2; return 1 ;; esac
         case "$dest" in
-            /apps/?*|/System/?*) ;;
-            *) echo "[IMAGE-APPS] ERROR: $list:$n: image path must start with /apps/ or /System/: '$dest'" >&2; return 1 ;;
+            /apps/?*|/System/?*|/bin/?*) ;;
+            *) echo "[IMAGE-APPS] ERROR: $list:$n: image path must start with /apps/, /System/ or /bin/: '$dest'" >&2; return 1 ;;
         esac
         case "$dest" in */) echo "[IMAGE-APPS] ERROR: $list:$n: image path must name a file: '$dest'" >&2; return 1 ;; esac
         if [ ! -d "$root/$dir" ]; then

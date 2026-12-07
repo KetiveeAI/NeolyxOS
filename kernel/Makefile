@@ -42,6 +42,11 @@ CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fno-omit-frame-pointer -Wall -W
 	-Isrc/fs \
 	-Isrc/config
 
+# Extra flags for test builds only, empty by default. Example (fault
+# injection, see src/drivers/ahci.c): make KCFLAGS=-DAHCI_FAULT_TIMEOUT_WRITE=1
+KCFLAGS ?=
+CFLAGS += $(KCFLAGS)
+
 LDFLAGS = -T linker.ld -static
 
 # Entry point (MUST BE FIRST!)
@@ -74,6 +79,7 @@ obj-y += heap.o
 obj-y += pmm.o
 obj-y += vmm.o
 obj-y += addrspace.o
+obj-y += mmap_area.o
 
 # System calls and process management
 obj-y += syscall.o
@@ -81,6 +87,7 @@ obj-y += nx_syscall.o
 obj-y += nx_handle.o
 obj-y += nx_shm.o
 obj-y += nx_mem.o
+obj-y += nx_mmap.o
 obj-y += nx_chan.o
 obj-y += nx_fb.o
 obj-y += process.o
@@ -89,6 +96,9 @@ obj-y += nx_ring.o
 obj-y += nx_ldisc.o
 obj-y += nx_path.o
 obj-y += nx_file.o
+obj-y += nx_stream.o
+obj-y += nx_pty.o
+obj-y += nx_spawn.o
 obj-y += boot_image.o
 obj-y += elf.o
 obj-y += runtime.o
@@ -292,6 +302,9 @@ pmm.o: src/mm/pmm.c
 addrspace.o: src/mm/addrspace.c include/mm/addrspace.h
 	$(CC) $(CFLAGS) -c src/mm/addrspace.c -o addrspace.o
 
+mmap_area.o: src/mm/mmap_area.c include/mm/mmap_area.h
+	$(CC) $(CFLAGS) -c src/mm/mmap_area.c -o mmap_area.o
+
 vmm.o: src/mm/vmm.c
 	$(CC) $(CFLAGS) -c src/mm/vmm.c -o vmm.o
 
@@ -311,6 +324,9 @@ nx_chan.o: src/core/nx_chan.c include/core/nx_handle.h include/core/nx_ipc.h inc
 nx_mem.o: src/core/nx_mem.c include/core/nx_mem.h include/core/nx_handle.h include/core/process.h include/mm/pmm.h include/mm/addrspace.h
 	$(CC) $(CFLAGS) -c src/core/nx_mem.c -o nx_mem.o
 
+nx_mmap.o: src/core/nx_mmap.c include/core/nx_mmap.h include/core/nx_file.h include/core/process.h include/mm/addrspace.h include/mm/mmap_area.h
+	$(CC) $(CFLAGS) -c src/core/nx_mmap.c -o nx_mmap.o
+
 nx_fb.o: src/core/nx_fb.c include/drivers/virtio_gpu.h include/core/nx_fb.h include/core/process.h include/core/syscall.h
 	$(CC) $(CFLAGS) -c src/core/nx_fb.c -o nx_fb.o
 
@@ -320,7 +336,7 @@ nx_syscall.o: src/core/nx_syscall.c include/core/nx_abi.h include/core/syscall.h
 boot_image.o: src/core/boot_image.c include/core/boot_image.h include/mm/addrspace.h
 	$(CC) $(CFLAGS) -c src/core/boot_image.c -o boot_image.o
 
-process.o: src/core/process.c include/core/process.h include/core/sched_queue.h include/core/kernel.h include/utils/log.h
+process.o: src/core/process.c include/core/process.h include/core/nx_stream.h include/core/sched_queue.h include/core/kernel.h include/utils/log.h
 	$(CC) $(CFLAGS) -c src/core/process.c -o process.o
 
 sched_queue.o: src/core/sched_queue.c include/core/sched_queue.h include/core/process.h include/core/nx_mem.h
@@ -335,8 +351,17 @@ nx_ldisc.o: src/core/nx_ldisc.c include/core/nx_ldisc.h include/core/nx_ring.h
 nx_path.o: src/core/nx_path.c include/core/nx_fdtab.h include/core/nx_file.h
 	$(CC) $(CFLAGS) -c src/core/nx_path.c -o nx_path.o
 
-nx_file.o: src/core/nx_file.c include/core/nx_fdtab.h include/core/nx_file.h include/core/process.h include/core/syscall.h include/fs/vfs.h
+nx_file.o: src/core/nx_file.c include/core/nx_fdtab.h include/core/nx_file.h include/core/nx_stream.h include/core/process.h include/core/syscall.h include/fs/vfs.h
 	$(CC) $(CFLAGS) -c src/core/nx_file.c -o nx_file.o
+
+nx_stream.o: src/core/nx_stream.c include/core/nx_stream.h include/core/nx_fdtab.h include/core/nx_file.h include/core/nx_ring.h include/core/process.h
+	$(CC) $(CFLAGS) -c src/core/nx_stream.c -o nx_stream.o
+
+nx_pty.o: src/core/nx_pty.c include/core/nx_pty.h include/core/nx_proc.h include/core/nx_stream.h include/core/nx_ldisc.h include/core/process.h
+	$(CC) $(CFLAGS) -c src/core/nx_pty.c -o nx_pty.o
+
+nx_spawn.o: src/core/nx_spawn.c include/core/nx_proc.h include/core/nx_stream.h include/core/process.h include/fs/vfs.h
+	$(CC) $(CFLAGS) -c src/core/nx_spawn.c -o nx_spawn.o
 
 elf.o: src/core/elf.c include/core/elf.h
 	$(CC) $(CFLAGS) -c src/core/elf.c -o elf.o

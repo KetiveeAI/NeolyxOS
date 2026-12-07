@@ -81,12 +81,16 @@ int ahci_block_write(void *device, uint64_t block, const void *buffer) {
     
     /* Check bounds */
     if (sector + SECTORS_PER_BLOCK > dev->sector_count) {
+        serial_puts("[AHCI_BLK] Write beyond device end\n");
         return -1;
     }
     
     /* Allocate DMA-safe buffer */
     uint64_t dma_phys = pmm_alloc_page();
-    if (!dma_phys) return -1;
+    if (!dma_phys) {
+        serial_puts("[AHCI_BLK] Failed to allocate DMA buffer\n");
+        return -1;
+    }
     
     uint8_t *dma_buf = (uint8_t *)dma_phys;
     
@@ -96,6 +100,7 @@ int ahci_block_write(void *device, uint64_t block, const void *buffer) {
     /* Write 8 sectors (4KB) */
     if (ahci_write(dev->port, sector, SECTORS_PER_BLOCK, dma_buf) != 0) {
         pmm_free_page(dma_phys);
+        serial_puts("[AHCI_BLK] AHCI write failed\n");
         return -1;
     }
     

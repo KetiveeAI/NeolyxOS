@@ -25,8 +25,10 @@
  * nxsys_file_errno(rc, NXSYS_<call>) to turn any file-syscall result into
  * an errno value; the ISO C layer does this already.
  *
- * Syscalls that stream S3 adds for the beta (mmap, fstat, dup, pipe,
+ * Syscalls that stream S3 adds for the beta (fstat, dup, pipe,
  * spawn_ex, pty, proc.*) are added here when their ABI is signed off.
+ * pipe, spawn_ex, wait_ex and pty.* have numbers here; their layouts are in
+ * kernel/include/core/nx_proc.h and nx_pty.h (no wrappers yet).
  *
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT
@@ -57,10 +59,15 @@ extern "C" {
 #define NXSYS_EXEC               8
 #define NXSYS_WAIT               9
 #define NXSYS_BRK                10
+#define NXSYS_MMAP               11
+#define NXSYS_MUNMAP             12
 #define NXSYS_SPAWN              13
 #define NXSYS_DUP                14
 #define NXSYS_DUP2               15
+#define NXSYS_PIPE               16     /* S3, beta-process-abi.md 6.2 */
+#define NXSYS_SPAWN_EX           17     /* S3, beta-process-abi.md 7 */
 #define NXSYS_FD_CTL             18
+#define NXSYS_WAIT_EX            19     /* S3, beta-process-abi.md 7 */
 #define NXSYS_OPEN               20
 #define NXSYS_CLOSE              21
 #define NXSYS_READ               22
@@ -88,6 +95,12 @@ extern "C" {
 #define NXSYS_SOCK_POLL          49     /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_INFO               50
 #define NXSYS_RANDOM_GET         57     /* Beta ABI batch, awaiting sign-off */
+#define NXSYS_PTY_OPEN           60     /* S3, beta-process-abi.md 8 */
+#define NXSYS_PTY_SET_SIZE       61
+#define NXSYS_PTY_GET_SIZE       62
+#define NXSYS_PTY_SET_MODE       63
+#define NXSYS_PTY_GET_MODE       64
+#define NXSYS_PTY_SET_FG         65
 #define NXSYS_REBOOT             100
 #define NXSYS_SHUTDOWN           101
 #define NXSYS_NXGAME_CREATE      110
@@ -174,6 +187,20 @@ long     nxsys_exec(const char *path, char *const argv[], char *const envp[]);
 long     nxsys_wait(long pid, int *status);
 long     nxsys_brk(void *addr);                 /* addr NULL: query; returns the break */
 long     nxsys_spawn(const char *path, char *const argv[], uint32_t flags);
+
+/* Anonymous memory (11, 12; kernel core/nx_file.h, beta-process-abi.md
+ * section 5). nxsys_mmap maps len bytes (rounded up to pages) of private,
+ * zero-filled memory and returns its page-aligned address, or -EINVAL /
+ * -ENOMEM; -ENOSYS on kernels without it. hint must be 0, flags exactly
+ * NXSYS_MAP_ANON, prot NXSYS_PROT_READ or NXSYS_PROT_READ|NXSYS_PROT_WRITE.
+ * nxsys_munmap removes the mapped pages of [addr, addr + len) (addr page
+ * aligned, the range inside the process's mmap area; partial unmaps are
+ * allowed) and returns 0 or -EINVAL. */
+#define NXSYS_PROT_READ  0x1u
+#define NXSYS_PROT_WRITE 0x2u
+#define NXSYS_MAP_ANON   0x1u
+long     nxsys_mmap(uint64_t hint, uint64_t len, uint32_t prot, uint32_t flags);  /* address */
+long     nxsys_munmap(void *addr, uint64_t len);
 
 /* ============ Files and directories (20-35) ============ */
 

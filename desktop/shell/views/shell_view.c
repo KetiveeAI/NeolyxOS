@@ -1,11 +1,19 @@
 /*
  * NeolyxOS - Shell (shell-hosted app view, see app_view.h)
  *
- * The NeolyxOS command shell: tabs, a prompt ("user@neolyx ~ #"), line
+ * The NeolyxOS Terminal. Each tab runs the userspace shell /bin/nxsh
+ * (tests/userland/nxsh) on a pseudo-terminal: the view holds the PTY
+ * master (non-blocking), shows what the shell and its programs write, and
+ * sends key presses to it. Line editing, echo and Ctrl-C are the kernel's
+ * PTY line discipline (beta-process-abi.md section 8). See "Terminal:
+ * /bin/nxsh on a PTY" below.
+ *
+ * When the kernel has no PTY or /bin/nxsh cannot start, the tab falls back
+ * to the built-in command view: a prompt ("user@neolyx ~ #"), line
  * editing with history, and built-in commands that run inside the
  * desktop process on the existing userspace syscalls (files, processes,
  * network, clock). Programs on disk start with `run`; their output goes
- * to the system log because the kernel has no pipe/PTY path for apps yet.
+ * to the system log there.
  *
  * Commands follow the NeoLyx OS Command Specification v1.0: native,
  * readable verbs (list, show, make, remove, copy, move, tasks, info, net,
@@ -29,6 +37,7 @@
 #include "nxframe.h"
 #include "nxicons.h"
 #include "nxsyscall.h"
+#include "nxpty.h"
 #include "nxproc.h"
 #include "nxnet.h"
 #include "nxconfig.h"
@@ -94,7 +103,15 @@ typedef struct {
      * equal it exactly for confirm_line to run; anything else cancels. */
     char      confirm_phrase[SH_INPUT_MAX];
     char      confirm_line[SH_INPUT_MAX];
+    /* Terminal mode: /bin/nxsh on a PTY (pty_state != PTY_NONE) */
+    int       pty;                      /* master fd, -1 when none */
+    int       pty_pid;                  /* the shell's PID */
+    int       pty_state;                /* PTY_NONE, PTY_RUNNING, PTY_ENDED */
+    uint8_t   esc;                      /* output filter: 0, 1 after ESC, 2 in CSI */
+    uint16_t  pty_rows, pty_cols;       /* size last told to the kernel */
 } sh_tab_t;
+
+enum { PTY_NONE = 0, PTY_RUNNING, PTY_ENDED };
 
 typedef struct {
     uint32_t win_id;
@@ -411,6 +428,9 @@ static void banner(sh_tab_t *t) {
     outln(t, C_DIM, " for commands.");
 }
 
+static int  pty_start(sh_tab_t *t);
+static void pty_stop(sh_tab_t *t);
+
 static int tab_new(void) {
     for (int i = 0; i < SH_MAX_TABS; i++) {
         if (V.tabs[i].used) continue;
@@ -418,10 +438,20 @@ static int tab_new(void) {
         uint8_t *raw = (uint8_t *)t;
         for (uint32_t k = 0; k < sizeof(*t); k++) raw[k] = 0;
         t->used = 1;
+        t->pty = -1;
         s_copy(t->cwd, V.home, SH_PATH_MAX);
-        banner(t);
         V.cur = i;
-        sh_log("tab opened");
+        int rc = pty_start(t);
+        if (rc < 0) {
+            /* Fallback: the built-in command view, and why */
+            banner(t);
+            out(t, C_DIM, "(built-in commands: ");
+            out(t, C_DIM, rc == -38 ? "this kernel has no terminal support" :
+                          rc == -2  ? "/bin/nxsh is not installed" :
+                                      "the shell could not start");
+            outln(t, C_DIM, ")");
+        }
+        sh_log(rc < 0 ? "tab opened (built-in commands)" : "tab opened (nxsh on a PTY)");
         return i;
     }
     sh_log("tab limit reached");
@@ -451,6 +481,7 @@ static void tab_close(int i) {
         if (V.win_id && desktop_close_window(V.win_id) != 0) sh_log("ERROR: window close failed");
         return;
     }
+    pty_stop(&V.tabs[i]);       /* hang-up: the shell and its job end */
     /* Wipe the tab (scrollback may hold typed secrets) */
     uint8_t *raw = (uint8_t *)&V.tabs[i];
     for (uint32_t k = 0; k < sizeof(V.tabs[i]); k++) raw[k] = 0;
@@ -1699,6 +1730,195 @@ static char sc_ascii(uint8_t sc, int shift) {
     return shift ? hi[sc] : lo[sc];
 }
 
+/* ============ Terminal: /bin/nxsh on a PTY ============ */
+
+#define SH_PTY_SHELL    "/bin/nxsh"
+#define SH_PTY_READS    16          /* reads of SH_PTY_CHUNK per frame at most */
+#define SH_PTY_CHUNK    1024
+#define SH_PTY_POLL_MS  50          /* idle poll while a shell runs */
+
+static int g_pty_supported = -1;    /* abi.query NX_ABI_FLAG_PTY, asked once */
+
+static int pty_supported(void) {
+    if (g_pty_supported < 0) {
+        nx_abi_info_t info;
+        g_pty_supported = (nx_abi_query(&info) == 0 && (info.flags & NX_ABI_FLAG_PTY)) ? 1 : 0;
+        sh_log(g_pty_supported ? "kernel has PTYs" : "kernel has no PTYs");
+    }
+    return g_pty_supported;
+}
+
+static void pty_size_now(sh_tab_t *t) {
+    int r = V.rows, c = V.cols;
+    if (r < 1) r = 1;
+    if (r > NX_PTY_DIM_MAX) r = NX_PTY_DIM_MAX;
+    if (c < 1) c = 1;
+    if (c > NX_PTY_DIM_MAX) c = NX_PTY_DIM_MAX;
+    if (t->pty < 0 || (t->pty_rows == r && t->pty_cols == c)) return;
+    nx_pty_size_t sz = { (uint16_t)r, (uint16_t)c, 0, 0 };
+    if (nx_pty_set_size(t->pty, &sz) == 0) {
+        t->pty_rows = (uint16_t)r;
+        t->pty_cols = (uint16_t)c;
+    }
+}
+
+/*
+ * Open a PTY and start /bin/nxsh on its slave (fds 0-2, its own job, in
+ * the user's home folder). The view keeps only the master, non-blocking.
+ * The shell is detached: the kernel frees it when it exits, and the view
+ * learns that from end of file on the master.
+ * @return 0, or -errno (-38 no PTY support, -2 no /bin/nxsh)
+ */
+static int pty_start(sh_tab_t *t) {
+    t->pty = -1;
+    t->pty_pid = 0;
+    t->pty_state = PTY_NONE;
+    if (!pty_supported()) return -38;
+
+    int32_t fds[2] = { -1, -1 };
+    int rc = nx_pty_open(fds, NX_O_CLOEXEC);
+    if (rc < 0) { sh_log("pty.open failed"); return rc; }
+
+    static char env_home[SH_PATH_MAX + 8], env_user[SH_NAME_MAX + 8];
+    s_copy(env_home, "HOME=", (int)sizeof(env_home));
+    s_cat(env_home, V.home, (int)sizeof(env_home));
+    s_copy(env_user, "USER=", (int)sizeof(env_user));
+    s_cat(env_user, V.user, (int)sizeof(env_user));
+    char *argv[] = { "nxsh", 0 };
+    char *envp[] = { env_home, env_user, "PATH=/bin:/apps", "TERM=nx", "SHELL=" SH_PTY_SHELL, 0 };
+    nx_spawn_fd_t map[3] = { { 0, fds[1] }, { 1, fds[1] }, { 2, fds[1] } };
+
+    nx_spawn_args_t a;
+    uint8_t *raw = (uint8_t *)&a;
+    for (uint32_t k = 0; k < sizeof(a); k++) raw[k] = 0;
+    a.size = sizeof(a);
+    a.flags = NX_SPAWN_NEW_JOB;                  /* detached; Ctrl-C never ends the shell */
+    a.path = (uint64_t)(uintptr_t)SH_PTY_SHELL;
+    a.argv = (uint64_t)(uintptr_t)argv;
+    a.envp = (uint64_t)(uintptr_t)envp;
+    a.fd_map = (uint64_t)(uintptr_t)map;
+    a.fd_count = 3;
+    a.cwd = (uint64_t)(uintptr_t)V.home;
+
+    t->pty = fds[0];
+    pty_size_now(t);
+    int pid = nx_spawn_ex(&a);
+    nx_close(fds[1]);                            /* the shell holds the slave now */
+    if (pid < 0) {
+        nx_close(fds[0]);
+        t->pty = -1;
+        sh_log("nxsh could not start");
+        return pid;
+    }
+    if (nx_fd_ctl(fds[0], NX_FD_SET_STATUS, NX_O_NONBLOCK) < 0) sh_log("WARNING: PTY master stays blocking");
+    t->pty_pid = pid;
+    t->pty_state = PTY_RUNNING;
+    return 0;
+}
+
+/* Close the master: the kernel ends the foreground job (status 129) and
+ * the shell reads end of file and exits. */
+static void pty_stop(sh_tab_t *t) {
+    if (!t || t->pty < 0) return;
+    nx_close(t->pty);
+    t->pty = -1;
+    t->pty_state = PTY_ENDED;
+    sh_log("PTY closed");
+}
+
+/* Remove the last character of the open line (echo of Backspace). */
+static void pty_erase(sh_tab_t *t) {
+    if (!t->open || t->count == 0) return;
+    sh_line_t *l = line_at(t, t->count - 1);
+    if (l->len == 0) return;
+    l->len--;
+    l->text[l->len] = '\0';
+    while (l->nspan > 0 && l->span[l->nspan - 1].start >= l->len) l->nspan--;
+}
+
+/*
+ * Show bytes from the master. The grid is ASCII: CR is dropped (output
+ * comes as CR LF), Backspace erases, escape sequences are skipped, a UTF-8
+ * character shows as one '?', other control bytes are dropped.
+ */
+static void pty_feed(sh_tab_t *t, const char *buf, int n) {
+    char run[SH_PTY_CHUNK + 1];
+    int r = 0;
+    for (int i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)buf[i];
+        if (t->esc == 1) { t->esc = (c == '[') ? 2 : 0; continue; }
+        if (t->esc == 2) { if (c >= 0x40 && c <= 0x7E) t->esc = 0; continue; }
+        if (c == 0x1B || c == 0x08 || c == '\n' || c == '\r' || c < 0x20 || c == 0x7F ||
+            (c & 0xC0) == 0x80) {
+            if (r) { run[r] = '\0'; out(t, C_TEXT, run); r = 0; }
+            if (c == 0x1B) t->esc = 1;
+            else if (c == 0x08) pty_erase(t);
+            else if (c == '\n') out(t, C_TEXT, "\n");
+            else if (c == '\t') out(t, C_TEXT, "    ");
+            continue;                            /* CR, other controls, UTF-8 continuation */
+        }
+        run[r++] = (c >= 0x80) ? '?' : (char)c;  /* UTF-8 lead byte: one '?' */
+        if (r == SH_PTY_CHUNK) { run[r] = '\0'; out(t, C_TEXT, run); r = 0; }
+    }
+    if (r) { run[r] = '\0'; out(t, C_TEXT, run); }
+}
+
+/* Read what the shell wrote. @return 1 when something arrived. */
+static int pty_poll(sh_tab_t *t) {
+    if (t->pty < 0) return 0;
+    char buf[SH_PTY_CHUNK];
+    int got = 0;
+    for (int k = 0; k < SH_PTY_READS; k++) {
+        int64_t n = nx_read(t->pty, buf, sizeof(buf));
+        if (n > 0) { pty_feed(t, buf, (int)n); got = 1; continue; }
+        if (n == 0 || (n < 0 && n != -11)) {     /* end of file or an error: the shell is gone */
+            pty_stop(t);
+            end_line(t);
+            outln(t, C_DIM, "[nxsh ended. Press Enter for a new shell, Ctrl+W to close the tab.]");
+            got = 1;
+        }
+        break;                                   /* -EAGAIN: nothing more now */
+    }
+    if (got) t->scroll = 0;
+    return got;
+}
+
+static void pty_send(sh_tab_t *t, const char *bytes, int n) {
+    if (t->pty < 0 || n <= 0) return;
+    int64_t w = nx_write(t->pty, bytes, (uint64_t)n);
+    if (w < n) sh_log("PTY input full: key dropped");
+    t->scroll = 0;
+}
+
+/* A key press in a tab whose shell runs or ended. */
+static void scroll_by(sh_tab_t *t, int rows);
+
+static void pty_key(sh_tab_t *t, uint8_t sc) {
+    if (t->pty_state == PTY_ENDED) {
+        if (sc == 0x1C) {                        /* Enter: a new shell in this tab */
+            clear_tab(t);
+            int rc = pty_start(t);
+            if (rc < 0) outln(t, C_ERR, "nxsh could not start");
+        }
+        return;
+    }
+    char b[2];
+    if (V.ctrl) {
+        char ch = sc_ascii(sc, 0);
+        if (ch >= 'a' && ch <= 'z') { b[0] = (char)(ch & 0x1F); pty_send(t, b, 1); }   /* ^C ^D ^U ... */
+        return;
+    }
+    switch (sc) {
+        case 0x1C: b[0] = '\r'; pty_send(t, b, 1); return;     /* Enter */
+        case 0x0E: b[0] = 0x7F; pty_send(t, b, 1); return;      /* Backspace */
+        case 0x49: scroll_by(t, V.shift ? (1 << 20) : (V.rows > 2 ? V.rows - 2 : 1)); return;
+        case 0x51: if (V.shift) t->scroll = 0; else scroll_by(t, -(V.rows > 2 ? V.rows - 2 : 1)); return;
+        default: break;
+    }
+    char ch = sc_ascii(sc, V.shift);
+    if (ch) { b[0] = ch; pty_send(t, b, 1); }
+}
+
 /* ============ Menu bar (Shell File View Window Tab Setting Help) ============ */
 
 enum {
@@ -1744,7 +1964,6 @@ static const menubar_item_t g_m_help[] = {
 #define NITEMS(a) ((int)(sizeof(a) / sizeof(a[0])))
 static menubar_menu_t g_shell_menus[6];
 
-static void scroll_by(sh_tab_t *t, int rows);
 
 static void shell_menu_action(int menu, int action) {
     (void)menu;
@@ -1813,6 +2032,7 @@ static int line_rows(int len, int cols) { return len <= 0 ? 1 : (len + cols - 1)
 static int total_rows(const sh_tab_t *t, int cols, int live_len) {
     int rows = 0;
     for (int i = 0; i < t->count; i++) rows += line_rows(t->lines[(t->head + i) % SH_LINES].len, cols);
+    if (live_len < 0) return rows;               /* terminal mode: no live prompt line */
     return rows + line_rows(live_len + 1, cols);
 }
 
@@ -1820,7 +2040,8 @@ static void scroll_by(sh_tab_t *t, int rows) {
     char prompt[SH_PATH_MAX + 2 * SH_NAME_MAX];
     prompt_text(t, prompt, (int)sizeof(prompt));
     int cols = V.cols > 0 ? V.cols : 80;
-    int max = total_rows(t, cols, s_len(prompt) + t->in_len) - (V.rows > 0 ? V.rows : 1);
+    int live = t->pty_state != PTY_NONE ? -1 : s_len(prompt) + t->in_len;
+    int max = total_rows(t, cols, live) - (V.rows > 0 ? V.rows : 1);
     if (max < 0) max = 0;
     long s = (long)t->scroll + rows;
     if (s < 0) s = 0;
@@ -1896,6 +2117,16 @@ void shell_view_render(desktop_window_t *win, void *ctx) {
 
     draw_tabs(c, content);
 
+    /* Terminal tabs: drain every shell's output, keep polling while any runs */
+    int running = 0, arrived = 0;
+    for (int i = 0; i < SH_MAX_TABS; i++) {
+        sh_tab_t *pt = &V.tabs[i];
+        if (!pt->used || pt->pty < 0) continue;
+        arrived |= pty_poll(pt);
+        if (pt->pty >= 0) running = 1;
+    }
+    if (running || arrived) desktop_window_redraw_in(win->id, arrived ? 16 : SH_PTY_POLL_MS);
+
     sh_tab_t *t = cur_tab();
     if (!t) return;
     {
@@ -1909,11 +2140,13 @@ void shell_view_render(desktop_window_t *win, void *ctx) {
     if (rows < 1) rows = 1;
     V.cols = cols;
     V.rows = rows;
+    int term = t->pty_state != PTY_NONE;
+    if (t->pty >= 0) pty_size_now(t);
 
     char prompt[SH_PATH_MAX + 2 * SH_NAME_MAX];
     prompt_text(t, prompt, (int)sizeof(prompt));
     int plen = s_len(prompt);
-    int total = total_rows(t, cols, plen + t->in_len);
+    int total = total_rows(t, cols, term ? -1 : plen + t->in_len);
     int max_scroll = total - rows > 0 ? total - rows : 0;
     if (t->scroll > max_scroll) t->scroll = max_scroll;
     int first = total - rows - t->scroll;     /* first visible grid row */
@@ -1935,8 +2168,25 @@ void shell_view_render(desktop_window_t *win, void *ctx) {
         }
     }
 
+    /* Terminal mode: the shell draws its own prompt; the cursor sits at
+     * the end of the last line while the shell runs */
+    if (term && t->pty >= 0 && t->scroll == 0) {
+        int len = 0, open_rows = 0;
+        if (t->open && t->count > 0) {
+            len = line_at(t, t->count - 1)->len;
+            open_rows = line_rows(len, cols);
+        }
+        int crow = (t->open ? total - open_rows + len / cols : total) - first;
+        if (crow >= 0 && crow < rows) {
+            float cx = tr.x + (float)(len % cols) * g_cw;
+            float cy = tr.y + (float)crow * g_lh;
+            if (!win->focused) nxc_stroke_rrect(c, nxc_rect(cx, cy + 1.0f, g_cw, g_lh - 2.0f), 1.0f, 1.0f, sh_color(C_DIM));
+            else nxc_fill_rect(c, nxc_rect(cx, cy + 1.0f, g_cw, g_lh - 2.0f), NXC_WITH_ALPHA(th->accent, 200));
+        }
+    }
+
     /* Live prompt line: prompt, then the command word in color */
-    {
+    if (!term) {
         char live[SH_LINE_MAX];
         sh_span_t sp[4];
         int n = s_copy(live, prompt, SH_LINE_MAX);
@@ -1994,6 +2244,20 @@ void shell_view_key(desktop_window_t *win, uint8_t sc, uint8_t pressed, void *ct
     if (!pressed) return;
     sh_tab_t *t = cur_tab();
     if (!t) return;
+
+    if (t->pty_state != PTY_NONE) {
+        /* Tab shortcuts stay with the window; every other key goes to the shell */
+        if (V.ctrl && (sc == 0x14 || sc == 0x11 || sc == 0x0F || sc == 0x26)) {
+            if (sc == 0x14) tab_new();
+            else if (sc == 0x11) tab_close(V.cur);
+            else if (sc == 0x0F) tab_step(V.shift ? -1 : 1);
+            else clear_tab(t);
+            return;
+        }
+        if (V.alt) return;
+        pty_key(t, sc);
+        return;
+    }
 
     if (V.ctrl) {
         switch (sc) {
@@ -2095,8 +2359,23 @@ void shell_view_mouse(desktop_window_t *win, int32_t lx, int32_t ly, uint8_t b, 
 
 /* ============ Lifecycle ============ */
 
+/* The window is gone: hang up every shell so nothing keeps running. */
+void shell_view_close(uint32_t win_id) {
+    if (win_id == 0 || win_id != V.win_id) return;
+    for (int i = 0; i < SH_MAX_TABS; i++) {
+        if (V.tabs[i].used) pty_stop(&V.tabs[i]);
+    }
+    uint8_t *raw = (uint8_t *)&V;
+    for (uint32_t i = 0; i < sizeof(V); i++) raw[i] = 0;    /* scrollback may hold secrets */
+    sh_log("window closed");
+}
+
 int shell_view_open(uint32_t win_id) {
     if (win_id == 0) return -1;
+    /* A second Shell window replaces the first view's state: end its shells */
+    for (int i = 0; i < SH_MAX_TABS; i++) {
+        if (V.tabs[i].used) pty_stop(&V.tabs[i]);
+    }
     uint8_t *raw = (uint8_t *)&V;
     for (uint32_t i = 0; i < sizeof(V); i++) raw[i] = 0;
     V.win_id = win_id;

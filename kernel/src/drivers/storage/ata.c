@@ -39,6 +39,11 @@ extern void outw(uint16_t port, uint16_t val);
 #define ATA_STATUS_DRQ           0x08
 #define ATA_STATUS_BSY           0x80
 #define ATA_STATUS_RDY           0x40
+#define ATA_STATUS_DF            0x20   /* device fault */
+
+/* PIO READ/WRITE SECTORS: 8-bit count (0 would mean 256), 28-bit LBA */
+#define ATA_MAX_SECTORS_PER_CMD  256u
+#define ATA_LBA28_LIMIT          (1ull << 28)
 
 // ATA driver data
 typedef struct {
@@ -51,7 +56,7 @@ typedef struct {
 // Global ATA driver instance
 static ata_driver_data_t ata_data = {0};
 
-// Wait for ATA drive to be ready
+// Wait for ATA drive to be ready (BSY clear). Returns 0, or -1 on timeout.
 static int ata_wait_ready(int timeout) {
     for (int i = 0; i < timeout; i++) {
         uint8_t status = inb(ATA_STATUS_PORT);
@@ -66,15 +71,15 @@ static int ata_wait_ready(int timeout) {
     return -1; // Timeout
 }
 
-// Wait for data request
+// Wait for data request. Returns 0, -1 on a timeout, -2 on ERR or DF.
 static int ata_wait_drq(int timeout) {
     for (int i = 0; i < timeout; i++) {
         uint8_t status = inb(ATA_STATUS_PORT);
-        if (status & ATA_STATUS_DRQ) {
-            return 0;
+        if (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) {
+            return -2; // Error
         }
-        if (status & ATA_STATUS_ERR) {
-            return -1; // Error
+        if (!(status & ATA_STATUS_BSY) && (status & ATA_STATUS_DRQ)) {
+            return 0;
         }
         // Small delay
         for (int j = 0; j < 1000; j++) {
@@ -82,6 +87,32 @@ static int ata_wait_drq(int timeout) {
         }
     }
     return -1; // Timeout
+}
+
+// Log a failed command with the reason (timeout or drive error)
+static void ata_log_failure(const char *what, int rc) {
+    if (rc == -2) {
+        klog("ATA ERROR: command failed, drive reported ERR/DF");
+    } else {
+        klog("ATA ERROR: command timed out");
+    }
+    klog(what);
+}
+
+// After the last data block: wait for BSY to clear and check ERR/DF.
+// Returns 0, -1 on a timeout, -2 when the drive reported an error.
+static int ata_wait_done(int timeout) {
+    if (ata_wait_ready(timeout) != 0) return -1;
+    uint8_t status = inb(ATA_STATUS_PORT);
+    if (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) return -2;
+    return 0;
+}
+
+// 1 when count sectors at lba fit one PIO READ/WRITE SECTORS command
+static int ata_transfer_valid(uint64_t lba, uint32_t count) {
+    if (count == 0 || count > ATA_MAX_SECTORS_PER_CMD) return 0;
+    if (lba >= ATA_LBA28_LIMIT || lba + count > ATA_LBA28_LIMIT) return 0;
+    return 1;
 }
 
 // Select drive
@@ -171,7 +202,11 @@ static int ata_identify_drive(int drive, ata_drive_info_t* info) {
 
 // Read sectors from drive (exported for nxstor_kdrv)
 int ata_read_sectors(int drive, uint64_t lba, uint32_t count, void* buffer) {
-    if (!buffer || count == 0 || drive < 0 || drive >= 4) return -1;
+    if (!buffer || drive < 0 || drive >= 4) return -1;
+    if (!ata_transfer_valid(lba, count)) {
+        klog("ATA ERROR: read refused (count or LBA out of range)");
+        return -1;
+    }
     
     ata_drive_info_t* info = &ata_data.drives[drive];
     if (!info->is_initialized) return -1;
@@ -181,11 +216,12 @@ int ata_read_sectors(int drive, uint64_t lba, uint32_t count, void* buffer) {
     
     // Wait for drive to be ready
     if (ata_wait_ready(1000) != 0) {
+        ata_log_failure("ATA read: drive busy before the command", -1);
         return -1;
     }
     
-    // Set sector count
-    outb(ATA_SECTOR_COUNT, count);
+    // Set sector count (256 is sent as 0)
+    outb(ATA_SECTOR_COUNT, (uint8_t)(count & 0xFF));
     
     // Set LBA address
     outb(ATA_LBA_LOW, lba & 0xFF);
@@ -196,10 +232,13 @@ int ata_read_sectors(int drive, uint64_t lba, uint32_t count, void* buffer) {
     // Send read command
     outb(ATA_COMMAND_PORT, ATA_CMD_READ_SECTORS);
     
-    // Read sectors
+    // Read sectors. On a failure the caller's buffer is partly filled and
+    // must not be used; the error return says so.
     for (uint32_t sector = 0; sector < count; sector++) {
         // Wait for data request
-        if (ata_wait_drq(1000) != 0) {
+        int rc = ata_wait_drq(1000);
+        if (rc != 0) {
+            ata_log_failure("ATA read: no data from the drive", rc);
             return -1;
         }
         
@@ -210,12 +249,23 @@ int ata_read_sectors(int drive, uint64_t lba, uint32_t count, void* buffer) {
         }
     }
     
+    // The drive reports a failure of the last block only in the final status
+    int done = ata_wait_done(1000);
+    if (done != 0) {
+        ata_log_failure("ATA read: bad final status", done);
+        return -1;
+    }
+    
     return count * 512;
 }
 
 // Write sectors to drive (exported for nxstor_kdrv)
 int ata_write_sectors(int drive, uint64_t lba, uint32_t count, const void* buffer) {
-    if (!buffer || count == 0 || drive < 0 || drive >= 4) return -1;
+    if (!buffer || drive < 0 || drive >= 4) return -1;
+    if (!ata_transfer_valid(lba, count)) {
+        klog("ATA ERROR: write refused (count or LBA out of range)");
+        return -1;
+    }
     if (!storage_write_allowed("ATA", lba, count)) return -1;
     
     ata_drive_info_t* info = &ata_data.drives[drive];
@@ -226,11 +276,12 @@ int ata_write_sectors(int drive, uint64_t lba, uint32_t count, const void* buffe
     
     // Wait for drive to be ready
     if (ata_wait_ready(1000) != 0) {
+        ata_log_failure("ATA write: drive busy before the command", -1);
         return -1;
     }
     
-    // Set sector count
-    outb(ATA_SECTOR_COUNT, count);
+    // Set sector count (256 is sent as 0)
+    outb(ATA_SECTOR_COUNT, (uint8_t)(count & 0xFF));
     
     // Set LBA address
     outb(ATA_LBA_LOW, lba & 0xFF);
@@ -244,7 +295,9 @@ int ata_write_sectors(int drive, uint64_t lba, uint32_t count, const void* buffe
     // Write sectors
     for (uint32_t sector = 0; sector < count; sector++) {
         // Wait for data request
-        if (ata_wait_drq(1000) != 0) {
+        int rc = ata_wait_drq(1000);
+        if (rc != 0) {
+            ata_log_failure("ATA write: drive did not take the data", rc);
             return -1;
         }
         
@@ -253,6 +306,13 @@ int ata_write_sectors(int drive, uint64_t lba, uint32_t count, const void* buffe
         for (int i = 0; i < 256; i++) {
             outw(ATA_DATA_PORT, sector_buffer[i]);
         }
+    }
+    
+    // The write is complete only when BSY clears without ERR/DF
+    int done = ata_wait_done(1000);
+    if (done != 0) {
+        ata_log_failure("ATA write: bad final status", done);
+        return -1;
     }
     
     return count * 512;
@@ -316,6 +376,10 @@ int ata_read(int drive, uint64_t offset, void* buffer, size_t size) {
     
     uint64_t lba = offset / 512;
     uint32_t sector_offset = offset % 512;
+    if (size > ata_data.buffer_size || size + sector_offset > ata_data.buffer_size) {
+        klog("ATA ERROR: read larger than the driver buffer refused");
+        return -1;
+    }
     uint32_t sectors_needed = (size + sector_offset + 511) / 512;
     
     // Read sectors
@@ -337,11 +401,23 @@ int ata_write(int drive, uint64_t offset, const void* buffer, size_t size) {
     
     uint64_t lba = offset / 512;
     uint32_t sector_offset = offset % 512;
+    if (size > ata_data.buffer_size || size + sector_offset > ata_data.buffer_size) {
+        klog("ATA ERROR: write larger than the driver buffer refused");
+        return -1;
+    }
     uint32_t sectors_needed = (size + sector_offset + 511) / 512;
     
-    // If not aligned, read first sector
+    // Partial first or last sector: read it first so the bytes around the
+    // written range are kept (they would otherwise come from an old buffer)
     if (sector_offset != 0) {
         if (ata_read_sectors(drive, lba, 1, ata_data.buffer) < 0) {
+            return -1;
+        }
+    }
+    uint32_t tail = (uint32_t)((sector_offset + size) % 512);
+    if (tail != 0 && (sectors_needed > 1 || sector_offset == 0)) {
+        uint32_t last = sectors_needed - 1;
+        if (ata_read_sectors(drive, lba + last, 1, (char*)ata_data.buffer + last * 512) < 0) {
             return -1;
         }
     }

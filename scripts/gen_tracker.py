@@ -176,6 +176,7 @@ BADGES = [
     ("not used", "bad"),
     ("not shipped", "bad"),
     ("not verified", "todo"),
+    ("missed", "bad"),
     ("in progress", "prog"),
     ("in use", "good"),
     ("real", "good"),
@@ -449,6 +450,14 @@ def build(out_path):
     m_hdr, m_rows = miles["tables"][0]
     p.append("<h2 id=\"milestones\">Milestones</h2>")
     p.append(render_table(m_hdr, m_rows, badge_cols=("State",)))
+    # Optional: dates proposed for the owner's approval, shown as written.
+    proposed = next((s for s in ws if s["heading"].lower().startswith("proposed dates")), None)
+    if proposed and proposed["tables"]:
+        p.append("<h3>%s</h3>" % inline(proposed["heading"]))
+        for para in paragraphs(proposed["text"]):
+            p.append("<p class=\"note\">%s</p>" % inline(para))
+        for header, rows in proposed["tables"]:
+            p.append(render_table(header, rows, badge_cols=()))
 
     p.append("<h2 id=\"status\">System status</h2>")
     p.append("<p class=\"note\">From <a href=\"STATUS.md\">docs/STATUS.md</a>. %s "

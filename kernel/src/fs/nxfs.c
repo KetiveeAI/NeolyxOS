@@ -545,7 +545,9 @@ static int64_t nxfs_vfs_read(vfs_node_t *node, void *buffer, uint64_t offset, ui
         
         /* Read block */
         if (nxfs_read_block(nxfs->device, phys_block, block_buffer) != 0) {
-            return bytes_read;
+            /* Never hand back the unfilled buffer; a failed read is not EOF */
+            serial_puts("[NXFS] ERROR: read failed (disk I/O error)\n");
+            return bytes_read > 0 ? (int64_t)bytes_read : VFS_ERR_IO;
         }
         
         /* Decrypt if encrypted */
@@ -655,8 +657,11 @@ static int64_t nxfs_vfs_write(vfs_node_t *node, const void *buffer, uint64_t off
         node->size = inode->size;
     }
     
-    /* Write inode back */
-    nxfs_write_inode(nxfs, node->inode, inode);
+    /* Write inode back: without it the new size is lost on remount */
+    if (nxfs_write_inode(nxfs, node->inode, inode) != 0) {
+        serial_puts("[NXFS] ERROR: write: cannot write the inode\n");
+        return VFS_ERR_IO;
+    }
     
     return bytes_written;
 }
@@ -721,7 +726,8 @@ static int nxfs_vfs_readdir(vfs_node_t *dir, vfs_dirent_t *entries,
         if (phys_block == 0) break;
         
         if (nxfs_read_block(nxfs->device, phys_block, block_buffer) != 0) {
-            break;
+            serial_puts("[NXFS] ERROR: readdir: cannot read a directory block\n");
+            return VFS_ERR_IO;
         }
         
         if (nxfs->encrypted) {
@@ -856,19 +862,35 @@ static int nxfs_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type
         dotdot->name[0] = '.';
         dotdot->name[1] = '.';
         
-        nxfs_write_block(nxfs->device, dir_block, dir_buffer);
+        if (nxfs_write_block(nxfs->device, dir_block, dir_buffer) != 0) {
+            serial_puts("[NXFS] ERROR: create: cannot write the new directory block\n");
+            nxfs_free_block(nxfs, dir_block);
+            nxfs_free_inode(nxfs, new_inode_num);
+            return VFS_ERR_IO;
+        }
     } else {
         new_inode.size = 0;
         new_inode.blocks = 0;
     }
     
     /* Write new inode */
-    nxfs_write_inode(nxfs, new_inode_num, &new_inode);
+    if (nxfs_write_inode(nxfs, new_inode_num, &new_inode) != 0) {
+        serial_puts("[NXFS] ERROR: create: cannot write the new inode\n");
+        if (type == VFS_DIRECTORY) nxfs_free_block(nxfs, new_inode.extents[0].start_block);
+        nxfs_free_inode(nxfs, new_inode_num);
+        return VFS_ERR_IO;
+    }
     
-    /* Add entry to parent directory */
+    /* Add entry to parent directory. A failed read must not be edited and
+     * written back: that would replace the directory with stale memory. */
     uint8_t dir_buffer[NXFS_BLOCK_SIZE];
     uint64_t parent_block = parent_inode->extents[0].start_block;
-    nxfs_read_block(nxfs->device, parent_block, dir_buffer);
+    if (nxfs_read_block(nxfs->device, parent_block, dir_buffer) != 0) {
+        serial_puts("[NXFS] ERROR: create: cannot read the parent directory\n");
+        if (type == VFS_DIRECTORY) nxfs_free_block(nxfs, new_inode.extents[0].start_block);
+        nxfs_free_inode(nxfs, new_inode_num);
+        return VFS_ERR_IO;
+    }
     
     /* Find space for new entry */
     uint32_t pos = 0;
@@ -890,8 +912,14 @@ static int nxfs_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type
             new_de->file_type = (type == VFS_DIRECTORY) ? 2 : 1;
             nxfs_strcpy(new_de->name, name, 20);
             
-            nxfs_write_block(nxfs->device, parent_block, dir_buffer);
-            nxfs_update_superblock(nxfs);
+            if (nxfs_write_block(nxfs->device, parent_block, dir_buffer) != 0) {
+                serial_puts("[NXFS] ERROR: create: cannot write the parent directory\n");
+                return VFS_ERR_IO;
+            }
+            if (nxfs_update_superblock(nxfs) != 0) {
+                serial_puts("[NXFS] ERROR: create: cannot write the superblock\n");
+                return VFS_ERR_IO;
+            }
             return VFS_OK;
         }
         
@@ -907,8 +935,14 @@ static int nxfs_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type
         new_de->file_type = (type == VFS_DIRECTORY) ? 2 : 1;
         nxfs_strcpy(new_de->name, name, 20);
         
-        nxfs_write_block(nxfs->device, parent_block, dir_buffer);
-        nxfs_update_superblock(nxfs);
+        if (nxfs_write_block(nxfs->device, parent_block, dir_buffer) != 0) {
+            serial_puts("[NXFS] ERROR: create: cannot write the parent directory\n");
+            return VFS_ERR_IO;
+        }
+        if (nxfs_update_superblock(nxfs) != 0) {
+            serial_puts("[NXFS] ERROR: create: cannot write the superblock\n");
+            return VFS_ERR_IO;
+        }
         return VFS_OK;
     }
     
@@ -943,6 +977,43 @@ static int nxfs_vfs_unlink(vfs_node_t *parent, const char *name) {
     nxfs_inode_t *inode = (nxfs_inode_t *)target->private_data;
     uint64_t inode_num = target->inode;
     
+    /* Read the parent directory first: if that fails nothing has changed */
+    uint8_t dir_buffer[NXFS_BLOCK_SIZE];
+    uint64_t parent_block = parent_inode->extents[0].start_block;
+    if (nxfs_read_block(nxfs->device, parent_block, dir_buffer) != 0) {
+        serial_puts("[NXFS] ERROR: unlink: cannot read the parent directory\n");
+        kfree(target->private_data);
+        kfree(target);
+        return VFS_ERR_IO;
+    }
+    
+    /* Remove the directory entry before freeing what it points to */
+    int removed = 0;
+    uint32_t pos = 0;
+    while (pos < NXFS_BLOCK_SIZE) {
+        nxfs_dirent_t *de = (nxfs_dirent_t *)(dir_buffer + pos);
+        if (de->record_len == 0) break;
+        
+        if (de->inode == inode_num) {
+            de->inode = 0;  /* Mark as deleted */
+            if (nxfs_write_block(nxfs->device, parent_block, dir_buffer) != 0) {
+                serial_puts("[NXFS] ERROR: unlink: cannot write the parent directory\n");
+                kfree(target->private_data);
+                kfree(target);
+                return VFS_ERR_IO;
+            }
+            removed = 1;
+            break;
+        }
+        pos += de->record_len;
+    }
+    if (!removed) {
+        serial_puts("[NXFS] ERROR: unlink: entry not in the parent's first block\n");
+        kfree(target->private_data);
+        kfree(target);
+        return VFS_ERR_IO;
+    }
+    
     /* Free all blocks */
     for (int i = 0; i < 12; i++) {
         if (inode->extents[i].block_count == 0) break;
@@ -954,28 +1025,13 @@ static int nxfs_vfs_unlink(vfs_node_t *parent, const char *name) {
     /* Free inode */
     nxfs_free_inode(nxfs, inode_num);
     
-    /* Remove directory entry */
-    uint8_t dir_buffer[NXFS_BLOCK_SIZE];
-    uint64_t parent_block = parent_inode->extents[0].start_block;
-    nxfs_read_block(nxfs->device, parent_block, dir_buffer);
-    
-    uint32_t pos = 0;
-    while (pos < NXFS_BLOCK_SIZE) {
-        nxfs_dirent_t *de = (nxfs_dirent_t *)(dir_buffer + pos);
-        if (de->record_len == 0) break;
-        
-        if (de->inode == inode_num) {
-            de->inode = 0;  /* Mark as deleted */
-            nxfs_write_block(nxfs->device, parent_block, dir_buffer);
-            break;
-        }
-        pos += de->record_len;
-    }
-    
     kfree(target->private_data);
     kfree(target);
     
-    nxfs_update_superblock(nxfs);
+    if (nxfs_update_superblock(nxfs) != 0) {
+        serial_puts("[NXFS] ERROR: unlink: cannot write the superblock\n");
+        return VFS_ERR_IO;
+    }
     return VFS_OK;
 }
 
@@ -1042,8 +1098,11 @@ static int nxfs_vfs_truncate(vfs_node_t *node, uint64_t new_size) {
     inode->blocks = new_blocks;
     node->size = new_size;
     
-    nxfs_write_inode(nxfs, node->inode, inode);
     (void)old_blocks;
+    if (nxfs_write_inode(nxfs, node->inode, inode) != 0) {
+        serial_puts("[NXFS] ERROR: truncate: cannot write the inode\n");
+        return VFS_ERR_IO;
+    }
     
     return VFS_OK;
 }
@@ -1078,7 +1137,12 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
     nxfs_inode_t *new_parent_inode = (nxfs_inode_t *)new_parent->private_data;
     uint8_t dir_buffer[NXFS_BLOCK_SIZE];
     uint64_t parent_block = new_parent_inode->extents[0].start_block;
-    nxfs_read_block(nxfs->device, parent_block, dir_buffer);
+    if (nxfs_read_block(nxfs->device, parent_block, dir_buffer) != 0) {
+        serial_puts("[NXFS] ERROR: rename: cannot read the target directory\n");
+        kfree(src->private_data);
+        kfree(src);
+        return VFS_ERR_IO;
+    }
     
     uint32_t pos = 0;
     int added = 0;
@@ -1116,28 +1180,41 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
         return VFS_ERR_NO_SPACE;
     }
     
-    nxfs_write_block(nxfs->device, parent_block, dir_buffer);
+    if (nxfs_write_block(nxfs->device, parent_block, dir_buffer) != 0) {
+        serial_puts("[NXFS] ERROR: rename: cannot write the target directory\n");
+        kfree(src->private_data);
+        kfree(src);
+        return VFS_ERR_IO;
+    }
     
-    /* Remove old directory entry */
+    /* Remove old directory entry. If this fails the file has two names
+     * (the old one and the new one); report it rather than hide it. */
+    int rc = VFS_OK;
     nxfs_inode_t *old_parent_inode = (nxfs_inode_t *)old_parent->private_data;
     uint64_t old_block = old_parent_inode->extents[0].start_block;
-    nxfs_read_block(nxfs->device, old_block, dir_buffer);
-    
-    pos = 0;
-    while (pos < NXFS_BLOCK_SIZE) {
-        nxfs_dirent_t *de = (nxfs_dirent_t *)(dir_buffer + pos);
-        if (de->record_len == 0) break;
-        if (de->inode == inode_num) {
-            de->inode = 0;
-            nxfs_write_block(nxfs->device, old_block, dir_buffer);
-            break;
+    if (nxfs_read_block(nxfs->device, old_block, dir_buffer) != 0) {
+        serial_puts("[NXFS] ERROR: rename: cannot read the old directory; old name kept\n");
+        rc = VFS_ERR_IO;
+    } else {
+        pos = 0;
+        while (pos < NXFS_BLOCK_SIZE) {
+            nxfs_dirent_t *de = (nxfs_dirent_t *)(dir_buffer + pos);
+            if (de->record_len == 0) break;
+            if (de->inode == inode_num) {
+                de->inode = 0;
+                if (nxfs_write_block(nxfs->device, old_block, dir_buffer) != 0) {
+                    serial_puts("[NXFS] ERROR: rename: cannot write the old directory; old name kept\n");
+                    rc = VFS_ERR_IO;
+                }
+                break;
+            }
+            pos += de->record_len;
         }
-        pos += de->record_len;
     }
     
     kfree(src->private_data);
     kfree(src);
-    return VFS_OK;
+    return rc;
 }
 
 /**
@@ -1533,7 +1610,10 @@ int nxfs_format(void *device, uint64_t total_blocks, const char *volume_name,
     /* Zero remaining inode table blocks */
     nxfs_memset(buffer, 0, NXFS_BLOCK_SIZE);
     for (uint64_t b = 1; b < inode_table_blocks; b++) {
-        nxfs_write_block(device, inode_table_start + b, buffer);
+        if (nxfs_write_block(device, inode_table_start + b, buffer) != 0) {
+            serial_puts("[NXFS] ERROR: Failed to zero the inode table\n");
+            return -5;
+        }
     }
     
     /* === Step 5: Initialize Root Directory === */

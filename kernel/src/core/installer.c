@@ -1958,7 +1958,10 @@ int installer_format_partitions(disk_info_t *disk) {
     sector[492] = 3; sector[493] = 0; sector[494] = 0; sector[495] = 0;
     sector[510] = 0x55; sector[511] = 0xAA;
     
-    ahci_write_sector(disk->port, part1_start + 1, sector);
+    if (ahci_write_sector(disk->port, part1_start + 1, sector) != 0) {
+        serial_puts("[INSTALL] ERROR: Failed to write FAT32 FSInfo sector\n");
+        return -1;
+    }
     
     /* Initialize FAT table */
     for (int i = 0; i < 512; i++) sector[i] = 0;
@@ -1966,8 +1969,11 @@ int installer_format_partitions(disk_info_t *disk) {
     sector[4] = 0xFF; sector[5] = 0xFF; sector[6] = 0xFF; sector[7] = 0x0F;  /* Cluster 1 reserved */
     sector[8] = 0xFF; sector[9] = 0xFF; sector[10] = 0xFF; sector[11] = 0x0F; /* Root dir end */
     
-    ahci_write_sector(disk->port, part1_start + 32, sector);
-    ahci_write_sector(disk->port, part1_start + 32 + fat_size, sector);  /* Second FAT copy */
+    if (ahci_write_sector(disk->port, part1_start + 32, sector) != 0 ||
+        ahci_write_sector(disk->port, part1_start + 32 + fat_size, sector) != 0) {  /* + second FAT copy */
+        serial_puts("[INSTALL] ERROR: Failed to write the FAT tables\n");
+        return -1;
+    }
     
     serial_puts("[INSTALL] EFI partition formatted\n");
     
