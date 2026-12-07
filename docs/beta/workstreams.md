@@ -45,8 +45,8 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | RAM above 4 GB | S9 | Waiting on owner (decision D7, `docs/kernel/proposals/beta-memory-layout.md`) |
 | Bootloader without gnu-efi (from-scratch rule) | S9 | Waiting on owner (decision D8, `docs/kernel/proposals/beta-loader-without-gnu-efi.md`); `boot/Makefile` still links gnu-efi |
 | Shutdown powers off and flushes files | S9 | In progress (2026-12-07) |
-| AHCI command timeout is reported as success (report 2026-12-02, item 1) | S9 | Not started: `ahci_issue_command()` still returns 0 after the completion wait runs out (checked 2026-12-07) |
-| `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Not started: `sys_info_impl()` still does not zero `sysinfo_t` (checked 2026-12-07) |
+| AHCI command timeout is reported as success (report 2026-12-02, item 1) | S9 | Done in review (2026-12-07): a timeout, error interrupt or ERR/DF status returns an error, is logged and resets the port; FAT, NXFS and the file syscalls return `-EIO`; ATA and NVMe fixed the same way. `ahci_cmd_test`, QEMU fault-injection run |
+| `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Done in review (2026-12-07): `sysinfo_t` zeroed and strings terminated; same leak fixed in `fb.info`, `fb.map` and `nxgame.get_buffer` |
 | First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | Not started (not re-checked) |
 | USB keyboard, mouse and boot stick | S8 | Paused |
 | License text matches file headers | Owner | Waiting on owner (not verified) |
