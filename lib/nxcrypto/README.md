@@ -31,6 +31,7 @@ generator.
 | --- | --- | --- |
 | `nxcrypto/sha2.h` | SHA-256, SHA-384, SHA-512 (streaming and one-shot), generic `nxc_hash_*` | NIST CAVP SHAVS ShortMsg, LongMsg and Monte Carlo for all three |
 | `nxcrypto/hmac.h` | HMAC-SHA-256/384/512, HKDF extract and expand | RFC 4231 (all three hashes), RFC 5869 |
+| `nxcrypto/pbkdf2.h` | PBKDF2 over HMAC-SHA-256/384/512 (password-based key derivation; the caller stores the iteration count) | RFC 7914 section 11 (PBKDF2-HMAC-SHA-256), the RFC 6070 inputs under HMAC-SHA-256 and HMAC-SHA-512, each recomputed with an independent implementation |
 | `nxcrypto/curve25519.h` | X25519, Ed25519 key, sign and verify | RFC 7748 section 5.2 (including 1000 iterations) and section 6.1, the 1024-entry Ed25519 reference set (includes RFC 8032 section 7.1) |
 | `nxcrypto/aead.h` | ChaCha20, Poly1305, ChaCha20-Poly1305, AES-128/256 (encrypt), AES-GCM (96-bit nonces) | RFC 8439 appendix A and section 2.8.2, the BoringSSL and OpenSSL ChaCha20-Poly1305 files (including must-fail cases), NIST CAVP AESAVS ECB KAT/MMT, NIST CAVP GCMVS encrypt and decrypt (including FAIL cases) |
 | `nxcrypto/pubkey.h` | ECDSA P-256/P-384 verify (raw r, s or strict DER), RSA PKCS#1 v1.5 and PSS verify, 1024 to 4096-bit keys | NIST CAVP ECDSA SigVer (FIPS 186-3), NIST CAVP RSA SigVer15 and SigVerPSS (FIPS 186-3), all with valid and invalid cases |

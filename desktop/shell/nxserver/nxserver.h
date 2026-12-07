@@ -60,6 +60,8 @@ int nxserver_owns_window(uint32_t shell_id);
 /* PID of the live client that owns shell window shell_id, 0 if it is not
  * a client window. */
 uint32_t nxserver_window_pid(uint32_t shell_id);
+/* PID of the client whose window has focus, or 0 (a shell window or none). */
+uint32_t nxserver_focused_pid(void);
 
 /*
  * The user asked to close shell window shell_id (close button, NX+W, dock).

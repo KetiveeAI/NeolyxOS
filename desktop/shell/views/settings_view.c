@@ -45,6 +45,7 @@ typedef struct {
 static const pane_entry_t g_panes[] = {
     { &settings_pane_about,         0, TILE_SYM(NXSYM_INFO,      0xFF0A84FF), "about this system computer version kernel processor cpu cores memory ram display resolution storage disk hardware specs configuration" },
     { &settings_pane_network,       0, TILE_SYM(NXSYM_WIFI,      0xFF0A84FF), "wifi wi-fi ethernet internet ip dns bluetooth" },
+    { &settings_pane_devices,       0, TILE_SYM(NXSYM_KEYBOARD,  0xFF636366), "devices hardware display processor memory network adapter usb drives sound" },
     { &settings_pane_notifications, 1, TILE_SYM(NXSYM_BELL,      0xFFFF453A), "alerts banners do not disturb focus" },
     { &settings_pane_sound,         1, TILE_SYM(NXSYM_VOLUME,    0xFFFF375F), "volume audio output input alert mute speaker" },
     { &settings_pane_general,       2, TILE_SYM(NXSYM_GEAR,      0xFF8E8E93), "about version processor memory system info" },
@@ -54,6 +55,8 @@ static const pane_entry_t g_panes[] = {
     { &settings_pane_dock,          2, TILE_SYM(NXSYM_GRID,      0xFF636366), "taskbar icon size magnification autohide hide" },
     { &settings_pane_privacy,       3, TILE_SYM(NXSYM_SHIELD,    0xFF0A84FF), "security firewall lock password permissions" },
     { &settings_pane_users,         3, TILE_SYM(NXSYM_USER,      0xFF5AC8FA), "accounts login password user" },
+    { &settings_pane_apps,          3, TILE_SYM(NXSYM_CHECK,     0xFF34C759), "app permissions policy allow deny ask access network files camera microphone background" },
+    { &settings_pane_passwords,     3, TILE_SYM(NXSYM_LOCK,      0xFF8E8E93), "password rules policy length generator strong lock attempts" },
     { &settings_pane_keyboard,      4, TILE_SYM(NXSYM_KEYBOARD,  0xFF8E8E93), "key repeat shortcuts input layout" },
     { &settings_pane_mouse,         4, TILE_KIND(STILE_MOUSE,    0xFF8E8E93), "trackpad pointer cursor tracking scroll click" },
     { &settings_pane_datetime,      4, TILE_SYM(NXSYM_CLOCK,     0xFF0A84FF), "clock time zone calendar 24-hour" },
@@ -76,6 +79,7 @@ static const struct { const char *alias; const char *id; } g_aliases[] = {
     { "taskbar", "dock" }, { "accounts", "users" }, { "date", "datetime" },
     { "time", "datetime" }, { "updates", "update" }, { "displays", "display" },
     { "bluetooth", "network" }, { "wifi", "network" },
+    { "permissions", "apps" }, { "policy", "apps" }, { "hardware", "devices" },
 };
 
 static const settings_tile_t g_tile_neutral = TILE_SYM(NXSYM_GEAR, 0xFF8E8E93);
@@ -234,6 +238,7 @@ static int first_match(void) {
 static void show_pane(int idx, int push) {
     if (idx < 0 || idx >= PANE_COUNT || !g_panes[idx].pane) return;
     if (idx == V.current && V.hist_len > 0) return;
+    settings_passwords_forget();         /* a generated password never outlives its page */
     V.current = idx;
     if (push) {
         if (V.hist_len == 0) {
@@ -336,6 +341,7 @@ int settings_view_show_pane(const char *pane_id) {
 int settings_view_open(uint32_t win_id) {
     if (win_id == 0) return -1;
     V.win_id = win_id;
+    settings_passwords_forget();
     if (sprefs_init() != 0) settings_log("open: preferences unavailable, changes apply for this session only");
     static const char *const sizes[] = { "small", "medium", "large" };
     V.sidebar_size = sprefs_get_choice("appearance", "sidebar_icon_size", sizes, 3, 1);

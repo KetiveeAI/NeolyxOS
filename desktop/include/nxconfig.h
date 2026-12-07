@@ -20,6 +20,7 @@
 #define NXC_MAX_KEY_LEN      64
 #define NXC_MAX_VALUE_LEN    256
 #define NXC_MAX_LINE_LEN     512
+#define NXC_MAX_FILE_BYTES   65536   /* a larger .nlc file is not read */
 
 /* Config file paths */
 #define NXC_SYSTEM_CONFIG    "/System/Config/system.nlc"
@@ -47,6 +48,9 @@ typedef struct {
     nxc_section_t sections[NXC_MAX_SECTIONS];
     int section_count;
     int modified;  /* 1 if changes need saving */
+    int loaded_from_disk;  /* 1 once the file was read or written */
+    int save_blocked;      /* 1 when the file exists but could not be read:
+                              saving would replace it with defaults */
 } nxc_config_t;
 
 /* ============ API Functions ============ */
@@ -57,6 +61,18 @@ typedef struct {
  * @return Config handle or NULL on error
  */
 nxc_config_t* nxc_config_load(const char *path);
+
+/**
+ * Parse .nlc text into config (on top of what it holds). Returns the number
+ * of malformed lines skipped (0 = all good), or -1 for a bad argument.
+ * No I/O; host-tested in tests/host/nxconfig_test.c.
+ */
+int nxc_config_parse(nxc_config_t *config, const char *text, size_t len);
+
+/**
+ * Write config as .nlc text into out. 0 on success, -1 if it does not fit.
+ */
+int nxc_config_serialize(const nxc_config_t *config, char *out, size_t cap, size_t *len);
 
 /**
  * Save config to file
@@ -120,8 +136,10 @@ uint32_t nxc_get_color(nxc_config_t *config, const char *section,
  * @param config Config handle
  * @param section Section name (created if not exists)
  * @param key Key name
- * @param value Value to set
- * @return 0 on success, -1 on error
+ * @param value Value to set: no control bytes, at most NXC_MAX_VALUE_LEN-1
+ *              bytes. Leading and trailing spaces are dropped (the file
+ *              format cannot keep them).
+ * @return 0 on success, -1 on error (invalid name or value, table full)
  */
 int nxc_set_string(nxc_config_t *config, const char *section, 
                    const char *key, const char *value);

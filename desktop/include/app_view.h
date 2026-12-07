@@ -45,6 +45,11 @@ typedef struct {
     void (*scroll)(desktop_window_t *win, int32_t lx, int32_t ly, int32_t notches, void *ctx);
 } app_view_t;
 
+/* The registered views, for code that lists them (the app policy store). */
+int app_view_count(void);
+/* NULL when index is out of range. */
+const app_view_t *app_view_at(int index);
+
 /* Find a view by window/launch name (case-insensitive). NULL if none. */
 const app_view_t *app_view_find(const char *name);
 

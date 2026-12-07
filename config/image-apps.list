@@ -49,3 +49,6 @@ tests/userland/nxgpudemo     nxgpudemo   /apps/nxgpudemo
 
 # --- sdk/cxx: the C++20 reference app (window, std::thread render pool, keys, pointer) ---
 sdk/cxx/examples/hello_window   cxxhello    /apps/cxxhello
+
+# --- NXBus: app to app messaging test (libnxbus against the desktop broker) ---
+tests/userland/bustest       bustest     /apps/bustest

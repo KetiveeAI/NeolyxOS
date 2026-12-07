@@ -30,6 +30,7 @@
 #include "window_manager.h"
 #include "nxserver.h"
 #include "nxw_check.h"
+#include "nxpolicy.h"
 
 /* ============ Limits ============ */
 
@@ -480,6 +481,7 @@ static void disconnect(nxs_client_t *c, const char *why) {
     lg_end();
     int r = nx_handle_close(c->chan);
     if (r != 0) { lg_begin(); lg_str("handle.close failed: "); lg_dec(r); lg_end(); }
+    desktop_app_release_pid(c->pid);
     s_zero(c, sizeof(*c));
 }
 
@@ -523,6 +525,7 @@ static void accept_clients(void) {
         c->used = 1;
         c->chan = h;
         c->pid = pid;
+        desktop_app_claim_pid(pid);        /* ties the app id to this connection */
         g_seen_pids[g_seen_next % NXS_SEEN_PIDS] = pid;
         g_seen_next++;
         lg_begin(); lg_client(c); lg_str(" connected"); lg_end();
@@ -749,6 +752,13 @@ static void req_shell_open(nxs_client_t *c, const nxw_shell_open_t *m) {
     if (!w->shell_id || desktop_window_info(w->shell_id, &info) != 0 || !info.focused) {
         lg_begin(); lg_client(c); lg_str(" SHELL_OPEN refused: window "); lg_dec(m->win);
         lg_str(" does not have the focus"); lg_end();
+        send_error(c, seq, NXW_OP_SHELL_OPEN, -NXW_EPERM, m->win);
+        return;
+    }
+    /* App policy (System Settings > App Permissions). An app the shell did
+     * not start has no id and gets the third-party defaults. */
+    if (!nxpolicy_check(desktop_app_id_for_pid(c->pid), NXPERM_SHELL_OPEN)) {
+        lg_begin(); lg_client(c); lg_str(" SHELL_OPEN refused: app policy"); lg_end();
         send_error(c, seq, NXW_OP_SHELL_OPEN, -NXW_EPERM, m->win);
         return;
     }
@@ -1005,6 +1015,19 @@ int nxserver_wait(uint32_t timeout_ms) {
 
 int nxserver_owns_window(uint32_t shell_id) {
     return g_ready && shell_id != 0 && win_by_shell(shell_id) != NULL;
+}
+
+uint32_t nxserver_focused_pid(void) {
+    if (!g_ready) return 0;
+    for (int i = 0; i < NXS_WINDOWS; i++) {
+        nxs_win_t *w = &g_wins[i];
+        if (!w->id || !w->shell_id || w->closing) continue;
+        desktop_window_info_t info;
+        if (desktop_window_info(w->shell_id, &info) != 0 || !info.focused) continue;
+        const nxs_client_t *c = client_of(w);
+        return (c && c->used && !c->dead) ? c->pid : 0;
+    }
+    return 0;
 }
 
 uint32_t nxserver_window_pid(uint32_t shell_id) {

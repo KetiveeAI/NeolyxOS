@@ -55,7 +55,11 @@ Key repeat rate and delay, pointer tracking speed, double-click interval and pri
 
 These belong to other desktop areas or to libraries. They are listed so the lead can route them.
 
-- `lib/nxconfig.c`: `nxc_config_load()` returns built-in defaults, and `nxc_config_save()` does not write to disk (VFS TODO). Settings writes every preference through it, so preferences persist once the VFS write lands. No change to Settings is needed. The handle pool has 4 slots, and `anveshan_load_settings()` / `anveshan_save_settings()` take a new slot on every call, which can exhaust the pool. Settings loads its handle once and keeps it.
+- `lib/nxconfig.c`: done (2026-12-07). Files are read at load and written by `nxc_config_save()` through a verified copy-then-rename save (`lib/nxsec_platform.c`), so preferences survive a restart. Every caller that loads the same path shares one handle, which fixes the 4-slot pool running out and stops one component's save from dropping another's change. Host test: `tests/host/nxconfig_test.c`.
 - NXUI has no accent-color setter. The Appearance pane saves `appearance.accent` and explains that the system accent stays Saffron.
 - Dock: `dock_tick()` does not implement auto-hide, and `dock_render()` lays out only along the bottom edge. Settings stores both preferences through `settings_dock_adapter.c`.
-- `control_center.c` opens Settings with `desktop_launch_app("Settings")`. `app_view_find()` does not match that name, so the launch does nothing when Settings is closed. The fix is to launch `"System Settings"` or call `settings_view_show_pane()`. While Settings is open, it already polls `control_center_get_pending_panel()` and switches to the requested pane.
+- `control_center.c` opens Settings with `desktop_launch_app("Settings")`: fixed by the `"Settings"` alias in `shell/app_views.c`.
+
+## Devices, App Permissions and Passwords
+
+See `devices-policy-passwords.md` for the kernel interfaces those panes need.

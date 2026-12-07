@@ -37,6 +37,9 @@
 #include "../include/desktop_items.h"
 #include "../include/menubar.h"
 #include "../include/app_view.h"
+#include "../include/nxpolicy.h"
+#include "../include/nxpassword.h"
+#include "../include/nxconfig.h"
 #include "../include/setup_assistant.h"
 #include "../include/overview.h"
 #include "../include/stage.h"
@@ -45,6 +48,8 @@
 #include "../include/nxicon_pack.h"
 #include "nxserver/nxserver.h"
 #include "nxserver/nxs_damage.h"
+#include "nxbus/nxbus_desktop.h"
+#include "nxbus/nxbus_broker.h"
 #define nxc_cosf_shell nxc_cosf_pub
 #define nxc_sinf_shell nxc_sinf_pub
 
@@ -3230,24 +3235,169 @@ static const struct {
 #define DISK_APP_LAUNCH_GRACE_MS 3000u
 static uint64_t g_disk_app_launch_ms[DISK_APP_COUNT];
 static int      g_disk_app_launch_pid[DISK_APP_COUNT];
-/* The last few PIDs started for each disk app (several copies can be open,
- * e.g. Path windows on different folders). The shell trusts a client
- * window as "its" app only when the PID is one it started here, never by
- * the window title, which any client can set. */
-#define DISK_APP_PID_RING 8
-static uint32_t g_disk_app_pids[DISK_APP_COUNT][DISK_APP_PID_RING];
-static uint32_t g_disk_app_pid_next[DISK_APP_COUNT];
+/* Processes the shell started (disk apps and /apps programs from the app
+ * drawer). The shell trusts a client as a given app only when its PID is
+ * one it started here, never by the window title, which any client can set.
+ * The app id is the program path; /apps is read-only under System
+ * Integrity Protection, so the path names the code that runs.
+ *
+ * The kernel hands out PIDs round-robin and reuses them after about 255
+ * starts, and it has no call yet that says whether a PID is still the same
+ * process. So an entry is only trusted while it is tied to a live
+ * connection: the window server and the message bus "claim" the PID when
+ * that process connects and "release" it on disconnect, and the entry is
+ * cleared when the last claim goes. An entry no process has claimed is
+ * trusted for STARTED_CLAIM_MS after the start, then dropped. A PID that
+ * ends and is reused therefore never inherits an identity unless the reuse
+ * happens inside that window before the app ever connected. */
+#define STARTED_SLOTS     32
+#define STARTED_CLAIM_MS  15000u
+#define STARTED_PATH_MAX  64
+typedef struct {
+    uint32_t pid;                   /* 0 = free */
+    uint32_t claims;                /* live connections of this process */
+    uint64_t spawned_ms;            /* nx_gettime() right after nx_spawn returned */
+    int      disk_app;              /* index into g_disk_apps, or -1 */
+    char     path[STARTED_PATH_MAX];
+} started_proc_t;
+static started_proc_t g_started[STARTED_SLOTS];
 
-int desktop_app_started_pid(const char *name, uint32_t pid) {
-    if (!name || pid == 0) return 0;
-    for (int i = 0; i < DISK_APP_COUNT; i++) {
-        if (!shell_streq_ci(name, g_disk_apps[i].name)) continue;
-        for (int k = 0; k < DISK_APP_PID_RING; k++) {
-            if (g_disk_app_pids[i][k] == pid) return 1;
+/* 1 while e may be trusted (claimed, or new and not yet claimed). */
+static int started_valid(const started_proc_t *e, uint64_t now) {
+    if (e->pid == 0) return 0;
+    if (e->claims > 0) return 1;
+    return now >= e->spawned_ms && now - e->spawned_ms <= STARTED_CLAIM_MS;
+}
+
+/* The entry for pid, or NULL. An expired unclaimed entry is cleared. */
+static started_proc_t *started_find(uint32_t pid) {
+    if (pid == 0) return 0;
+    uint64_t now = nx_gettime();
+    for (int k = 0; k < STARTED_SLOTS; k++) {
+        started_proc_t *e = &g_started[k];
+        if (e->pid != pid) continue;
+        if (!started_valid(e, now)) {
+            e->pid = 0;
+            e->claims = 0;
+            serial_puts("[DESKTOP] started-process entry expired (never connected)\n");
+            return 0;
         }
-        return 0;
+        return e;
     }
     return 0;
+}
+
+static int started_free_slot(void) {
+    uint64_t now = nx_gettime();
+    for (int k = 0; k < STARTED_SLOTS; k++)
+        if (!started_valid(&g_started[k], now)) return k;
+    return -1;
+}
+
+int desktop_spawn_tracked(const char *path, char *const argv[], int disk_app) {
+    int n = 0;
+    if (!path) return -1;
+    while (path[n] && n < STARTED_PATH_MAX) n++;
+    if (n == 0 || n >= STARTED_PATH_MAX) {
+        serial_puts("[DESKTOP] ERROR: program path too long to track; not started\n");
+        return -1;
+    }
+    /* Every program the shell starts must be tracked: an untracked one
+     * would run with no app id (the defaults for other apps), side-stepping
+     * the user's settings for it. The kernel cannot end it afterwards, so
+     * the check comes before the start. */
+    int slot = started_free_slot();
+    if (slot < 0) {
+        serial_puts("[DESKTOP] ERROR: too many programs started and still running; not starting ");
+        serial_puts(path);
+        serial_puts("\n");
+        return -2;
+    }
+    int pid = nx_spawn(path, argv, 0);
+    uint64_t now = nx_gettime();
+    if (pid <= 0) return -1;
+    /* Any older entry with this PID belongs to an ended process. */
+    for (int k = 0; k < STARTED_SLOTS; k++)
+        if (g_started[k].pid == (uint32_t)pid) { g_started[k].pid = 0; g_started[k].claims = 0; }
+    started_proc_t *e = &g_started[slot];
+    e->pid = (uint32_t)pid;
+    e->claims = 0;
+    e->spawned_ms = now;
+    e->disk_app = (disk_app >= 0 && disk_app < DISK_APP_COUNT) ? disk_app : -1;
+    for (int i = 0; i <= n; i++) e->path[i] = path[i];
+    return pid;
+}
+
+void desktop_app_claim_pid(uint32_t pid) {
+    started_proc_t *e = started_find(pid);
+    if (e && e->claims < 0xFFFFu) e->claims++;
+}
+
+void desktop_app_release_pid(uint32_t pid) {
+    started_proc_t *e = started_find(pid);
+    if (!e || e->claims == 0) return;
+    if (--e->claims == 0) {
+        /* Its last connection closed: the process is ending, or it chose
+         * to drop its identity. Either way the PID is no longer trusted. */
+        e->pid = 0;
+    }
+}
+
+int desktop_app_started_pid(const char *name, uint32_t pid) {
+    const started_proc_t *e = name ? started_find(pid) : 0;
+    return e && e->disk_app >= 0 && shell_streq_ci(name, g_disk_apps[e->disk_app].name);
+}
+
+const char *desktop_app_id_for_pid(uint32_t pid) {
+    const started_proc_t *e = started_find(pid);
+    return e ? e->path : 0;
+}
+
+/*
+ * Tell the app policy store (nxpolicy.h) which apps exist, then load the
+ * stored policy. Shell views are system views (they run inside the desktop
+ * and cannot be restricted); programs in g_disk_apps are built-in apps.
+ * A load failure is logged by nxpolicy and leaves every app on its
+ * defaults.
+ */
+static void desktop_policy_init(void) {
+    char id[NXPOLICY_ID_MAX];
+    for (int i = 0; i < app_view_count(); i++) {
+        const app_view_t *v = app_view_at(i);
+        if (!v || !v->name) continue;
+        static const char prefix[] = "view:";
+        int n = 0;
+        for (; prefix[n]; n++) id[n] = prefix[n];
+        for (int k = 0; v->name[k] && n + 1 < (int)sizeof(id); k++) id[n++] = v->name[k];
+        id[n] = '\0';
+        if (nxpolicy_register(id, v->name, NXPOLICY_CLASS_SYSTEM_VIEW) != NXPOLICY_OK) {
+            serial_puts("[DESKTOP] WARNING: app policy did not accept view ");
+            serial_puts(v->name);
+            serial_puts("\n");
+        }
+    }
+    for (int i = 0; i < DISK_APP_COUNT; i++) {
+        const char *name = shell_streq_ci(g_disk_apps[i].name, "Path") ? "Files" : g_disk_apps[i].name;
+        if (nxpolicy_register(g_disk_apps[i].path, name, NXPOLICY_CLASS_BUILTIN_APP) != NXPOLICY_OK) {
+            serial_puts("[DESKTOP] WARNING: app policy did not accept ");
+            serial_puts(g_disk_apps[i].path);
+            serial_puts("\n");
+        }
+    }
+    (void)nxpolicy_load();
+
+    /* Password rules (System Settings > Passwords), "passwords" section of
+     * the user config. Out-of-range values keep the built-in defaults. */
+    nxc_config_t *cfg = nxc_config_load(NXC_USER_DEFAULTS);
+    if (cfg) {
+        nxpw_policy_t p;
+        nxpw_policy_defaults(&p);
+        p.min_length = nxc_get_int(cfg, "passwords", "min_length", p.min_length);
+        p.max_failed_attempts = nxc_get_int(cfg, "passwords", "max_failed_attempts", p.max_failed_attempts);
+        p.auto_lock_minutes = nxc_get_int(cfg, "passwords", "auto_lock_minutes", p.auto_lock_minutes);
+        if (nxpw_policy_set(&p) != 0)
+            serial_puts("[DESKTOP] WARNING: stored password rules are out of range; using the defaults\n");
+    }
 }
 
 /*
@@ -3300,7 +3450,13 @@ static int desktop_launch_disk_app_arg(const char *name, const char *arg) {
         argv[0] = (char *)g_disk_apps[i].path;
         argv[1] = (char *)arg;
         argv[2] = 0;
-        int pid = nx_spawn(g_disk_apps[i].path, arg ? argv : NULL, 0);
+        int pid = desktop_spawn_tracked(g_disk_apps[i].path, arg ? argv : NULL, i);
+        if (pid == -2) {
+            notification_push(g_disk_apps[i].name, "Too many apps open",
+                              "Close some apps and try again.", 0xFFFF453A);
+            g_disk_app_launch_pid[i] = 0;
+            return -1;
+        }
         if (pid <= 0) {
             serial_puts("[DESKTOP] ERROR: could not start ");
             serial_puts(g_disk_apps[i].path);
@@ -3313,8 +3469,6 @@ static int desktop_launch_disk_app_arg(const char *name, const char *arg) {
         }
         g_disk_app_launch_pid[i] = pid;
         g_disk_app_launch_ms[i] = now;
-        g_disk_app_pids[i][g_disk_app_pid_next[i] % DISK_APP_PID_RING] = (uint32_t)pid;
-        g_disk_app_pid_next[i]++;
         return 0;
     }
     return 1;
@@ -3741,9 +3895,15 @@ int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pit
     /* First-run Setup Assistant (active only until setup completes) */
     setup_assistant_init();
 
+    /* App policy before the window server, which enforces part of it. */
+    desktop_policy_init();
+
     /* Window server: apps open windows through port "nx.display". A failure
      * is logged by nxserver_init; the shell keeps running without it. */
     nxserver_init(g_desktop.width, g_desktop.height);
+    /* App to app messaging (port "nx.bus"). A failure is logged by the
+     * broker; the desktop runs on without the bus. */
+    (void)nxbus_desktop_init();
     
     nx_debug_print("[DESKTOP] All init done! Starting main loop...\n");
     
@@ -3969,6 +4129,7 @@ void desktop_run(void) {
         /* App windows: requests (commits add damage), CONFIGURE, pointer
          * motion (never blocks) */
         nxserver_poll();
+        nxbus_broker_poll();
         
         g_pf[PF_INPUT] += rdtsc_now() - pf_in0;
         
