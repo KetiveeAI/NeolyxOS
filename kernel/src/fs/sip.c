@@ -48,6 +48,8 @@ static int g_rule_count = 0;
  *   NO_DELETE  - every userspace process (delete and rename)
  *   SYSTEM     - ordinary user processes; system processes may modify
  *   ADMIN      - ordinary user processes until an accounts service exists
+ *   SECRET     - ordinary user processes may not even read or list it
+ *                (opens for reading and directory listings are checked)
  * Kernel-internal callers (installer, fs_init) are never blocked.
  *
  * A top-level entry with no rule of its own ("/foo") is treated as SYSTEM:
@@ -70,6 +72,11 @@ static const sip_rule_t g_default_rules[] = {
     /* System settings - the desktop (a system process) saves them */
     { "/System/Config", SIP_PROT_SYSTEM | SIP_PROT_NO_DELETE, 0 },
     { "/System/Config", SIP_PROT_SYSTEM, 1 },
+    
+    /* Account store (password hashes, desktop/lib/nxaccount.c) - only
+     * system processes may read, list or change it */
+    { "/System/Security", SIP_PROT_SYSTEM | SIP_PROT_SECRET | SIP_PROT_NO_DELETE, 0 },
+    { "/System/Security", SIP_PROT_SYSTEM | SIP_PROT_SECRET, 1 },
     
     /* Libraries and apps - system processes and (later) admins */
     { "/Library",       SIP_PROT_SYSTEM | SIP_PROT_ADMIN | SIP_PROT_NO_DELETE, 0 },
@@ -289,16 +296,12 @@ static const char *sip_op_name(int operation) {
         case SIP_OP_RENAME: return "rename";
         case SIP_OP_CHMOD:  return "chmod";
         case SIP_OP_CHOWN:  return "chown";
+        case SIP_OP_READ:   return "read";
         default:            return "unknown";
     }
 }
 
 int sip_check_path(const char *path, int operation) {
-    /* Read operations always allowed */
-    if (operation == SIP_OP_READ) {
-        return 0;
-    }
-    
     /* Before sip_init (early boot) and in recovery mode nothing is enforced */
     if (!g_sip_ready || g_sip_status == SIP_DISABLED) {
         return 0;
@@ -327,7 +330,14 @@ int sip_check_path(const char *path, int operation) {
     int removing = (operation == SIP_OP_DELETE || operation == SIP_OP_RENAME);
     int denied = 0;
     
-    if (prot & SIP_PROT_IMMUTABLE) denied = 1;
+    if (operation == SIP_OP_READ) {
+        /* Reads are free except SECRET paths, which only system
+         * processes may read or list */
+        if (!((prot & SIP_PROT_SECRET) && caller == SIP_CALLER_USER)) {
+            return 0;
+        }
+        denied = 1;
+    } else if (prot & SIP_PROT_IMMUTABLE) denied = 1;
     if (prot & SIP_PROT_READ_ONLY) denied = 1;
     if (removing && (prot & SIP_PROT_NO_DELETE)) denied = 1;
     if (caller == SIP_CALLER_USER) {

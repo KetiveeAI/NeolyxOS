@@ -49,6 +49,7 @@ typedef enum {
 
 struct nx_proc_ipc;                     /* core/nx_handle.h */
 struct nx_fdtab;                        /* core/nx_fdtab.h */
+struct nx_mmap;                         /* core/nx_mmap.h */
 
 /* ============ CPU Context ============ */
 
@@ -135,6 +136,13 @@ typedef struct process {
     int stack_released;                 /* Kernel stack + FPU area already freed */
     struct nx_proc_ipc *ipc;            /* Handles + shm mappings (NULL until first use) */
     uint32_t sched_class;               /* NX_CLASS_* for apps (K1); ignored for system/kernel */
+    struct nx_mmap *mmap;               /* mmap area bookkeeping (NULL until the first mmap) */
+    uint32_t job;                       /* Job id (a PID) for Ctrl-C and proc.kill; see
+                                         * beta-process-abi.md section 7.1 */
+    struct nx_file *io_hold;            /* Open file a blocking read/write holds a
+                                         * reference on while it may sleep; dropped
+                                         * by terminate() if the process is ended
+                                         * there (core/nx_file.c) */
 } process_t;
 
 /* ============ Process API ============ */
@@ -202,6 +210,32 @@ int32_t process_spawn_file(const char *path, int argc, const char *const *argv,
                            uint32_t flags);
 
 /**
+ * Extra start-up state for process_spawn_file_ex() (spawn_ex, section 7 of
+ * docs/kernel/proposals/beta-process-abi.md). Everything here is validated
+ * by the caller; the spawn takes its own references on the files.
+ */
+struct nx_file;
+typedef struct {
+    int envc;                           /* 0..NX_SPAWN_ENVP_MAX */
+    const char *const *envp;            /* kernel strings, may be NULL when envc == 0 */
+    int max_args;                       /* argv limit for this call */
+    int max_len;                        /* bytes per string, with the NUL */
+    int new_job;                        /* the child's job is its own PID */
+    uint32_t job;                       /* explicit job (already checked), 0 = caller's */
+    const char *cwd;                    /* normalised directory, or NULL = caller's */
+    struct nx_file *fds[PROCESS_FD_MAX];/* child fd -> open file, NULL = closed */
+    struct nx_file *log_file;           /* owner is set to the child once it exists */
+} process_spawn_opts_t;
+
+/**
+ * process_spawn_file() with an fd table, environment, working directory and
+ * job (spawn_ex). Nothing is created and no reference is taken on failure.
+ * @return PID (> 0) or negative errno
+ */
+int32_t process_spawn_file_ex(const char *path, int argc, const char *const *argv,
+                              uint32_t flags, const process_spawn_opts_t *opts);
+
+/**
  * Prepare FXSAVE support and the clean FPU image new processes start from.
  * Sets CR0.MP, clears CR0.EM/TS, sets CR4.OSFXSR/OSXMMEXCPT.
  */
@@ -232,6 +266,14 @@ void process_exit_on_fault(uint64_t vector) __attribute__((noreturn));
  * @return PID of exited child or -1 on error
  */
 int32_t process_wait(int32_t pid, int *status);
+
+/**
+ * Wait for a waitable (not detached) child (wait_ex, section 7.2).
+ * @param pid    > 0 for that child, -1 for any
+ * @param nohang return 0 instead of blocking when no child has exited
+ * @return PID, 0 (nohang, nothing yet), or -ECHILD
+ */
+int32_t process_wait_ex(int32_t pid, int *status, int nohang);
 
 /**
  * Get current process.

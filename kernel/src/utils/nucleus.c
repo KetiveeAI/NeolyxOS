@@ -265,8 +265,14 @@ int nucleus_read_disk(int port, uint64_t lba, uint32_t count, void *buffer) {
         void *ctrl = nvme_get_controller(ctrl_idx);
         if (!ctrl) return -1;
         
-        /* Assuming NSID = index + 1 */
-        return nvme_read(ctrl, ns_idx + 1, lba, count, buffer);
+        /* Assuming NSID = index + 1. nvme_read returns the bytes moved;
+         * callers here expect 0 for "all of it" and non-zero otherwise. */
+        int r = nvme_read(ctrl, ns_idx + 1, lba, count, buffer);
+        if (r < 0 || (uint64_t)r != (uint64_t)count * 512u) {
+            serial_puts("[NUCLEUS] ERROR: NVMe read failed or was short\n");
+            return -1;
+        }
+        return 0;
     } else {
         /* AHCI */
         return ahci_read(port, lba, count, buffer);
@@ -282,7 +288,12 @@ int nucleus_write_disk(int port, uint64_t lba, uint32_t count, const void *buffe
         void *ctrl = nvme_get_controller(ctrl_idx);
         if (!ctrl) return -1;
         
-        return nvme_write(ctrl, ns_idx + 1, lba, count, buffer);
+        int r = nvme_write(ctrl, ns_idx + 1, lba, count, buffer);
+        if (r < 0 || (uint64_t)r != (uint64_t)count * 512u) {
+            serial_puts("[NUCLEUS] ERROR: NVMe write failed or was short\n");
+            return -1;
+        }
+        return 0;
     } else {
         /* AHCI */
         return ahci_write(port, lba, count, buffer);

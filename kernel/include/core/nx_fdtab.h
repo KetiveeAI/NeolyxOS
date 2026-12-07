@@ -73,6 +73,7 @@ int nx_fd_close(struct process *proc, int64_t fd);
 
 /** Close every fd (exit, kill, fault). Logs how many were open. */
 void nx_fd_close_all(struct process *proc);
+void nx_fd_drop_io_hold(struct process *proc);   /* terminate(): a sleeping read/write's reference */
 
 /** Close the fds marked NX_FD_CLOEXEC (exec). */
 void nx_fd_close_on_exec(struct process *proc);

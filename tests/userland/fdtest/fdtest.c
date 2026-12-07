@@ -17,6 +17,8 @@
  *   6. fd.ctl: close-on-exec flag, status flags, fd type.
  *   7. fstat matches stat; a directory fd reads as -EISDIR.
  *   8. Errors are -errno: ENOENT, EINVAL, EISDIR, ENOTDIR, EEXIST, EACCES
+ *      (including SIP: /System is read-only, the account store in
+ *      /System/Security cannot even be read)
  *      (open of a directory for writing is checked in a /tmp directory).
  *   9. Working directory per process: chdir/getcwd, relative paths, and a
  *      spawned child starts in its parent's directory.
@@ -381,6 +383,18 @@ static void test_errors(void) {
     }
     r = open_path("/System/fdtest-denied", O_WRONLY | O_CREATE);
     check(r == -EACCES, "create in /System is -EACCES (SIP)", r);
+    /* The account store (SIP SECRET): an ordinary process may not read,
+     * list or write it, whatever spelling of the path it uses. */
+    r = open_path("/System/Security/accounts.nlc", O_RDONLY);
+    check(r == -EACCES, "read of the account store is -EACCES (SIP secret)", r);
+    r = open_path("/system/SECURITY/accounts.nlc", O_RDONLY);
+    check(r == -EACCES, "read of the account store in other case is -EACCES", r);
+    r = open_path("/Users/../System/./Security//accounts.nlc", O_RDONLY);
+    check(r == -EACCES, "read of the account store through .. is -EACCES", r);
+    r = open_path("/System/Security", O_RDONLY);
+    check(r == -EACCES, "open of the account store folder is -EACCES", r);
+    r = open_path("/System/Security/accounts.nlc", O_WRONLY | O_CREATE);
+    check(r == -EACCES, "write of the account store is -EACCES", r);
     r = sc2(SYS_MKDIR, (int64_t)"/apps", 0755);
     check(r == -EEXIST, "mkdir of an existing directory is -EEXIST", r);
     r = sc1(SYS_RMDIR, (int64_t)SELF_PATH);

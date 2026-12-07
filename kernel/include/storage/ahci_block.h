@@ -50,6 +50,12 @@ ahci_block_dev_t *ahci_block_open_partition(int port, uint64_t start_sector, uin
 /**
  * Close an AHCI block device.
  */
+/**
+ * Flush the drive write cache under this device (FLUSH CACHE EXT).
+ * @return 0 on success, -1 on failure (logged by the AHCI driver)
+ */
+int ahci_block_flush(void *device);
+
 void ahci_block_close(ahci_block_dev_t *dev);
 
 /**

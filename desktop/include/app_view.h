@@ -43,6 +43,9 @@ typedef struct {
     /* Scroll wheel while the pointer is over the content area (focused or
      * not). LOCAL coordinates; notches > 0 scrolls toward the end. May be NULL. */
     void (*scroll)(desktop_window_t *win, int32_t lx, int32_t ly, int32_t notches, void *ctx);
+    /* The window was destroyed: release what the view holds (processes,
+     * fds). Called once, after the last render. May be NULL. */
+    void (*close)(uint32_t win_id);
 } app_view_t;
 
 /* The registered views, for code that lists them (the app policy store). */
@@ -99,6 +102,7 @@ void shell_view_render(desktop_window_t *win, void *ctx);
 void shell_view_key(desktop_window_t *win, uint8_t sc, uint8_t pressed, void *ctx);
 void shell_view_mouse(desktop_window_t *win, int32_t lx, int32_t ly, uint8_t b, uint8_t pb, void *ctx);
 void shell_view_scroll(desktop_window_t *win, int32_t lx, int32_t ly, int32_t notches, void *ctx);
+void shell_view_close(uint32_t win_id);
 
 /* shell/views/notes_view.c  (Notes: the plain-text note editor; notes live in ~/Documents/Notes) */
 int  notes_view_open(uint32_t win_id);

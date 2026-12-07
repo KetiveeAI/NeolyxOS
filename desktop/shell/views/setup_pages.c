@@ -10,6 +10,7 @@
  */
 
 #include "setup_internal.h"
+#include "nxpassword.h"
 #include "nxframe.h"
 #include "nxsyscall.h"
 
@@ -421,10 +422,22 @@ static void render_account(nxc_canvas_t *c, nxc_rect_t card) {
     float fx = r.x + (r.w - (labw + gap + fw)) * 0.5f + labw + gap;
     float lx = fx - gap - labw;
 
+    /* The minimum length follows the policy in force (Settings > Passwords). */
+    char pw_help[64];
+    {
+        int ml = nxpw_policy()->min_length;
+        const char *a = "Use ", *b = " or more characters with a mix of types.";
+        size_t n = 0;
+        while (*a) pw_help[n++] = *a++;
+        if (ml >= 10) pw_help[n++] = (char)('0' + (ml / 10) % 10);
+        pw_help[n++] = (char)('0' + ml % 10);
+        while (*b && n + 1 < sizeof(pw_help)) pw_help[n++] = *b++;
+        pw_help[n] = '\0';
+    }
     struct { const char *label, *ph, *err, *help; setup_field_t *f; } rows[5] = {
         { "Full name",    "Required",     e.full,     0, &g_setup.full_name },
         { "Account name", "Required",     e.account,  "Used for your home folder and to sign in.", &g_setup.account },
-        { "Password",     "Required",     e.password, "Use 8 or more characters with a mix of types.", &g_setup.password },
+        { "Password",     "Required",     e.password, pw_help, &g_setup.password },
         { "Verify",       "Required",     e.verify,   0, &g_setup.verify },
         { "Hint",         "Optional",     e.hint,     "Shown after several failed sign-in attempts.", &g_setup.hint },
     };
@@ -438,6 +451,14 @@ static void render_account(nxc_canvas_t *c, nxc_rect_t card) {
         draw_message(c, fx + 2.0f, my, se ? rows[i].err : 0,
                      (setup_focus_slot() == i || !rows[i].f->len) ? rows[i].help : 0);
         if (i == 2 && g_setup.password.len > 0) draw_strength(c, fx + fw, my);
+    }
+    /* Back here after the account could not be saved: say why. */
+    if (g_setup.account_error) {
+        nxc_rect_t nb = nxc_rect(lx, r.y + pitch * 5.0f + 4.0f, fx + fw - lx, 40.0f);
+        nxc_fill_rrect(c, nb, 10.0f, NXC_WITH_ALPHA(th->destructive, 34));
+        nxsym_draw(c, NXSYM_INFO, nb.x + 18.0f, nb.y + 20.0f, 14.0f, th->destructive, 0.0f);
+        draw_wrapped(c, NXUI_TEXT_CAPTION, nxc_rect(nb.x + 34.0f, nb.y + 6.0f, nb.w - 46.0f, nb.h - 8.0f),
+                     g_setup.account_error, th->text_secondary, NXC_ALIGN_LEFT);
     }
 }
 
@@ -609,6 +630,7 @@ static struct {
     int   next;                   /* next task to run */
     int   state[SETUP_TASKS];
     float done_at;
+    int   failed;                 /* the account was not saved: stop, offer Try Again */
 } g_run;
 
 static const char *const k_task_names[SETUP_TASKS] = {
@@ -618,13 +640,22 @@ static void run_task(int i) {
     int rc = SETUP_OK;
     switch (i) {
         case 0:
+            g_setup.account_error = 0;
             rc = setup_accounts_create(g_setup.account.buf, g_setup.full_name.buf,
-                                       g_setup.password.buf, g_setup.password.len, g_setup.hint.buf);
+                                       g_setup.password.buf, g_setup.password.len, g_setup.hint.buf,
+                                       &g_setup.account_error);
             /* The password never outlives this call, whatever the result. */
             setup_field_clear(&g_setup.password);
             setup_field_clear(&g_setup.verify);
             setup_log("[SETUP] password buffers wiped\n");
             g_setup.result_account = rc;
+            if (rc != SETUP_OK) {
+                /* Nothing else runs: without an account there is no
+                 * marker, so Setup also opens again after a power cut. */
+                if (!g_setup.account_error) g_setup.account_error = "Your account couldn't be created.";
+                g_run.failed = 1;
+                setup_log("[SETUP] account not saved, waiting for the user to try again\n");
+            }
             break;
         case 1:
             rc = setup_store_save_prefs(&g_setup);
@@ -641,6 +672,11 @@ static void run_task(int i) {
             return;
     }
     g_run.state[i] = rc == SETUP_OK ? TASK_OK : rc == SETUP_ERR_UNSUPPORTED ? TASK_WARN : TASK_FAIL;
+}
+
+int setup_page_retry_target(setup_page_t p) {
+    if (p == SP_SETTING_UP && g_run.failed) return SP_ACCOUNT;
+    return -1;
 }
 
 static void render_setting_up(nxc_canvas_t *c, nxc_rect_t card) {
@@ -694,6 +730,13 @@ static void render_setting_up(nxc_canvas_t *c, nxc_rect_t card) {
             nxui_text(c, NXUI_TEXT_FOOTNOTE, px + pw - nxui_text_width(NXUI_TEXT_FOOTNOTE, "Failed"),
                       iy + 4.5f, "Failed", th->destructive, 0);
     }
+    if (g_run.failed && g_setup.account_error) {
+        nxc_rect_t nb = nxc_rect(px, r.y + 44.0f + 34.0f * (float)SETUP_TASKS + 10.0f, pw, 58.0f);
+        nxc_fill_rrect(c, nb, 10.0f, NXC_WITH_ALPHA(th->destructive, 34));
+        nxsym_draw(c, NXSYM_INFO, nb.x + 18.0f, nb.y + 18.0f, 14.0f, th->destructive, 0.0f);
+        draw_wrapped(c, NXUI_TEXT_CAPTION, nxc_rect(nb.x + 34.0f, nb.y + 9.0f, nb.w - 46.0f, nb.h),
+                     g_setup.account_error, th->text_secondary, NXC_ALIGN_LEFT);
+    }
 }
 
 /* ============ Done ============ */
@@ -727,7 +770,7 @@ static void render_done(nxc_canvas_t *c, nxc_rect_t card) {
     static const char *const appear[3] = { "Light", "Dark", "Auto" };
     const char *net = (g_setup.net_joined >= 0 && g_setup.net_joined < g_setup.net_count)
                     ? g_setup.nets[g_setup.net_joined].ssid : "Not connected";
-    const char *acct = g_setup.result_account == SETUP_OK ? g_setup.account.buf : "Finish later";
+    const char *acct = g_setup.account.buf;   /* Done is reached only after the account was saved */
     const char *kid = g_setup.ketivee_pending ? "Finish when online" : "Not signed in";
     struct { int sym; const char *t, *d; } rows[4] = {
         { NXSYM_USER, "Account", acct },
@@ -742,13 +785,7 @@ static void render_done(nxc_canvas_t *c, nxc_rect_t card) {
     }
 
     const char *note = 0;
-    if (g_setup.result_marker != SETUP_OK && g_setup.result_account != SETUP_OK)
-        note = "Your choices were saved, but this build has no account service yet, so no password was set. "
-               "Setup couldn't record that it finished and will open again next time.";
-    else if (g_setup.result_account != SETUP_OK)
-        note = "Your choices were saved, but this build has no account service yet, so no password was set. "
-               "You'll be asked to finish creating your account when it's available.";
-    else if (g_setup.result_marker != SETUP_OK || g_setup.result_prefs != SETUP_OK)
+    if (g_setup.result_marker != SETUP_OK || g_setup.result_prefs != SETUP_OK)
         note = "Some settings couldn't be saved. Setup will open again next time.";
     if (note) {
         nxc_rect_t nb = nxc_rect(box.x, box.y + box.h + 14.0f, box.w, 58.0f);
@@ -865,6 +902,7 @@ void setup_page_changed(setup_page_t p, int slot) {
             if (slot == 0) setup_field_clear(&g_setup.net_password);   /* new network: drop old secret */
             break;
         case SP_ACCOUNT:
+            g_setup.account_error = 0;
             if (slot == 0 && !g_setup.account_edited) {
                 char derived[SETUP_FIELD_CAP];
                 setup_derive_account(g_setup.full_name.buf, derived, sizeof(derived));
@@ -903,6 +941,7 @@ void setup_page_enter(setup_page_t p) {
         g_run.next = 0;
         g_run.done_at = -1.0f;
         for (int i = 0; i < SETUP_TASKS; i++) g_run.state[i] = TASK_PENDING;
+        g_run.failed = 0;
         setup_log("[SETUP] applying setup\n");
     }
 }
@@ -970,7 +1009,7 @@ const char *setup_page_continue_label(setup_page_t p) {
             if (g_setup.kid_email.len == 0 && g_setup.kid_password.len == 0) return "Continue";
             return g_setup.ketivee_mode ? "Create ID" : "Sign In";
         case SP_APPEARANCE: return "Set Up";
-        case SP_SETTING_UP: return 0;
+        case SP_SETTING_UP: return g_run.failed ? "Try Again" : 0;
         case SP_DONE:       return "Start Using NeolyxOS";
         default:            return "Continue";
     }
@@ -1003,6 +1042,7 @@ int setup_page_secondary(setup_page_t p) {
 
 int setup_page_tick(setup_page_t p, float dt) {
     if (p != SP_SETTING_UP) return 0;
+    if (g_run.failed) return 0;
     g_run.t += dt;
     const float step = 0.6f;
     if (g_run.next < SETUP_TASKS) {
@@ -1011,6 +1051,7 @@ int setup_page_tick(setup_page_t p, float dt) {
             g_run.state[cur] = TASK_RUNNING;
         } else if (g_run.state[cur] == TASK_RUNNING && g_run.t >= 0.35f + step * (float)cur + 0.4f) {
             run_task(cur);
+            if (g_run.failed) return 0;
             g_run.next++;
             if (g_run.next == SETUP_TASKS) g_run.done_at = g_run.t;
         }

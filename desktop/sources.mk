@@ -34,6 +34,8 @@ SHELL_SRC = shell/desktop_shell.c \
             shell/volume_osd.c \
             shell/keyboard_osd.c \
             shell/theme_osd.c \
+            shell/power_flow.c \
+            shell/power_dialog.c \
             shell/battery_warning.c \
             shell/network_indicator.c \
             shell/yantra_grid.c \
@@ -84,8 +86,19 @@ AREA_SHELL_SRC    = shell/views/shell_view.c
 
 AREA_NOTES_SRC    = shell/views/notes_view.c
 
-# App policy store, password rules and the file/random seam they use
-AREA_SECURITY_SRC = lib/nxsec_platform.c lib/nxpolicy.c lib/nxpassword.c
+# App policy store, password rules, the account store and the file/random
+# seam they use
+AREA_SECURITY_SRC = lib/nxsec_platform.c lib/nxpolicy.c lib/nxpassword.c lib/nxaccount.c \
+                    $(NXCRYPTO_SRC)
+
+# nxcrypto (lib/nxcrypto), only what the account store needs:
+# PBKDF2-HMAC-SHA-256. Both Makefiles add -I$(NXCRYPTO_INC) and compile
+# these files with $(NXCRYPTO_DEFS): util.c defines nxc_status_str, which
+# NXCanvas defines too, so nxcrypto's copy is renamed in the desktop.
+NXCRYPTO_SRC  = ../lib/nxcrypto/src/util.c ../lib/nxcrypto/src/sha256.c ../lib/nxcrypto/src/sha512.c \
+                ../lib/nxcrypto/src/hash.c ../lib/nxcrypto/src/hmac.c ../lib/nxcrypto/src/pbkdf2.c
+NXCRYPTO_INC  = ../lib/nxcrypto/include
+NXCRYPTO_DEFS = -Dnxc_status_str=nxcrypto_status_str
 
 AREA_NXSERVER_SRC = shell/nxserver/nxserver.c shell/nxserver/nxw_check.c shell/nxserver/nxs_damage.c
 

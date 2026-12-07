@@ -140,7 +140,16 @@ static void go_to(setup_page_t p, int dir) {
 
 static void go_next(void) {
     if (g_sa.exiting) return;
-    if (g_sa.page == SP_SETTING_UP) return;           /* advances by itself */
+    if (g_sa.page == SP_SETTING_UP) {
+        /* Advances by itself; after a failed account save, Continue is
+         * "Try Again" and returns to the account page. */
+        int back = setup_page_retry_target(g_sa.page);
+        if (back >= 0) {
+            setup_log("[SETUP] try again: back to the account page\n");
+            go_to((setup_page_t)back, -1);
+        }
+        return;
+    }
     if (g_sa.page == SP_DONE) {
         g_sa.exiting = 1;
         setup_log("[SETUP] finished by user, closing assistant\n");
@@ -284,7 +293,8 @@ static void draw_steps(nxc_canvas_t *c, nxc_rect_t card) {
 static void draw_footer(nxc_canvas_t *c, nxc_rect_t card) {
     const nxui_theme_t *th = nxui_theme();
     float fy = card.y + card.h - 64.0f;
-    if (g_sa.page == SP_SETTING_UP) return;   /* no controls while applying */
+    /* No controls while applying; only "Try Again" after a failure. */
+    if (g_sa.page == SP_SETTING_UP && !setup_page_continue_label(g_sa.page)) return;
     nxglass_separator(c, card.x + 24.0f, fy, card.w - 48.0f);
 
     const char *cont = setup_page_continue_label(g_sa.page);

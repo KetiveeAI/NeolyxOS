@@ -36,6 +36,11 @@ void __nxc_log_ptr(const char *what, const void *p) NXC_HIDDEN;
 /* Logs msg and ends the process with abort() */
 _Noreturn void __nxc_fatal(const char *msg) NXC_HIDDEN;
 
+/* ---- allocator ---- */
+/* Live mmap-backed blocks (and their mapped bytes in *bytes when not
+ * NULL); a hook for tests/host/libc_malloc_test.c, not public API */
+size_t __nxc_malloc_mapped(size_t *bytes) NXC_HIDDEN;
+
 /* ---- stdio ---- */
 /* Output sink used by the formatter: a stream or a bounded buffer */
 typedef struct nxc_sink {

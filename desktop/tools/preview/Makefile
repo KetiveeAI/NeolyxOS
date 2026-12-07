@@ -19,7 +19,8 @@ EXTRA_CFLAGS ?=
 CFLAGS  := -std=gnu11 -O1 -g -fno-omit-frame-pointer $(SAN) -DNX_HOST_PREVIEW -D__NEOLYXOS__ $(EXTRA_CFLAGS) \
            -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable \
            -I$(DESKTOP)/include -I$(DESKTOP)/lib/nximage -idirafter $(DESKTOP)/../kernel/include \
-           -idirafter $(DESKTOP)/../kernel/include/drivers -idirafter $(DESKTOP)/../kernel/include/core -I$(DESKTOP)/../config
+           -idirafter $(DESKTOP)/../kernel/include/drivers -idirafter $(DESKTOP)/../kernel/include/core -I$(DESKTOP)/../config \
+           -I$(DESKTOP)/$(NXCRYPTO_INC)
 LDFLAGS := $(SAN) -rdynamic -ldl -lm
 
 SRCS := $(STUBS_SRC) $(SHELL_SRC) $(WIDGET_SRC) $(NXCANVAS_SRC) $(NXICONS_SRC)
@@ -47,6 +48,9 @@ $(OBJ)/shell/nxicon_pack.o: $(wildcard $(DESKTOP)/../System/Desktop/Icons/app-*.
 $(OBJ)/lib/nxicons/nxicon_pack.o: $(DESKTOP)/lib/nxicons/nxicon_pack_index.h $(DESKTOP)/include/nxicon_pack.h
 $(OBJ)/lib/nxicons/nxapp_icons.o $(OBJ)/lib/nxi_render.o $(OBJ)/shell/desktop_shell.o: \
     $(DESKTOP)/include/nxicon_pack.h $(DESKTOP)/include/nxicons.h
+
+# nxcrypto objects: see NXCRYPTO_DEFS in sources.mk
+$(addprefix $(OBJ)/,$(NXCRYPTO_SRC:.c=.o)): CFLAGS += $(NXCRYPTO_DEFS)
 
 $(OBJ)/host_main.o: host_main.c preview.h
 	@mkdir -p $(dir $@)
