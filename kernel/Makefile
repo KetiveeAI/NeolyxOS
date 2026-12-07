@@ -87,6 +87,9 @@ obj-y += nx_ring.o
 obj-y += nx_ldisc.o
 obj-y += nx_path.o
 obj-y += nx_file.o
+obj-y += nx_stream.o
+obj-y += nx_pty.o
+obj-y += nx_spawn.o
 obj-y += boot_image.o
 obj-y += elf.o
 obj-y += runtime.o
@@ -318,7 +321,7 @@ nx_syscall.o: src/core/nx_syscall.c include/core/nx_abi.h include/core/syscall.h
 boot_image.o: src/core/boot_image.c include/core/boot_image.h include/mm/addrspace.h
 	$(CC) $(CFLAGS) -c src/core/boot_image.c -o boot_image.o
 
-process.o: src/core/process.c include/core/process.h include/core/sched_queue.h include/core/kernel.h include/utils/log.h
+process.o: src/core/process.c include/core/process.h include/core/nx_stream.h include/core/sched_queue.h include/core/kernel.h include/utils/log.h
 	$(CC) $(CFLAGS) -c src/core/process.c -o process.o
 
 sched_queue.o: src/core/sched_queue.c include/core/sched_queue.h include/core/process.h include/core/nx_mem.h
@@ -333,8 +336,17 @@ nx_ldisc.o: src/core/nx_ldisc.c include/core/nx_ldisc.h include/core/nx_ring.h
 nx_path.o: src/core/nx_path.c include/core/nx_fdtab.h include/core/nx_file.h
 	$(CC) $(CFLAGS) -c src/core/nx_path.c -o nx_path.o
 
-nx_file.o: src/core/nx_file.c include/core/nx_fdtab.h include/core/nx_file.h include/core/process.h include/core/syscall.h include/fs/vfs.h
+nx_file.o: src/core/nx_file.c include/core/nx_fdtab.h include/core/nx_file.h include/core/nx_stream.h include/core/process.h include/core/syscall.h include/fs/vfs.h
 	$(CC) $(CFLAGS) -c src/core/nx_file.c -o nx_file.o
+
+nx_stream.o: src/core/nx_stream.c include/core/nx_stream.h include/core/nx_fdtab.h include/core/nx_file.h include/core/nx_ring.h include/core/process.h
+	$(CC) $(CFLAGS) -c src/core/nx_stream.c -o nx_stream.o
+
+nx_pty.o: src/core/nx_pty.c include/core/nx_pty.h include/core/nx_proc.h include/core/nx_stream.h include/core/nx_ldisc.h include/core/process.h
+	$(CC) $(CFLAGS) -c src/core/nx_pty.c -o nx_pty.o
+
+nx_spawn.o: src/core/nx_spawn.c include/core/nx_proc.h include/core/nx_stream.h include/core/process.h include/fs/vfs.h
+	$(CC) $(CFLAGS) -c src/core/nx_spawn.c -o nx_spawn.o
 
 elf.o: src/core/elf.c include/core/elf.h
 	$(CC) $(CFLAGS) -c src/core/elf.c -o elf.o
