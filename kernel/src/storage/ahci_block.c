@@ -165,6 +165,13 @@ ahci_block_dev_t *ahci_block_open_partition(int port, uint64_t start_sector, uin
     return dev;
 }
 
+/* Flush the drive's write cache (FLUSH CACHE EXT). 0 on success. */
+int ahci_block_flush(void *device) {
+    ahci_block_dev_t *dev = (ahci_block_dev_t *)device;
+    if (!dev) return -1;
+    return ahci_flush(dev->port);
+}
+
 void ahci_block_close(ahci_block_dev_t *dev) {
     (void)dev;
     /* For now, nothing to clean up */
@@ -178,6 +185,7 @@ int ahci_block_init(void) {
     ahci_nxfs_ops.write_block = ahci_block_write;
     ahci_nxfs_ops.get_block_count = ahci_block_get_count;
     ahci_nxfs_ops.get_block_size = ahci_block_get_size;
+    ahci_nxfs_ops.flush = ahci_block_flush;
     
     /* Register with NXFS */
     nxfs_set_block_ops(&ahci_nxfs_ops);

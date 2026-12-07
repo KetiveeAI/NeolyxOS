@@ -42,6 +42,7 @@
 #define SYS_MKDIR       31
 #define SYS_REMOVE      32  /* kernel name "rmdir": deletes a file or an empty directory */
 #define SYS_RENAME      35
+#define SYS_FSYNC       36  /* data and directory entry on the device */
 
 /* File open flags - MUST MATCH the kernel's VFS_O_* (include/fs/vfs.h) */
 #define O_RDONLY  0x0001
@@ -266,6 +267,13 @@ static inline int nx_remove(const char *path) {
  * Returns NX_FS_OK or an NX_FS_* error (NX_FS_INVALID across volumes). */
 static inline int nx_rename(const char *old_path, const char *new_path) {
     return (int)syscall2(SYS_RENAME, (int64_t)old_path, (int64_t)new_path);
+}
+
+/* Put everything written to fd, and its directory entry, on the device
+ * (drive write cache included). 0, or a negative errno: -EBADF, -EIO,
+ * -ENOSYS on a kernel without fsync. */
+static inline int nx_fsync(int fd) {
+    return (int)syscall1(SYS_FSYNC, (int64_t)fd);
 }
 
 /* Seek in file, returns new position or negative error */

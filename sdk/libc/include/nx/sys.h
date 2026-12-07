@@ -82,6 +82,7 @@ extern "C" {
 #define NXSYS_CHDIR              33
 #define NXSYS_GETCWD             34
 #define NXSYS_RENAME             35
+#define NXSYS_FSYNC              36
 #define NXSYS_SOCKET             40
 #define NXSYS_BIND               41
 #define NXSYS_LISTEN             42
@@ -263,6 +264,9 @@ long nxsys_rmdir(const char *path);                      /* a file or an empty d
 long nxsys_chdir(const char *path);
 long nxsys_getcwd(char *buf, size_t size);               /* length without the NUL */
 long nxsys_rename(const char *oldpath, const char *newpath);
+/* Put the file's data and directory entry on the device. 0 or -errno
+ * (-EBADF, -EIO; -ENOSYS on kernels before it landed). */
+long nxsys_fsync(int fd);
 
 /* errno value (> 0) for a negative result of file syscall `num`
  * (NXSYS_OPEN ... NXSYS_RENAME), 0 for rc >= 0 */
@@ -348,8 +352,12 @@ typedef struct {
 } nxsys_sysinfo_t;
 
 long nxsys_info(nxsys_sysinfo_t *info);
-long nxsys_reboot(int cmd);                 /* system processes only */
-long nxsys_shutdown(void);                  /* system processes only */
+/* System processes only. Every volume is flushed first; on a flush failure
+ * they return -EIO and nothing is turned off, unless NXSYS_POWER_FORCE is
+ * set. Return only on failure (-EPERM, -EINVAL, -EIO). */
+#define NXSYS_POWER_FORCE        0x1u
+long nxsys_reboot(uint32_t flags);
+long nxsys_shutdown(uint32_t flags);
 
 /* ============ NXGame bridge (110-119) ============ */
 /* Session structures belong to the NXGame bridge and are passed as

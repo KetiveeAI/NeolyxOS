@@ -43,6 +43,7 @@ static void fat_strcpy(char *dst, const char *src, int max) {
 /* Use raw AHCI for 512-byte sector access */
 extern int ahci_read(int port, uint64_t sector, uint32_t count, void *buffer);
 extern int ahci_write(int port, uint64_t sector, uint32_t count, const void *buffer);
+extern int ahci_flush(int port);
 
 /* ahci_block_dev_t structure (must match ahci_block.h) */
 typedef struct {
@@ -1393,8 +1394,26 @@ int fat_unmount(vfs_mount_t *mount) {
     return VFS_OK;
 }
 
+/*
+ * fat_sync - Put everything written to this volume on the media.
+ *
+ * The FAT driver writes every sector through to the disk at once (no
+ * cached FAT, directory or FSInfo sectors), so the only thing left is the
+ * drive's own volatile write cache: flush it. Returns VFS_ERR_IO when the
+ * flush fails, so fsync and shutdown can report it.
+ */
 int fat_sync(vfs_mount_t *mount) {
-    /* FAT has no delayed writes in this implementation */
+    if (!mount || !mount->device) {
+        serial_puts("[FAT] sync: no device\n");
+        return VFS_ERR_INVALID;
+    }
+    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)mount->device;
+    if (ahci_flush(dev->port) != 0) {
+        serial_puts("[FAT] sync: disk cache flush FAILED for ");
+        serial_puts(mount->path);
+        serial_puts("\n");
+        return VFS_ERR_IO;
+    }
     return VFS_OK;
 }
 

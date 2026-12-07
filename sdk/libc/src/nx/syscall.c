@@ -114,6 +114,7 @@ long nxsys_getcwd(char *buf, size_t size) { return sc2(NXSYS_GETCWD, P(buf), (lo
 long nxsys_rename(const char *oldpath, const char *newpath) {
     return sc2(NXSYS_RENAME, P(oldpath), P(newpath));
 }
+long nxsys_fsync(int fd) { return sc1(NXSYS_FSYNC, (long)fd); }
 
 /* Sockets */
 long nxsys_socket(int type, int protocol) { return sc2(NXSYS_SOCKET, type, protocol); }
@@ -140,8 +141,8 @@ long nxsys_random_get(void *buf, size_t len, uint32_t flags) {
 
 /* System */
 long nxsys_info(nxsys_sysinfo_t *info) { return sc1(NXSYS_INFO, P(info)); }
-long nxsys_reboot(int cmd) { return sc1(NXSYS_REBOOT, cmd); }
-long nxsys_shutdown(void) { return sc0(NXSYS_SHUTDOWN); }
+long nxsys_reboot(uint32_t flags) { return sc1(NXSYS_REBOOT, (long)flags); }
+long nxsys_shutdown(uint32_t flags) { return sc1(NXSYS_SHUTDOWN, (long)flags); }
 
 /* NXGame */
 long nxsys_nxgame_create(int type, uint32_t caps, const void *quotas) {

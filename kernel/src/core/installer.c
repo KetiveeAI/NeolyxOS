@@ -77,6 +77,7 @@ static int ahci_nxfs_read_block(void *device, uint64_t block, void *buffer);
 static int ahci_nxfs_write_block(void *device, uint64_t block, const void *buffer);
 static uint64_t ahci_nxfs_get_blocks(void *device);
 static uint32_t ahci_nxfs_get_block_size(void *device);
+static int ahci_nxfs_flush(void *device);
 
 /* State for NXFS block I/O */
 static uint64_t nxfs_part_start_lba = 0;
@@ -88,13 +89,15 @@ typedef struct {
     int (*write_block)(void *device, uint64_t block, const void *buffer);
     uint64_t (*get_block_count)(void *device);
     uint32_t (*get_block_size)(void *device);
+    int (*flush)(void *device);     /* must match include/fs/nxfs.h */
 } nxfs_block_ops_t;
 
 static nxfs_block_ops_t ahci_block_ops = {
     .read_block = ahci_nxfs_read_block,
     .write_block = ahci_nxfs_write_block,
     .get_block_count = ahci_nxfs_get_blocks,
-    .get_block_size = ahci_nxfs_get_block_size
+    .get_block_size = ahci_nxfs_get_block_size,
+    .flush = ahci_nxfs_flush
 };
 
 /* ============ Drawing Helpers ============ */
@@ -1572,6 +1575,12 @@ static int ahci_nxfs_read_block(void *device, uint64_t block, void *buffer) {
         }
     }
     return 0;
+}
+
+/* Drive write cache to media; the device handle is the AHCI port. */
+static int ahci_nxfs_flush(void *device) {
+    extern int ahci_flush(int port);
+    return ahci_flush((int)(uintptr_t)device);
 }
 
 static int ahci_nxfs_write_block(void *device, uint64_t block, const void *buffer) {

@@ -1392,8 +1392,18 @@ static void cmd_sys(sh_tab_t *t, int argc, char **argv) {
             return;
         }
         sh_log2("sys request sent to kernel: ", sub);
-        int64_t rc = reboot ? syscall1(100, 0) : syscall0(101);
-        if (rc < 0) no_capability(t, sub);
+        int64_t rc = reboot ? syscall1(100, 0) : syscall1(101, 0);
+        /* Only failures come back */
+        if (rc == -1) { no_capability(t, sub); return; }               /* -EPERM */
+        if (rc == -5) {                                                 /* -EIO */
+            out(t, C_ERR, "[Warning!] ");
+            outln(t, C_TEXT, "Some files could not be saved to disk. Nothing was turned off.");
+            outln(t, C_DIM, "Use Shut Down or Restart in the system menu to go ahead anyway.");
+            sh_log2("sys power request stopped: flush failed: ", sub);
+            return;
+        }
+        err(t, "sys", reboot ? "the computer did not restart" : "the computer did not turn off");
+        sh_log2("sys power request failed: ", sub);
         return;
     }
     const sh_planned_t *p = find_planned(g_sys_planned, SYS_PLANNED_COUNT, sub);

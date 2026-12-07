@@ -25,7 +25,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66 | | HTTP client library (`lib/nxhttp` is named in `lib/nxtls/README.md` but does not exist) and a root store on the image (decision D5) |
 | S7 | Signed packages and app store | In progress (2026-12-07) | | | Wave 2: NPA v2 format and host signing tools |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository |
-| S9 | Platform and boot | In progress (2026-12-07) | #50 | | RAM above 4 GB, from-scratch loader, shutdown and flush |
+| S9 | Platform and boot | In progress | #50 | #87 | RAM above 4 GB, from-scratch loader; shutdown and flush in review |
 | S10 | Release, CI and integration | In progress | #51, #59, #60, #66 | | Fix the flaky wintest crash check (ops #29, this refresh's PR); record a low-end VM run (`scripts/regression.sh`, profile `low`) |
 | N | Networking | Waiting on owner | #43, #45, #46, #47, #79, #80 | | Beta ABI networking calls are merged and registered (#79: `sock.poll`, `net.resolve`, `random.get`); owner review of the network stack design (#80) |
 
@@ -44,7 +44,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Low-end VM performance runs (1 CPU, 1 GiB) | S10 | In progress: `scripts/regression.sh` has the `low` profile (#60); no recorded result (not verified) |
 | RAM above 4 GB | S9 | Waiting on owner (decision D7, `docs/kernel/proposals/beta-memory-layout.md`) |
 | Bootloader without gnu-efi (from-scratch rule) | S9 | Waiting on owner (decision D8, `docs/kernel/proposals/beta-loader-without-gnu-efi.md`); `boot/Makefile` still links gnu-efi |
-| Shutdown powers off and flushes files | S9 | In progress (2026-12-07) |
+| Shutdown powers off and flushes files | S9 | Done in QEMU (`scripts/qemu_power_test.sh`); not tried on real hardware |
 | AHCI command timeout is reported as success (report 2026-12-02, item 1) | S9 | Done in review (2026-12-07): a timeout, error interrupt or ERR/DF status returns an error, is logged and resets the port; FAT, NXFS and the file syscalls return `-EIO`; ATA and NVMe fixed the same way. `ahci_cmd_test`, QEMU fault-injection run |
 | `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Done in review (2026-12-07): `sysinfo_t` zeroed and strings terminated; same leak fixed in `fb.info`, `fb.map` and `nxgame.get_buffer` |
 | First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | Not started (not re-checked) |

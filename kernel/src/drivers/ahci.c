@@ -668,10 +668,27 @@ int ahci_identify(int port, ahci_drive_t *info) {
     return 0;
 }
 
+/*
+ * ahci_flush - FLUSH CACHE EXT: the drive writes its volatile cache to media.
+ *
+ * Returns 0 once the drive reports the flush complete without error, -1 on
+ * a bad port, a busy port, a timeout or an error status (each is logged).
+ * Called by every filesystem's sync, so a failure here is what makes a
+ * shutdown or fsync report -EIO.
+ */
 int ahci_flush(int port) {
-    if (!ahci_initialized || port >= AHCI_MAX_PORTS) return -1;
-    if (!ahci_ports[port]) return -1;
-    if (!cmd_headers[port] || !cmd_tables[port]) return -1;
+    if (!ahci_initialized || port < 0 || port >= AHCI_MAX_PORTS) {
+        serial_puts("[AHCI] Flush refused: no such port\n");
+        return -1;
+    }
+    if (!ahci_ports[port]) {
+        serial_puts("[AHCI] Flush refused: no drive on port\n");
+        return -1;
+    }
+    if (!cmd_headers[port] || !cmd_tables[port]) {
+        serial_puts("[AHCI] Flush refused: port not set up\n");
+        return -1;
+    }
     
     hba_port_t *p = ahci_ports[port];
     
@@ -712,21 +729,24 @@ int ahci_flush(int port) {
     }
     
     /* Issue command */
-    p->ci = 1 << slot;
+    p->ci = 1u << slot;
     
     /* Wait for completion - flush can take longer than normal commands */
-    timeout = 5000000;  /* 5 second timeout */
-    while (timeout--) {
-        if (!(p->ci & (1 << slot))) break;
-        if (p->is & (1 << 30)) {
-            serial_puts("[AHCI] Flush command error\n");
+    int done = 0;
+    for (uint32_t spin = 0; spin < 50000000u; spin++) {
+        if (p->is & (1u << 30)) {            /* IS.TFES: task file error */
+            serial_puts("[AHCI] Flush failed: drive reported a task file error\n");
             return -1;
         }
+        if (!(p->ci & (1u << slot))) { done = 1; break; }
         __asm__ volatile("pause");
     }
-    
-    if (timeout <= 0) {
-        serial_puts("[AHCI] Flush timeout\n");
+    if (!done) {
+        serial_puts("[AHCI] Flush failed: timeout\n");
+        return -1;
+    }
+    if (p->tfd & 0x01) {                     /* TFD.STS.ERR */
+        serial_puts("[AHCI] Flush failed: drive status ERR\n");
         return -1;
     }
     

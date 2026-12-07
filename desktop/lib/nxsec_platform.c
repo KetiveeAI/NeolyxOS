@@ -2,9 +2,12 @@
  * NeolyxOS - desktop implementation of the security platform seam
  * (see nxsec_platform.h)
  *
- * Saving: the new content goes to "<path>.new", is read back and compared,
- * then the old file is removed and "<path>.new" is renamed over it (the
- * VFS rename does not replace an existing target).
+ * Saving: the new content goes to "<path>.new" and is flushed to the device
+ * (fsync, drive cache included), read back and compared, then the old file
+ * is removed and "<path>.new" is renamed over it (the VFS rename does not
+ * replace an existing target), and the renamed file is flushed again so
+ * the directory change is on the device too. A save reports success only
+ * after both flushes; once it does, a power cut cannot lose it.
  *
  * States a stop (power loss, crash) can leave behind:
  *   <path> only               normal
@@ -200,10 +203,15 @@ int nxsec_file_write(const char *path, const void *buf, size_t len) {
         if (w <= 0) { ok = 0; break; }
         done += (size_t)w;
     }
+    int flushed = ok ? nx_fsync(fd) : 0;
     if (nx_close(fd) < 0) ok = 0;
     if (!ok) {
         (void)nx_remove(np);
         return write_fail("incomplete write to", np);
+    }
+    if (flushed < 0) {
+        (void)nx_remove(np);
+        return write_fail("cannot flush to the device:", np);
     }
     if (verify_file(np, buf, len) != NXSEC_IO_OK) {
         (void)nx_remove(np);
@@ -218,5 +226,11 @@ int nxsec_file_write(const char *path, const void *buf, size_t len) {
         /* The verified copy stays as "<path>.new"; the next read uses it. */
         return write_fail("cannot rename the new copy over", path);
     }
+    /* Put the rename (directory entries) on the device as well. */
+    fd = nx_open(path, O_RDONLY);
+    if (fd < 0) return write_fail("cannot reopen after rename:", path);
+    flushed = nx_fsync(fd);
+    if (nx_close(fd) < 0 && flushed == 0) flushed = -1;
+    if (flushed < 0) return write_fail("cannot flush the renamed file to the device:", path);
     return NXSEC_IO_OK;
 }

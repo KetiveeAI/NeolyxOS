@@ -7,8 +7,8 @@
  * Moved here from syscall.c: open (20), close (21), read (22), write (23),
  * seek (24), stat (25), readdir (30), mkdir (31), rmdir (32), chdir (33),
  * getcwd (34), rename (35). New: dup (14), dup2 (15), fd.ctl (18),
- * fstat (26), unlink (27), pipe (16). Pipe, PTY, log and null files are
- * handled by core/nx_stream.c and core/nx_pty.c.
+ * fstat (26), unlink (27), pipe (16), fsync (36). Pipe, PTY, log and null
+ * files are handled by core/nx_stream.c and core/nx_pty.c.
  *
  * Rules that hold for every handler here:
  *   - results are -errno only, never raw VFS codes (nx_errno_from_vfs);
@@ -561,6 +561,33 @@ int64_t sys_fstat_impl(uint64_t fd, uint64_t stat_ptr, uint64_t a3, uint64_t a4,
         st.st_ctime = 0;
     }
     if (syscall_copy_to_user((void *)stat_ptr, &st, sizeof(st)) != 0) return -EFAULT;
+    return 0;
+}
+
+/*
+ * int fsync(int32_t fd)  (36, beta-process-abi.md 6.7)
+ *
+ * When it returns 0, everything written to this file through any fd, and
+ * its directory entry, are on the device: the volume's sync runs, which
+ * also flushes the drive's write cache. Pipes, PTYs, log and null have
+ * nothing on a device and return 0. -EBADF for a closed fd, -EIO when the
+ * volume could not be synced (logged by the VFS and the driver).
+ */
+int64_t sys_fsync_impl(uint64_t fd, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    process_t *proc = process_current();
+    nx_file_t *f = nx_fd_get(proc, (int64_t)fd);
+    if (!f) return -EBADF;
+
+    vfs_file_t *vf = file_vf(f);
+    if (!vf) return 0;                  /* pipe, PTY, log, null */
+    if (!vf->node) return -EBADF;
+
+    int rc = vfs_sync_node(vf->node);
+    if (rc != VFS_OK) {
+        log_pid_msg(proc, ": fsync FAILED, data may not be on the device\n");
+        return -EIO;
+    }
     return 0;
 }
 

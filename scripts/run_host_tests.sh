@@ -68,9 +68,9 @@ run_test() {
     fi
 }
 
-KNOWN=(ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxgfx_canvas_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test
-       nxbus_check_test nxconfig_test nxpkg_test nxsh_parse_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
-       virtio_proto_test)
+KNOWN=(acpi_power_test ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxbus_check_test
+       nxconfig_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxpkg_test nxs_damage_test nxsec_test nxsh_parse_test nxvideo_avi_test
+       nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -91,6 +91,8 @@ done
 
 echo "[HOST-TESTS] building and running tests/host (${EXTRA[*]:-default flags})"
 
+run_test acpi_power_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
+    tests/host/acpi_power_test.c kernel/src/core/acpi_tables.c
 run_test ahci_cmd_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/ahci_cmd_test.c
 run_test bootlog_test -- -std=gnu11 -Wall -Wextra -iquote kernel/include -iquote kernel/src/video \
     tests/host/bootlog_test.c kernel/src/video/bootlog.c
@@ -140,6 +142,8 @@ run_test nxvideo_player_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -In
 run_test nxw_check_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxw_check_test.c
 run_test nxwindow_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Isdk/nxwindow \
     -Idesktop/include -Ikernel/include/core tests/host/nxwindow_test.c
+run_test power_flow_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
+    tests/host/power_flow_test.c desktop/shell/power_flow.c
 run_test pmm_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include -no-pie \
     -Wl,--defsym=_kernel_end=0x200000 tests/host/pmm_test.c
 run_test sched_queue_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sched_queue_test.c

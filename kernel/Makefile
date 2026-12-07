@@ -60,6 +60,8 @@ obj-y += main.o
 obj-y += kernel.o
 obj-y += boot.o
 obj-y += power.o
+obj-y += acpi_tables.o
+obj-y += acpi_power.o
 obj-y += installer.o
 obj-y += sysconfig.o
 
@@ -554,6 +556,12 @@ boot.o: src/core/boot.c
 
 power.o: src/core/power.c
 	$(CC) $(CFLAGS) -c src/core/power.c -o power.o
+
+acpi_tables.o: src/core/acpi_tables.c include/core/acpi_power.h
+	$(CC) $(CFLAGS) -c src/core/acpi_tables.c -o acpi_tables.o
+
+acpi_power.o: src/core/acpi_power.c include/core/acpi_power.h include/video/bootlog.h
+	$(CC) $(CFLAGS) -c src/core/acpi_power.c -o acpi_power.o
 
 installer.o: src/core/installer.c include/core/boot_image.h
 	$(CC) $(CFLAGS) -c src/core/installer.c -o installer.o
