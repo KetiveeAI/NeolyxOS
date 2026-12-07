@@ -1,9 +1,13 @@
 # NeolyxOS public beta: workstreams
 
-**Target:** public beta before 2026-12-31. Testing is in VMs only until about
-2026-12-01 (owner decision, 2026-11-01).
+**Target:** public beta before 2026-12-31 (owner's date; see "Proposed
+dates" below for a refreshed schedule that needs the owner's approval).
+Testing is in VMs only until about 2026-12-01 (owner decision, 2026-11-01);
+no later decision about real hardware is recorded in this repository.
 **Plan:** each stream owns its own folders and its own syscall block
 (`docs/kernel/syscall-registry.md`). ABI changes go to the owner in batches.
+**Last checked:** 2026-12-07 against `main` at fcacb0b (PR #84), the code and
+`docs/STATUS.md`. Claims marked "not verified" were not checked.
 
 Each stream edits only its own row, in the same PR as the work. `State` is
 one of: Not started, In progress, Waiting on owner, Paused, Done.
@@ -13,45 +17,66 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 
 | Stream | Area | State | Merged PRs | Open PRs | Next step |
 |--------|------|-------|------------|----------|-----------|
-| S1 | Window server, input and display security | In progress | #44, #48 | #55 | Restrict fb.map, fb.flip and input.poll to system processes after the ABI batch |
-| S2 | Built-in apps out of the desktop process | In progress | Files (Path) out of process, protocol 1.1 shell open | Calculator out of process | Settings next, then fonts loaded from disk |
+| S1 | Window server, input and display security | Waiting on owner | #44, #48, #55 | | Sign-off on `docs/desktop/proposals/display-security-and-protocol-1.1.md`; then limit `fb.map`, `fb.flip`, `cursor.set` and `input.poll` to system processes (all four are still `PRIV_USER` in `syscall_table.def`) |
+| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files), #83 (Settings expanded, still in the desktop) | | Settings, Text Editor and Task Manager as their own processes; 6 of the 10 dock apps are empty placeholders (report `report/2026-12-02-demo-test-report.md`, item 5) |
 | S3 | Kernel process, file and terminal syscalls | In progress | #49 | #58, #86 | mmap/munmap (11, 12) in #86; still to do: pipe, spawn_ex, wait_ex, ftruncate, fsync, statfs, PTY, then the FILEIO flag |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | #86 | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
-| S5 | Shell, commands and Terminal | Not started | | | Wave 2: shell parser with host tests |
-| S6 | Crypto, TLS 1.3 and HTTP | In progress | | #52, #53, #54, #56, #57 | X.509 and TLS 1.3 client |
-| S7 | Signed packages and app store | Not started | | | Wave 2: NPA v2 format and host signing tools |
-| S8 | USB input and storage | Paused | | | Owner decides around 2026-12-01 (VM-only testing until then) |
-| S9 | Platform and boot | In progress | #50 | | RAM above 4 GB, from-scratch loader, shutdown and flush |
-| S10 | Release, CI and integration | In progress | #51 | | CI on every PR, Beta ABI batch on 2026-11-06 |
-| N | Networking | Waiting on owner | #43, #45, #46, #47 | network-tls-for-zepra | Beta ABI batch code ready (timeouts, poll, non-blocking connect, resolve, random.get); merges after sign-off |
+| S5 | Shell, commands and Terminal | In progress (2026-12-07) | | | Wave 2: shell parser with host tests |
+| S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66 | | HTTP client library (`lib/nxhttp` is named in `lib/nxtls/README.md` but does not exist) and a root store on the image (decision D5) |
+| S7 | Signed packages and app store | In progress (2026-12-07) | | | Wave 2: NPA v2 format and host signing tools |
+| S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository |
+| S9 | Platform and boot | In progress (2026-12-07) | #50 | | RAM above 4 GB, from-scratch loader, shutdown and flush |
+| S10 | Release, CI and integration | In progress | #51, #59, #60, #66 | | Fix the flaky wintest crash check (ops #29, this refresh's PR); record a low-end VM run (`scripts/regression.sh`, profile `low`) |
+| N | Networking | Waiting on owner | #43, #45, #46, #47, #79, #80 | | Beta ABI networking calls are merged and registered (#79: `sock.poll`, `net.resolve`, `random.get`); owner review of the network stack design (#80) |
 
 ## What the beta still needs
 
 | Gap | Stream | State |
 |-----|--------|-------|
-| C library (stdio, stdlib, string, time) | S4 | In progress |
-| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress |
-| Userspace shell in Terminal (PTY) | S3, S5 | Not started |
-| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress |
-| Signed packages, real store client, Store app | S7 | Not started |
-| Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files) |
-| Only the window server may touch the screen and global input | S1 | In progress |
-| CI on every PR and a QEMU boot smoke test | S10 | In progress |
-| Low-end VM performance runs (1 CPU, 1 GiB) | S10 | Not started |
-| RAM above 4 GB | S9 | Not started |
-| Bootloader without gnu-efi (from-scratch rule) | S9 | Not started |
-| Shutdown powers off and flushes files | S9 | Not started |
+| C library (stdio, stdlib, string, time) | S4 | In progress (2026-12-07) |
+| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress (2026-12-07) |
+| Userspace shell in Terminal (PTY) | S3, S5 | In progress (2026-12-07) |
+| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTPS GETs in QEMU per `lib/nxtls/README.md` (not re-run here); no HTTP client library, no root store on the image |
+| Signed packages, real store client, Store app | S7 | In progress (2026-12-07) |
+| Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files done) |
+| Only the window server may touch the screen and global input | S1 | Waiting on owner (display security proposal) |
+| CI on every PR and a QEMU boot smoke test | S10 | Done (#60); the wintest crash check was flaky (ops #29) |
+| Low-end VM performance runs (1 CPU, 1 GiB) | S10 | In progress: `scripts/regression.sh` has the `low` profile (#60); no recorded result (not verified) |
+| RAM above 4 GB | S9 | Waiting on owner (decision D7, `docs/kernel/proposals/beta-memory-layout.md`) |
+| Bootloader without gnu-efi (from-scratch rule) | S9 | Waiting on owner (decision D8, `docs/kernel/proposals/beta-loader-without-gnu-efi.md`); `boot/Makefile` still links gnu-efi |
+| Shutdown powers off and flushes files | S9 | In progress (2026-12-07) |
+| AHCI command timeout is reported as success (report 2026-12-02, item 1) | S9 | Done in review (2026-12-07): a timeout, error interrupt or ERR/DF status returns an error, is logged and resets the port; FAT, NXFS and the file syscalls return `-EIO`; ATA and NVMe fixed the same way. `ahci_cmd_test`, QEMU fault-injection run |
+| `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Done in review (2026-12-07): `sysinfo_t` zeroed and strings terminated; same leak fixed in `fb.info`, `fb.map` and `nxgame.get_buffer` |
+| First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | Not started (not re-checked) |
 | USB keyboard, mouse and boot stick | S8 | Paused |
-| License text matches file headers | Owner | Waiting on owner |
+| License text matches file headers | Owner | Waiting on owner (not verified) |
 
 ## Milestones
 
+The dates are the owner's (set 2026-11-01). States checked 2026-12-07.
+
 | Date | Milestone | State |
 |------|-----------|-------|
-| 2026-11-06 | Registry merged, CI on, Beta ABI batch sent to the owner | In progress |
-| 2026-11-15 | M1: libc core in use, crypto vectors pass, first apps out of process | Not started |
-| 2026-11-29 | M2 (alpha): shell in Terminal, HTTPS fetch, signed install from a local file | Not started |
-| 2026-12-06 | Feature freeze | Not started |
+| 2026-11-06 | Registry merged, CI on, Beta ABI batch sent to the owner | Done 2026-11-08: registry #51 (2026-11-01), CI #60 and ABI batch proposals #63 (2026-11-08) |
+| 2026-11-15 | M1: libc core in use, crypto vectors pass, first apps out of process | Done 2026-11-10: nxlibc #61, Wycheproof vectors #57, Calculator #68 and Files #69 |
+| 2026-11-29 | M2 (alpha): shell in Terminal, HTTPS fetch, signed install from a local file | Missed: HTTPS in QEMU merged (#79, 2026-11-30); shell and signed install in progress since 2026-12-07 |
+| 2026-12-06 | Feature freeze | Missed: features still landing (#83, #84 on 2026-12-07) |
 | 2026-12-20 | RC1 image | Not started |
 | 2026-12-27 | RC2 image, owner go/no-go | Not started |
 | before 2026-12-31 | Public beta | Not started |
+
+## Proposed dates (needs owner approval)
+
+Proposed 2026-12-07 by the plan refresh; nothing above changes until the
+owner approves. They assume the four streams started 2026-12-07 (S3/S4 mmap,
+S5 shell, S7 package install, S9 shutdown) merge within a week, and that the
+AHCI timeout and `SYS_INFO` fixes go in before the freeze. If M2 is not met
+by 2026-12-14, the fallback column applies.
+
+| Milestone | Owner's date | Proposed | Fallback if M2 slips |
+|-----------|--------------|----------|----------------------|
+| M2 (alpha): shell in Terminal, HTTPS fetch, signed install from a local file, power-off with flush | 2026-11-29 | 2026-12-14 | 2026-12-21 |
+| Feature freeze (bug fixes only after this) | 2026-12-06 | 2026-12-18 | 2027-01-04 |
+| RC1 image | 2026-12-20 | 2026-12-22 | 2027-01-08 |
+| RC2 image, owner go/no-go | 2026-12-27 | 2026-12-29 | 2027-01-13 |
+| Public beta | before 2026-12-31 | 2026-12-31 | 2027-01-15 |

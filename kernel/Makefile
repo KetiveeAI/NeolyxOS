@@ -42,6 +42,11 @@ CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fno-omit-frame-pointer -Wall -W
 	-Isrc/fs \
 	-Isrc/config
 
+# Extra flags for test builds only, empty by default. Example (fault
+# injection, see src/drivers/ahci.c): make KCFLAGS=-DAHCI_FAULT_TIMEOUT_WRITE=1
+KCFLAGS ?=
+CFLAGS += $(KCFLAGS)
+
 LDFLAGS = -T linker.ld -static
 
 # Entry point (MUST BE FIRST!)

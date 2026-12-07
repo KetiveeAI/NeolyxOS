@@ -176,6 +176,9 @@ typedef struct {
     volatile uint8_t io_cq_pending; /* I/O completion pending flag (legacy) */
     
     uint8_t initialized;
+    uint8_t io_failed;              /* 1 after an I/O command timed out: the
+                                     * command may still complete and DMA into
+                                     * the shared buffer, so no more I/O */
 } nvme_controller_t;
 
 /* ============ Queue-Per-Core API ============ */
