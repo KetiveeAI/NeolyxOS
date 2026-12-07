@@ -69,7 +69,7 @@ run_test() {
 }
 
 KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
-       nxbus_check_test nxconfig_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
+       nxbus_check_test nxconfig_test nxinstall_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
        virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
@@ -113,6 +113,8 @@ run_test nxir_validate_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxgpu \
     tests/host/nxir_validate_test.c sdk/nxgpu/nxir_validate.c -lm
 run_test nxpkg_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg \
     tests/host/nxpkg_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c
+run_test nxinstall_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg \
+    tests/host/nxinstall_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c
 run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \

@@ -33,6 +33,7 @@
 
 #include "nxpkg.h"
 #include "nxmanifest.h"
+#include "nxapp.h"
 
 #define EXIT_INVALID 1
 #define EXIT_USAGE   2
@@ -280,6 +281,24 @@ static int load_bundle(const char *app, nxmanifest_t *m, uint8_t **manifest_out,
         free(text);
         return EXIT_INVALID;
     }
+    {
+        /* The program must be one NeolyxOS can load, not a host build */
+        char *bpath = join(app, m->binary);
+        uint8_t *bin = NULL;
+        size_t bin_len = 0;
+        int bad = (!bpath || read_file(bpath, &bin, &bin_len) != 0);
+        if (!bad && nxapp_program_check(bin, bin_len) != NXAPP_OK) {
+            fprintf(stderr, "nxpkg: %s: the program '%s' is not a NeolyxOS program "
+                    "(static x86-64 ELF; build it with the NeolyxOS SDK)\n", app, m->binary);
+            bad = 1;
+        }
+        free(bin);
+        free(bpath);
+        if (bad) {
+            free(text);
+            return EXIT_INVALID;
+        }
+    }
     if (m->icon[0] != '\0' && !is_regular(app, m->icon)) {
         fprintf(stderr, "nxpkg: %s: the icon '%s' named by \"icon\" does not exist\n", app, m->icon);
         free(text);
@@ -402,40 +421,15 @@ static int load_package(const char *path, uint8_t **buf, nxpkg_t *pkg, nxmanifes
     size_t len = 0;
     if (read_file(path, buf, &len) != 0) return EXIT_USAGE;
 
-    nxpkg_status_t st = nxpkg_open(*buf, len, pkg);
-    if (st == NXPKG_OK) st = nxpkg_verify(pkg);
-    if (st != NXPKG_OK) {
-        fprintf(stderr, "nxpkg: %s: %s\n", path, nxpkg_strerror(st));
-        goto invalid;
-    }
-    char error[NXMANIFEST_ERROR_MAX];
-    if (nxmanifest_parse((const char *)pkg->manifest, pkg->manifest_size, m, error) != NXMANIFEST_OK) {
-        fprintf(stderr, "nxpkg: %s: manifest: %s\n", path, error);
-        goto invalid;
-    }
-    nxpkg_entry_t entry;
-    if (nxpkg_find(pkg, NXPKG_MANIFEST_NAME, &entry) != NXPKG_OK ||
-        entry.size != pkg->manifest_size ||
-        memcmp(entry.data, pkg->manifest, entry.size) != 0) {
-        fprintf(stderr, "nxpkg: %s: the %s file does not match the package manifest\n",
-                path, NXPKG_MANIFEST_NAME);
-        goto invalid;
-    }
-    if (nxpkg_find(pkg, m->binary, &entry) != NXPKG_OK || entry.mode != NXPKG_MODE_EXEC) {
-        fprintf(stderr, "nxpkg: %s: the program '%s' is missing or not marked executable\n",
-                path, m->binary);
-        goto invalid;
-    }
-    if (m->icon[0] != '\0' && nxpkg_find(pkg, m->icon, &entry) != NXPKG_OK) {
-        fprintf(stderr, "nxpkg: %s: the icon '%s' is missing\n", path, m->icon);
-        goto invalid;
+    /* The same checks the installer on NeolyxOS applies (sdk/nxpkg/nxapp.c) */
+    char error[NXAPP_ERROR_MAX];
+    if (nxapp_check_package(*buf, len, pkg, m, error) != NXAPP_OK) {
+        fprintf(stderr, "nxpkg: %s: %s\n", path, error);
+        free(*buf);
+        *buf = NULL;
+        return EXIT_INVALID;
     }
     return 0;
-
-invalid:
-    free(*buf);
-    *buf = NULL;
-    return EXIT_INVALID;
 }
 
 static int cmd_verify(const char *path) {

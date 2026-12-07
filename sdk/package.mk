@@ -35,8 +35,8 @@ HOST_CC ?= gcc
 NXPKG_TOOL_DIR := $(NXPKG_SDK_DIR)/tools/nxpkg
 NXPKG_LIB_DIR  := $(NXPKG_SDK_DIR)/nxpkg
 NXPKG          := $(NXPKG_TOOL_DIR)/nxpkg
-NXPKG_SRCS     := $(NXPKG_TOOL_DIR)/main.c $(NXPKG_LIB_DIR)/nxpkg.c $(NXPKG_LIB_DIR)/nxmanifest.c
-NXPKG_HDRS     := $(NXPKG_LIB_DIR)/nxpkg.h $(NXPKG_LIB_DIR)/nxmanifest.h
+NXPKG_SRCS     := $(NXPKG_TOOL_DIR)/main.c $(NXPKG_LIB_DIR)/nxpkg.c $(NXPKG_LIB_DIR)/nxmanifest.c $(NXPKG_LIB_DIR)/nxapp.c
+NXPKG_HDRS     := $(NXPKG_LIB_DIR)/nxpkg.h $(NXPKG_LIB_DIR)/nxmanifest.h $(NXPKG_LIB_DIR)/nxapp.h
 NXPKG_CFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -I$(NXPKG_LIB_DIR)
 
 APP_BUNDLE_DIR ?= .

@@ -1,0 +1,17 @@
+{
+    "name": "Archive Pie",
+    "version": "1.0.0",
+    "bundle_id": "com.neolyx.archivepie",
+    "category": "Utilities",
+    "description": "Create and extract archives",
+
+    "language": "c",
+    "binary": "bin/archive",
+    "icon": "resources/archive.nxi",
+
+    "permissions": ["filesystem.read", "filesystem.write"],
+
+    "author": "KetiveeAI",
+    "copyright": "Copyright (c) 2025 KetiveeAI",
+    "license": "Proprietary"
+}

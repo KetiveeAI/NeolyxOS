@@ -1,24 +1,22 @@
-# NeolyxOS Application Manifest
-# Settings.app - System Preferences
+{
+    "name": "Settings",
+    "version": "1.0.0",
+    "bundle_id": "org.neolyx.settings",
+    "category": "System",
+    "description": "System preferences and configuration",
 
-[app]
-id = org.neolyx.settings
-name = Settings
-version = 1.0.0
-category = system
-icon = resources/icons/settings.nxi
+    "language": "c",
+    "binary": "bin/settings",
+    "icon": "resources/icons/settings.nxi",
 
-[metadata]
-author = KetiveeAI
-description = System preferences and configuration
-copyright = Copyright (c) 2025 KetiveeAI
-license = KetiveeAI-Proprietary
+    "permissions": ["system.registry", "network"],
 
-[requirements]
-min_os_version = 1.0.0
-permissions = system.read, system.write, network.read, display.configure
+    "requirements": {
+        "os_version": "1.0.0",
+        "runtime": ["reox_ui", "reox_runtime"]
+    },
 
-[build]
-binary = bin/settings
-main = main.c
-libs = reox_ui, reox_runtime
+    "author": "KetiveeAI",
+    "copyright": "Copyright (c) 2025 KetiveeAI",
+    "license": "Proprietary"
+}

@@ -1,36 +1,32 @@
-# NeolyxOS Application Manifest
-# Clock.app
+{
+    "name": "Clock",
+    "version": "1.0.0",
+    "bundle_id": "com.neolyx.clock",
+    "category": "Utilities",
+    "description": "Full-screen clock with NTP time sync",
 
-[Application]
-Name = Clock
-Version = 1.0.0
-Author = KetiveeAI
-Description = Full-screen clock with NTP time sync
+    "language": "c",
+    "binary": "bin/clock",
+    "icon": "resources/icons/clock.nxi",
 
-[Runtime]
-Binary = clock
-Type = GUI
-Category = Utilities
+    "permissions": ["network"],
 
-[Permissions]
-Network = true
-Background = true
+    "ntp": {
+        "server": "in.pool.ntp.org",
+        "fallback": "time.google.com",
+        "port": 123,
+        "sync_interval": 300,
+        "timezone": "IST"
+    },
 
-[NTP]
-Server = in.pool.ntp.org
-Fallback = time.google.com
-Port = 123
-SyncInterval = 300
-Timezone = IST
+    "startup": {
+        "auto_start": false,
+        "show_in_dock": true,
+        "dock_position": 5,
+        "background": true
+    },
 
-[StartupBehavior]
-AutoStart = false
-ShowInDock = true
-DockPosition = 5
-
-[Icon]
-Path = resources/icons/clock.nxi
-
-[Legal]
-Copyright = Copyright (c) 2025 KetiveeAI
-License = Proprietary
+    "author": "KetiveeAI",
+    "copyright": "Copyright (c) 2025 KetiveeAI",
+    "license": "Proprietary"
+}
