@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxgfx_canvas_test
+KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
        nxbus_check_test nxconfig_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
        virtio_proto_test)
 
@@ -120,6 +120,18 @@ run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
 run_test nxs_damage_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxs_damage_test.c
 run_test nxbus_check_test -- -std=c11 -O1 -Wall -Wextra \
     tests/host/nxbus_check_test.c desktop/shell/nxbus/nxbus_check.c
+# NXVideo engine (nxvideo/): containers, decoders, conversion; fixtures in tests/host/data/nxvideo
+run_test nxvideo_avi_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -Inxvideo/src tests/host/nxvideo_avi_test.c \
+    nxvideo/src/core/io.c nxvideo/src/core/demux.c nxvideo/src/formats/avi.c nxvideo/src/core/util.c nxvideo/src/core/init.c -lm
+run_test nxvideo_mp4_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -Inxvideo/src tests/host/nxvideo_mp4_test.c \
+    nxvideo/src/formats/mp4.c nxvideo/src/core/util.c nxvideo/src/core/init.c -lm
+run_test nxvideo_codec_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -Inxvideo/src tests/host/nxvideo_codec_test.c \
+    nxvideo/src/core/frame.c nxvideo/src/core/decoder.c nxvideo/src/codecs/mjpeg.c nxvideo/src/codecs/raw.c \
+    nxvideo/src/codecs/pcm.c nxvideo/src/core/util.c nxvideo/src/core/init.c -lm
+run_test nxvideo_convert_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -Inxvideo/src tests/host/nxvideo_convert_test.c \
+    nxvideo/src/convert/convert.c nxvideo/src/core/util.c nxvideo/src/core/init.c -lm
+run_test nxvideo_player_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -Inxvideo/src tests/host/nxvideo_player_test.c \
+    nxvideo/src/core/*.c nxvideo/src/formats/*.c nxvideo/src/codecs/*.c nxvideo/src/convert/*.c -lm
 run_test nxw_check_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxw_check_test.c
 run_test nxwindow_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Isdk/nxwindow \
     -Idesktop/include -Ikernel/include/core tests/host/nxwindow_test.c

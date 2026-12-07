@@ -52,3 +52,6 @@ sdk/cxx/examples/hello_window   cxxhello    /apps/cxxhello
 
 # --- NXBus: app to app messaging test (libnxbus against the desktop broker) ---
 tests/userland/bustest       bustest     /apps/bustest
+
+# --- NXVideo: plays a built-in Motion JPEG clip in a window (nxvideo/ engine) ---
+tests/userland/nxvideodemo   nxvideodemo /apps/nxvideodemo
