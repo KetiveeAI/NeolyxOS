@@ -7,7 +7,7 @@
  */
 
 #include "../include/nxconfig.h"
-#include "../include/nxsyscall.h"
+#include "../include/nxsec_platform.h"
 #include <stddef.h>
 
 /* ============ String Helpers ============ */
@@ -30,30 +30,6 @@ static void nxc_strcpy(char *dst, const char *src, int max) {
 static int nxc_strcmp(const char *a, const char *b) {
     while (*a && *b && *a == *b) { a++; b++; }
     return *a - *b;
-}
-
-static int nxc_strncmp(const char *a, const char *b, int n) {
-    for (int i = 0; i < n && *a && *b; i++, a++, b++) {
-        if (*a != *b) return *a - *b;
-    }
-    return 0;
-}
-
-static void nxc_trim(char *s) {
-    /* Trim leading whitespace */
-    char *p = s;
-    while (*p == ' ' || *p == '\t') p++;
-    if (p != s) {
-        char *dst = s;
-        while (*p) *dst++ = *p++;
-        *dst = '\0';
-    }
-    /* Trim trailing whitespace and newlines */
-    int len = nxc_strlen(s);
-    while (len > 0 && (s[len-1] == ' ' || s[len-1] == '\t' || 
-                        s[len-1] == '\n' || s[len-1] == '\r')) {
-        s[--len] = '\0';
-    }
 }
 
 static int nxc_atoi(const char *s) {
@@ -87,99 +63,246 @@ static uint32_t nxc_parse_hex(const char *s) {
 
 /* ============ Config Loading ============ */
 
-/* Simple static config storage (no malloc in freestanding) */
-static nxc_config_t g_configs[4];
+/*
+ * Handles are shared: every caller that loads the same path gets the same
+ * handle, so the Dock, Settings and Search see one copy of user_defaults
+ * and a save by one never drops a change made by another. The pool holds
+ * NXC_MAX_FILES different files.
+ *
+ * File format (.nlc, 7-bit text):
+ *   # comment            (also "; comment")
+ *   [section]
+ *   key = value
+ * Sections and keys: 1..NXC_MAX_KEY_LEN-1 bytes of [A-Za-z0-9_.-]. Values:
+ * no control bytes (UTF-8 is kept as bytes), surrounding spaces trimmed,
+ * at most NXC_MAX_VALUE_LEN-1 bytes. A malformed line is skipped and counted (logged once per load);
+ * it never stops the rest of the file from loading. A file larger than
+ * NXC_MAX_FILE_BYTES is not read at all (defaults are used).
+ *
+ * The file is read and written through nxsec_platform.h (new copy, read
+ * back, then rename; see there for what a power loss can leave). When the
+ * file exists but cannot be read, or is over the size limit, the defaults
+ * are used for this session and saving is refused, so the user's file is
+ * never replaced by defaults because of a read error.
+ */
+
+#define NXC_MAX_FILES 4
+
+static nxc_config_t g_configs[NXC_MAX_FILES];
 static int g_config_count = 0;
+static char g_cfg_io[NXC_MAX_FILE_BYTES + 1];
+
+static void nxc_log(const char *a, const char *b) {
+    char line[384];
+    int n = 0;
+    const char *parts[3] = { "[CONFIG] ", a, b };
+    for (int p = 0; p < 3; p++) {
+        const char *s = parts[p];
+        if (!s) continue;
+        while (*s && n < (int)sizeof(line) - 1) line[n++] = *s++;
+    }
+    line[n] = '\0';
+    nxsec_log(line);
+}
+
+static int ident_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '.' || c == '-';
+}
+
+/* 1 when s[0..n) is a valid section or key name. */
+static int ident_ok(const char *s, int n) {
+    if (!s || n <= 0 || n >= NXC_MAX_KEY_LEN) return 0;
+    for (int i = 0; i < n; i++) if (!ident_char(s[i])) return 0;
+    return 1;
+}
+
+/* 1 when value has no control bytes and fits (bytes >= 0x80 are UTF-8). */
+static int value_ok(const char *v) {
+    if (!v) return 0;
+    int n = 0;
+    for (; v[n]; n++) {
+        unsigned char c = (unsigned char)v[n];
+        if (c < 0x20 || c == 0x7F) return 0;
+        if (n >= NXC_MAX_VALUE_LEN - 1) return 0;
+    }
+    return 1;
+}
+
+static void put_default(nxc_config_t *config, const char *sec, const char *key, const char *val) {
+    (void)nxc_set_string(config, sec, key, val);
+}
+
+static void load_defaults(nxc_config_t *config) {
+    config->section_count = 0;
+    put_default(config, "desktop", "theme", "dark");
+    put_default(config, "desktop", "accent_color", "0x0000B4D8");
+    put_default(config, "desktop", "dock_position", "bottom");
+    put_default(config, "desktop", "menubar_transparency", "true");
+    put_default(config, "dock", "icon_size", "48");
+    put_default(config, "dock", "autohide", "false");
+    put_default(config, "dock", "minimize_effect", "scale");
+    put_default(config, "dock", "bounce_on_launch", "true");
+    put_default(config, "window", "animations_enabled", "true");
+    put_default(config, "window", "animation_speed", "normal");
+    put_default(config, "window", "snap_enabled", "true");
+    config->modified = 0;
+}
+
+int nxc_config_parse(nxc_config_t *config, const char *text, size_t len) {
+    if (!config || (!text && len != 0)) return -1;
+    char section[NXC_MAX_KEY_LEN];
+    section[0] = '\0';
+    int bad = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t ls = pos;
+        while (pos < len && text[pos] != '\n') pos++;
+        size_t le = pos;
+        pos++;                                            /* past "\n" */
+        if (le > ls && text[le - 1] == '\r') le--;
+        /* trim */
+        while (ls < le && (text[ls] == ' ' || text[ls] == '\t')) ls++;
+        while (le > ls && (text[le - 1] == ' ' || text[le - 1] == '\t')) le--;
+        if (ls == le || text[ls] == '#' || text[ls] == ';') continue;
+        if (le - ls > NXC_MAX_LINE_LEN) { bad++; continue; }
+
+        int printable = 1;
+        for (size_t i = ls; i < le; i++) {
+            unsigned char c = (unsigned char)text[i];
+            if ((c < 0x20 && c != '\t') || c == 0x7F) { printable = 0; break; }
+        }
+        if (!printable) { bad++; continue; }
+
+        if (text[ls] == '[') {
+            if (text[le - 1] != ']' || !ident_ok(text + ls + 1, (int)(le - ls - 2))) {
+                bad++;
+                section[0] = '\0';                        /* keys under it are skipped too */
+                continue;
+            }
+            int n = (int)(le - ls - 2);
+            for (int i = 0; i < n; i++) section[i] = text[ls + 1 + (size_t)i];
+            section[n] = '\0';
+            continue;
+        }
+        size_t eq = ls;
+        while (eq < le && text[eq] != '=') eq++;
+        if (eq == le || !section[0]) { bad++; continue; }
+        size_t ke = eq;
+        while (ke > ls && (text[ke - 1] == ' ' || text[ke - 1] == '\t')) ke--;
+        size_t vs = eq + 1;
+        while (vs < le && (text[vs] == ' ' || text[vs] == '\t')) vs++;
+        if (!ident_ok(text + ls, (int)(ke - ls)) || le - vs >= NXC_MAX_VALUE_LEN) { bad++; continue; }
+        char key[NXC_MAX_KEY_LEN], val[NXC_MAX_VALUE_LEN];
+        for (size_t i = ls; i < ke; i++) key[i - ls] = text[i];
+        key[ke - ls] = '\0';
+        size_t vn = 0;
+        for (size_t i = vs; i < le; i++) {
+            char c = text[i];
+            val[vn++] = c == '\t' ? ' ' : c;
+        }
+        val[vn] = '\0';
+        if (nxc_set_string(config, section, key, val) != 0) bad++;
+    }
+    return bad;
+}
 
 nxc_config_t* nxc_config_load(const char *path) {
-    if (g_config_count >= 4) return NULL;
-    
+    if (!path || !path[0] || nxc_strlen(path) >= (int)sizeof(g_configs[0].filepath)) return NULL;
+    for (int i = 0; i < g_config_count; i++) {
+        if (nxc_strcmp(g_configs[i].filepath, path) == 0) return &g_configs[i];
+    }
+    if (g_config_count >= NXC_MAX_FILES) {
+        nxc_log("ERROR: too many config files open; refused ", path);
+        return NULL;
+    }
+
     nxc_config_t *config = &g_configs[g_config_count++];
-    nxc_strcpy(config->filepath, path, 256);
-    config->section_count = 0;
-    config->modified = 0;
-    
-    /* For now, load default values since we can't read files in freestanding */
-    /* TODO: Implement VFS read when available */
-    
-    /* Create default [desktop] section */
-    nxc_section_t *sec = &config->sections[0];
-    nxc_strcpy(sec->name, "desktop", NXC_MAX_KEY_LEN);
-    sec->entry_count = 0;
-    
-    /* Add default desktop values */
-    nxc_strcpy(sec->entries[sec->entry_count].key, "theme", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "dark", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "accent_color", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "0x0000B4D8", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "dock_position", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "bottom", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "menubar_transparency", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "true", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    config->section_count = 1;
-    
-    /* Create default [dock] section */
-    sec = &config->sections[1];
-    nxc_strcpy(sec->name, "dock", NXC_MAX_KEY_LEN);
-    sec->entry_count = 0;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "icon_size", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "48", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "autohide", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "false", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "minimize_effect", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "scale", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "bounce_on_launch", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "true", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    config->section_count = 2;
-    
-    /* Create default [window] section */
-    sec = &config->sections[2];
-    nxc_strcpy(sec->name, "window", NXC_MAX_KEY_LEN);
-    sec->entry_count = 0;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "animations_enabled", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "true", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "animation_speed", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "normal", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    nxc_strcpy(sec->entries[sec->entry_count].key, "snap_enabled", NXC_MAX_KEY_LEN);
-    nxc_strcpy(sec->entries[sec->entry_count].value, "true", NXC_MAX_VALUE_LEN);
-    sec->entry_count++;
-    
-    config->section_count = 3;
-    
+    nxc_strcpy(config->filepath, path, (int)sizeof(config->filepath));
+    load_defaults(config);
+    config->loaded_from_disk = 0;
+    config->save_blocked = 0;
+
+    size_t len = 0;
+    int rc = nxsec_file_read(path, g_cfg_io, NXC_MAX_FILE_BYTES, &len);
+    if (rc == NXSEC_IO_NOT_FOUND) {
+        nxc_log("no file yet, using defaults: ", path);
+    } else if (rc == NXSEC_IO_TOO_LARGE) {
+        nxc_log("ERROR: file is larger than the limit, using defaults (saving off): ", path);
+        config->save_blocked = 1;
+    } else if (rc != NXSEC_IO_OK) {
+        nxc_log("ERROR: could not read, using defaults (saving off): ", path);
+        config->save_blocked = 1;
+    } else {
+        int bad = nxc_config_parse(config, g_cfg_io, len);
+        config->modified = 0;
+        config->loaded_from_disk = 1;
+        if (bad > 0) {
+            char n[16];
+            int k = 0, v = bad;
+            char tmp[16];
+            do { tmp[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 10);
+            int j = 0;
+            while (k > 0) n[j++] = tmp[--k];
+            n[j] = '\0';
+            nxc_log(path, " has malformed lines that were skipped:");
+            nxc_log("  skipped lines: ", n);
+        } else {
+            nxc_log("loaded ", path);
+        }
+    }
     return config;
+}
+
+int nxc_config_serialize(const nxc_config_t *config, char *out, size_t cap, size_t *len) {
+    if (!config || !out || !len || cap < 2) return -1;
+    size_t n = 0;
+    int overflow = 0;
+#define PUT(str) do { const char *s_ = (str);                                   \
+        while (*s_) { if (n + 1 >= cap) { overflow = 1; break; } out[n++] = *s_++; } } while (0)
+    PUT("# NeolyxOS settings. Written by the system; change them in System Settings.\n");
+    for (int i = 0; i < config->section_count && !overflow; i++) {
+        const nxc_section_t *sec = &config->sections[i];
+        if (sec->entry_count == 0) continue;
+        PUT("\n[");
+        PUT(sec->name);
+        PUT("]\n");
+        for (int k = 0; k < sec->entry_count && !overflow; k++) {
+            PUT(sec->entries[k].key);
+            PUT(" = ");
+            PUT(sec->entries[k].value);
+            PUT("\n");
+        }
+    }
+#undef PUT
+    out[n] = '\0';
+    if (overflow) return -1;
+    *len = n;
+    return 0;
 }
 
 int nxc_config_save(nxc_config_t *config) {
     if (!config) return -1;
-    /* TODO: Implement VFS write when available */
+    if (config->save_blocked) {
+        nxc_log("ERROR: not saved, the existing file could not be read: ", config->filepath);
+        return -1;
+    }
+    size_t len = 0;
+    if (nxc_config_serialize(config, g_cfg_io, sizeof(g_cfg_io), &len) != 0) {
+        nxc_log("ERROR: settings do not fit the file size limit; not saved: ", config->filepath);
+        return -1;
+    }
+    if (nxsec_file_write(config->filepath, g_cfg_io, len) != NXSEC_IO_OK) {
+        nxc_log("ERROR: could not save ", config->filepath);
+        return -1;
+    }
     config->modified = 0;
+    config->loaded_from_disk = 1;
     return 0;
 }
 
 void nxc_free(nxc_config_t *config) {
-    /* Static storage, nothing to free */
+    /* Handles are shared and live for the whole session. */
     (void)config;
 }
 
@@ -239,7 +362,11 @@ uint32_t nxc_get_color(nxc_config_t *config, const char *section,
 
 int nxc_set_string(nxc_config_t *config, const char *section, 
                    const char *key, const char *value) {
-    if (!config) return -1;
+    if (!config || !section || !key) return -1;
+    /* Anything that could break the file format is refused here, so a
+     * saved file always parses back to the same values. */
+    if (!ident_ok(section, nxc_strlen(section)) || !ident_ok(key, nxc_strlen(key)) || !value_ok(value))
+        return -1;
     
     nxc_section_t *sec = find_section(config, section);
     if (!sec) {
@@ -258,7 +385,13 @@ int nxc_set_string(nxc_config_t *config, const char *section,
         nxc_strcpy(entry->key, key, NXC_MAX_KEY_LEN);
     }
     
-    nxc_strcpy(entry->value, value, NXC_MAX_VALUE_LEN);
+    /* Stored without surrounding spaces, exactly as the parser will read
+     * it back (" Jane Doe " is kept as "Jane Doe"). */
+    int vs = 0, ve = nxc_strlen(value);
+    while (vs < ve && value[vs] == ' ') vs++;
+    while (ve > vs && value[ve - 1] == ' ') ve--;
+    for (int i = vs; i < ve; i++) entry->value[i - vs] = value[i];
+    entry->value[ve - vs] = '\0';
     config->modified = 1;
     return 0;
 }

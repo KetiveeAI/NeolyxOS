@@ -43,6 +43,15 @@ static const struct { const char *alias, *name; } g_aliases[] = {
     { "Text Editor", "Notes" },
 };
 
+int app_view_count(void) {
+    return (int)(sizeof(g_views) / sizeof(g_views[0]));
+}
+
+const app_view_t *app_view_at(int index) {
+    if (index < 0 || index >= app_view_count()) return 0;
+    return &g_views[index];
+}
+
 const app_view_t *app_view_find(const char *name) {
     if (!name) return 0;
     for (unsigned i = 0; i < sizeof(g_aliases) / sizeof(g_aliases[0]); i++) {

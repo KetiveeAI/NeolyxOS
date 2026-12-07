@@ -246,9 +246,23 @@ int desktop_activate_window(uint32_t window_id);
  * argv[1] (may be NULL). 0 started, 1 not such an app, -1 failed (the user
  * was told). */
 int desktop_start_app_with(const char *name, const char *arg);
-/* 1 if pid is one of the last 8 processes the shell started for disk app
- * name (e.g. "Path"), 0 otherwise. */
+/* 1 if pid is a process the shell started for disk app name (e.g. "Path")
+ * and its identity is still trusted (see desktop_app_claim_pid), else 0. */
 int desktop_app_started_pid(const char *name, uint32_t pid);
+/* App policy id (nxpolicy.h) of a process the shell started: its program
+ * path ("/apps/Calculator"), or NULL when the shell did not start pid. The
+ * window server uses it; a window title is never trusted for this. */
+const char *desktop_app_id_for_pid(uint32_t pid);
+/* A connection from pid opened / closed (window server, message bus). An
+ * app's id is trusted only while it holds a connection, or for a short
+ * time after the shell started it; see desktop_shell.c. */
+/* Start a program and remember its PID as that program's app id (the
+ * path, at most 63 bytes). disk_app: index of the built-in disk app, or -1.
+ * Returns the PID, -2 when too many started programs are still running
+ * (nothing was started), or -1. */
+int desktop_spawn_tracked(const char *path, char *const argv[], int disk_app);
+void desktop_app_claim_pid(uint32_t pid);
+void desktop_app_release_pid(uint32_t pid);
 /* Animated close, as the close button does. Returns 0, or -1 if unknown. */
 int desktop_close_window(uint32_t window_id);
 

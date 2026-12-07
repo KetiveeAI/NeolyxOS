@@ -664,8 +664,9 @@ int app_drawer_launch_app(uint32_t index) {
         serial_puts(app->exec_path);
         serial_puts("\n");
 
-        int pid = nx_spawn(app->exec_path, NULL, 0);
-        if (pid < 0) {
+        /* Tracked, so the program's path is its app id (App Permissions) */
+        int pid = desktop_spawn_tracked(app->exec_path, NULL, -1);
+        if (pid <= 0) {
             serial_puts("[DRAWER] Launch failed\n");
             return -1;
         }

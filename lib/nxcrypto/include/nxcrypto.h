@@ -18,6 +18,7 @@
 #include "nxcrypto/common.h"
 #include "nxcrypto/sha2.h"
 #include "nxcrypto/hmac.h"
+#include "nxcrypto/pbkdf2.h"
 #include "nxcrypto/curve25519.h"
 #include "nxcrypto/aead.h"
 #include "nxcrypto/pubkey.h"

@@ -12,6 +12,7 @@
  */
 
 #include "setup_internal.h"
+#include "nxpassword.h"
 #include "nxconfig.h"
 #include "nxsyscall.h"
 #include "nxnet.h"
@@ -206,61 +207,14 @@ const char *setup_check_account(const char *s) {
     return 0;
 }
 
-static const char *const k_common_passwords[] = {
-    "password", "password1", "12345678", "123456789", "1234567890", "qwerty123",
-    "qwertyuiop", "11111111", "iloveyou", "letmein1", "neolyxos", "admin123",
-};
-
-static int is_common(const char *pw, size_t len) {
-    for (size_t i = 0; i < sizeof(k_common_passwords) / sizeof(k_common_passwords[0]); i++) {
-        const char *c = k_common_passwords[i];
-        size_t cn = setup_strlen(c);
-        if (cn == len && contains_ci(pw, len, c, cn)) return 1;
-    }
-    return 0;
-}
-
+/* Password rules live in lib/nxpassword.c so Setup, System Settings >
+ * Passwords and the sign-in window apply the same ones. */
 int setup_password_strength(const char *pw, size_t len, const char *account, const char *full_name) {
-    if (!pw || len < 8) return 0;
-    if (is_common(pw, len)) return 1;
-    int lo = 0, up = 0, dg = 0, sy = 0;
-    for (size_t i = 0; i < len; i++) {
-        char ch = pw[i];
-        if (ch >= 'a' && ch <= 'z') lo = 1;
-        else if (ch >= 'A' && ch <= 'Z') up = 1;
-        else if (ch >= '0' && ch <= '9') dg = 1;
-        else sy = 1;
-    }
-    int classes = lo + up + dg + sy;
-    int score = 1;
-    if (len >= 10 && classes >= 2) score++;
-    if (len >= 12 && classes >= 3) score++;
-    if ((len >= 14 && classes >= 3) || (len >= 20 && classes >= 2)) score++;
-    if (classes == 1 && len < 16) score = 1;
-    /* Containing the account name or a name part makes it guessable. */
-    size_t an = setup_strlen(account);
-    if (an >= 3 && contains_ci(pw, len, account, an)) score = 1;
-    if (full_name) {
-        const char *p = full_name;
-        while (*p) {
-            while (*p == ' ') p++;
-            const char *w = p;
-            while (*p && *p != ' ') p++;
-            size_t wn = (size_t)(p - w);
-            if (wn >= 3 && contains_ci(pw, len, w, wn)) score = 1;
-        }
-    }
-    if (score > 4) score = 4;
-    return score;
+    return nxpw_strength(pw, len, account, full_name);
 }
 
 const char *setup_check_password(const char *pw, size_t len, const char *account, const char *full_name) {
-    if (!pw || len == 0) return "Enter a password.";
-    if (len < 8) return "Use at least 8 characters.";
-    if (is_common(pw, len)) return "This password is too common.";
-    if (setup_password_strength(pw, len, account, full_name) < 2)
-        return "Add length, numbers or symbols, and avoid your name.";
-    return 0;
+    return nxpw_policy_check(pw, len, account, full_name);
 }
 
 const char *setup_check_verify(const setup_field_t *pw, const setup_field_t *verify) {
@@ -487,8 +441,11 @@ int setup_store_save_prefs(const setup_model_t *m) {
     if (set_logged(cfg, "account", "name", m->account.buf, 1)) rc = SETUP_ERR_IO;
     if (set_logged(cfg, "account", "pending_creation", m->result_account == SETUP_OK ? "false" : "true", 0)) rc = SETUP_ERR_IO;
     if (m->ketivee_pending && set_logged(cfg, "ketivee", "pending_email", m->kid_email.buf, 1)) rc = SETUP_ERR_IO;
+    /* Optional: a network name the file cannot hold (control bytes from a
+     * hostile access point) is left out instead of failing Setup. */
     if (m->net_joined >= 0 && m->net_joined < m->net_count &&
-        set_logged(cfg, "network", "preferred", m->nets[m->net_joined].ssid, 1)) rc = SETUP_ERR_IO;
+        set_logged(cfg, "network", "preferred", m->nets[m->net_joined].ssid, 1))
+        setup_log("[SETUP] WARNING: network name not stored (characters the settings file cannot hold)\n");
     if (set_logged(cfg, "setup", "completed", "true", 0)) rc = SETUP_ERR_IO;
 
     if (nxc_config_save(cfg) != 0) {

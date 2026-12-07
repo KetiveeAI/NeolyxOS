@@ -60,7 +60,8 @@ AREA_SETTINGS_SRC = shell/views/settings_view.c \
                     shell/views/settings_sysinfo.c \
                     shell/views/settings_panes_system.c \
                     shell/views/settings_panes_look.c \
-                    shell/views/settings_panes_input.c
+                    shell/views/settings_panes_input.c \
+                    shell/views/settings_panes_security.c
 
 AREA_FONTS_SRC    = shell/views/fonts_view.c \
                     lib/nxfont_registry.c
@@ -83,12 +84,18 @@ AREA_SHELL_SRC    = shell/views/shell_view.c
 
 AREA_NOTES_SRC    = shell/views/notes_view.c
 
+# App policy store, password rules and the file/random seam they use
+AREA_SECURITY_SRC = lib/nxsec_platform.c lib/nxpolicy.c lib/nxpassword.c
+
 AREA_NXSERVER_SRC = shell/nxserver/nxserver.c shell/nxserver/nxw_check.c shell/nxserver/nxs_damage.c
+
+# NXBus broker (app to app messaging, port "nx.bus") and its desktop hooks
+AREA_NXBUS_SRC    = shell/nxbus/nxbus_broker.c shell/nxbus/nxbus_check.c shell/nxbus/nxbus_desktop.c
 
 SHELL_SRC += $(AREA_SHARED_SRC) $(AREA_GLASS_SRC) $(AREA_SETTINGS_SRC) $(AREA_FONTS_SRC) \
              $(AREA_SETUP_SRC) $(AREA_DOCK_SRC) $(AREA_NET_SRC) $(AREA_TASKMGR_SRC) \
              $(AREA_WINDOWS_SRC) $(AREA_PATH_SRC) $(AREA_SHELL_SRC) $(AREA_NOTES_SRC) \
-             $(AREA_NXSERVER_SRC)
+             $(AREA_NXSERVER_SRC) $(AREA_SECURITY_SRC) $(AREA_NXBUS_SRC)
 
 WIDGET_SRC = widgets/widgets.c
 

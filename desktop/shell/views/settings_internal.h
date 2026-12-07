@@ -7,7 +7,8 @@
  *   settings_prefs.c         validated, audited access to the .nlc config
  *   settings_dock_adapter.c  the only file that talks to dock.h
  *   settings_sysinfo.c       read-only system information clients
- *   settings_panes_*.c       the panes
+ *   settings_panes_*.c       the panes (settings_panes_security.c: App
+ *                            Permissions, Passwords, Devices)
  *
  * Nothing outside shell/views/settings_*.c may include this header.
  *
@@ -267,6 +268,11 @@ extern const settings_pane_t settings_pane_storage;
 extern const settings_pane_t settings_pane_fonts;
 extern const settings_pane_t settings_pane_update;
 extern const settings_pane_t settings_pane_developer;
+extern const settings_pane_t settings_pane_apps;
+extern const settings_pane_t settings_pane_passwords;
+/* Wipe the generated password (called on every page switch and on open). */
+void settings_passwords_forget(void);
+extern const settings_pane_t settings_pane_devices;
 
 /* Accent color preference (no NXUI accent API yet; Settings keeps it). */
 nxc_color_t settings_accent_color(void);
