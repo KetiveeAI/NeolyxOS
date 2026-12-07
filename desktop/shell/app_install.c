@@ -149,6 +149,13 @@ static int fs_mkdir(void *ctx, const char *path) {
     return nx_mkdir(path) == 0 ? 0 : -1;
 }
 
+/* Delete one file. The kernel's "unlink" (27) takes files only; nx_remove
+ * (32, "rmdir") now takes empty folders only. 0 or a negative code. */
+#define AI_SYS_UNLINK 27
+static int ai_unlink(const char *path) {
+    return (int)syscall1(AI_SYS_UNLINK, (int64_t)path);
+}
+
 static int fs_write(void *ctx, const char *path, const uint8_t *data, uint32_t size, int executable) {
     (void)ctx; (void)executable;   /* the boot volume (FAT) has no executable bit */
     int fd = nx_open(path, O_WRONLY | O_CREAT | AI_O_EXCL);
@@ -162,7 +169,7 @@ static int fs_write(void *ctx, const char *path, const uint8_t *data, uint32_t s
         done += (uint32_t)w;
     }
     if (nx_close(fd) != 0) ok = 0;
-    if (!ok) (void)nx_remove(path);
+    if (!ok) (void)ai_unlink(path);
     return ok ? 0 : -1;
 }
 
@@ -198,7 +205,8 @@ static int ai_remove(const char *path, int depth) {
     int r = nxrelay_stat(path, &kind, 0);
     if (r == NXRELAY_ERR_NOT_FOUND) return 0;
     if (r != NXRELAY_OK) return -1;
-    if (kind == NXRELAY_KIND_FOLDER) {
+    if (kind != NXRELAY_KIND_FOLDER) return ai_unlink(path) == 0 ? 0 : -1;
+    {
         if (depth >= AI_TREE_DEPTH) return -1;
         static nx_dirent_t ents[AI_TREE_DEPTH][AI_DIR_BATCH];
         /* Children are removed in batches until the folder is empty */
