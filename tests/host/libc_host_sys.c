@@ -15,6 +15,12 @@
  *                           file call returns -errno; fds 0-2 are open.
  *   NXC_TEST_HEAP_MB=n      size of the brk reserve (default 64, as the
  *                           kernel), for out-of-memory tests.
+ *   NXC_TEST_MMAP=0|1       mmap/munmap (11, 12) off (-ENOSYS, as kernels
+ *                           before S3) or on. Default: on with FILEIO.
+ *   NXC_TEST_MMAP_MB=n      size of the mmap area (default 160, about
+ *                           what the kernel gives a small program).
+ *                           Placement and accounting use the kernel's own
+ *                           kernel/src/mm/mmap_area.c.
  *
  * The test programs are linked without the host C library:
  *   ld -static -nostdlib libc_host_sys.o test.o libnxc_host.a
@@ -27,6 +33,9 @@
 #include <stdint.h>
 #include <errno.h>
 #include <nx/sys.h>
+
+/* The kernel's mmap area bookkeeping, built into the shim as is */
+#include "../../kernel/src/mm/mmap_area.c"
 
 /* ---- Linux x86_64 system calls ---- */
 
@@ -102,6 +111,8 @@ __asm__(
 static char **g_envp;
 static int    g_fileio;
 static uint64_t g_heap_reserve = 64ull << 20;
+static int    g_mmap_on;
+static uint64_t g_mmap_size = 160ull << 20;
 
 static int env_is(const char *entry, const char *name, const char **value) {
     while (*name && *entry == *name) { entry++; name++; }
@@ -129,6 +140,15 @@ _Noreturn void __host_start(long *sp) {
         uint64_t mb = 0;
         while (*v >= '0' && *v <= '9') mb = mb * 10 + (uint64_t)(*v++ - '0');
         if (mb >= 1 && mb <= 4096) g_heap_reserve = mb << 20;
+    }
+    g_mmap_on = g_fileio;
+    v = host_getenv("NXC_TEST_MMAP");
+    if (v) g_mmap_on = (v[0] == '1');
+    v = host_getenv("NXC_TEST_MMAP_MB");
+    if (v) {
+        uint64_t mb = 0;
+        while (*v >= '0' && *v <= '9') mb = mb * 10 + (uint64_t)(*v++ - '0');
+        if (mb >= 1 && mb <= 1024) g_mmap_size = mb << 20;
     }
     /* NeolyxOS passes envp only inline after argv; today the kernel
      * passes none, which the tests do not depend on */
@@ -266,6 +286,60 @@ long nxsys_brk(void *addr) {
     g_heap_end = aligned;
     return (long)aligned;
 }
+
+/* mmap/munmap: an area reserved inaccessible; mapping makes pages
+ * read/write (fresh, so zero-filled), unmapping replaces them with fresh
+ * inaccessible pages, so a use after munmap faults as on NeolyxOS */
+static mmap_area_t g_area;
+static uint64_t g_area_bits[MMAP_AREA_BITMAP_BYTES((1024ull << 20) / 4096u) / 8];
+static int g_area_ready;
+
+static int area_reserve(void) {
+    if (g_area_ready) return 0;
+    long r = lx(LX_MMAP, 0, (long)g_mmap_size, LX_PROT_NONE,
+                LX_MAP_PRIVATE | LX_MAP_ANON | LX_MAP_NORESERVE, -1, 0);
+    if (r < 0) return -1;
+    if (mmap_area_init(&g_area, (uint64_t)r, (uint64_t)r + g_mmap_size, g_area_bits) != 0) return -1;
+    g_area_ready = 1;
+    return 0;
+}
+
+static int area_drop(uint64_t va, uint64_t pages) {
+    long r = lx(LX_MMAP, (long)va, (long)(pages * 4096u), LX_PROT_NONE,
+                LX_MAP_PRIVATE | LX_MAP_ANON | LX_MAP_FIXED | LX_MAP_NORESERVE, -1, 0);
+    return r < 0 ? -1 : 0;
+}
+
+long nxsys_mmap(uint64_t hint, uint64_t len, uint32_t prot, uint32_t flags) {
+    if (!g_mmap_on) return -ENOSYS;
+    if (hint != 0 || flags != NXSYS_MAP_ANON) return -EINVAL;
+    if (prot != NXSYS_PROT_READ && prot != (NXSYS_PROT_READ | NXSYS_PROT_WRITE)) return -EINVAL;
+    uint64_t pages = mmap_area_len_pages(len);
+    if (pages == 0) return -EINVAL;
+    if (area_reserve() != 0) return -ENOMEM;
+    uint64_t va = 0;
+    if (pages > g_area.pages - g_area.used || mmap_area_find(&g_area, pages, &va) != 0) return -ENOMEM;
+    long lprot = (prot & NXSYS_PROT_WRITE) ? LX_PROT_RW : 1 /* PROT_READ */;
+    if (LX3(LX_MPROTECT, va, pages * 4096u, lprot) != 0) return -ENOMEM;
+    mmap_area_set(&g_area, va, pages);
+    return (long)va;
+}
+
+long nxsys_munmap(void *addr, uint64_t len) {
+    if (!g_mmap_on) return -ENOSYS;
+    uint64_t va = (uint64_t)(uintptr_t)addr;
+    uint64_t pages = mmap_area_len_pages(len);
+    if ((va & 4095u) || pages == 0 || area_reserve() != 0) return -EINVAL;
+    if (!mmap_area_contains(&g_area, va, pages)) return -EINVAL;
+    if (area_drop(va, pages) != 0) return -EINVAL;
+    mmap_area_clear(&g_area, va, pages);
+    return 0;
+}
+
+/* For the tests: pages currently mapped with nxsys_mmap, and the area */
+int __host_mmap_on(void) { return g_mmap_on; }
+uint64_t __host_mmap_pages(void) { return g_area_ready ? g_area.used : 0; }
+uint64_t __host_mmap_area_pages(void) { return g_area_ready ? g_area.pages : g_mmap_size / 4096u; }
 
 /* ---- files ---- */
 
