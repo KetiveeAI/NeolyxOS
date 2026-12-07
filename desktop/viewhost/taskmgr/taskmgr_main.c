@@ -28,6 +28,7 @@ static const viewhost_app_t k_taskmgr = {
     .key       = taskmgr_view_key,
     .mouse     = taskmgr_view_mouse,
     .scroll    = taskmgr_view_scroll,
+    .server_error = taskmgr_view_server_error,
 };
 
 /* Entry: RDI = argc, RSI = argv (kernel/src/core/process.c). The kernel

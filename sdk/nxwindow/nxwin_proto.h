@@ -1,15 +1,18 @@
 /*
- * NeolyxOS window protocol, version 1.1 (nxserver <-> apps)
+ * NeolyxOS window protocol, version 1.2 (nxserver <-> apps)
  *
  * Spec: docs/desktop/proposals/nxserver-window-protocol.md (1.0 approved by
- * the project owner on 2026-11-01; 1.1 shell open approved 2026-11-10).
+ * the project owner on 2026-11-01; 1.1 shell open approved 2026-11-10;
+ * 1.2 window list for Task Manager approved 2026-12-07).
  * libnxwindow (week 4) is the supported way to speak it; this header is the
  * wire format both sides compile against.
  *
  * Versions: the client sends its minor in HELLO and WELCOME answers with
  * min(client minor, server minor), the negotiated minor. A 1.1 request on a
  * connection that negotiated 1.0 is an unknown op (a protocol violation);
- * the server sends 1.1 events only to clients that negotiated 1.1.
+ * the server sends 1.1 events only to clients that negotiated 1.1. The same
+ * holds for 1.2: a 1.1 client never sees a 1.2 op, and a 1.2 client talking
+ * to a 1.1 server gets minor 1 in WELCOME and must not send 1.2 requests.
  *
  * Transport: an app calls port.connect("nx.display") and gets a channel.
  * Every message is exactly one channel message holding exactly one of the
@@ -36,7 +39,7 @@
 /* ============ Version, names and limits ============ */
 
 #define NXW_PROTO_MAJOR        1
-#define NXW_PROTO_MINOR        1
+#define NXW_PROTO_MINOR        2
 
 #define NXW_PORT_NAME          "nx.display"
 
@@ -86,6 +89,7 @@
 #define NXW_EMFILE             24          /* too many windows */
 #define NXW_ENOENT_PATH        2           /* SHELL_OPEN: no such item (1.1) */
 #define NXW_ENOEXEC            8           /* SHELL_OPEN: no app opens it (1.1) */
+#define NXW_EAGAIN             11          /* WINDOW_LIST: events are queued, ask again (1.2) */
 
 /* ============ Ops ============ */
 
@@ -100,6 +104,8 @@
  * buffers with alpha, opaque region, clipboard); see
  * docs/desktop/proposals/display-security-and-protocol-1.1.md */
 #define NXW_OP_SHELL_OPEN      0x010Cu     /* 1.1 */
+#define NXW_OP_WINDOW_LIST     0x010Du     /* 1.2, Task Manager only */
+#define NXW_OP_WINDOW_CLOSE_OTHER 0x010Eu  /* 1.2, Task Manager only */
 
 /* Events and replies (server to client) */
 #define NXW_OP_WELCOME         0x0201u
@@ -111,6 +117,7 @@
 #define NXW_OP_POINTER         0x0207u
 /* 0x0208-0x0209 reserved for the clipboard (see above) */
 #define NXW_OP_OPEN_PATH       0x020Au     /* 1.1 */
+#define NXW_OP_WINDOW_LIST_REPLY 0x020Bu   /* 1.2 */
 #define NXW_OP_ERROR           0x02FFu
 
 /* ============ Common parts ============ */
@@ -195,6 +202,33 @@ typedef struct {
     char      path[NXW_PATH_MAX];
 } nxw_shell_open_t;
 
+/* 1.2. List the windows on screen (Task Manager's Apps tab). Only the
+ * Task Manager process the desktop started itself may ask; anyone else gets
+ * ERROR -NXW_EPERM (logged). Reply: WINDOW_LIST_REPLY, or ERROR -NXW_EAGAIN
+ * when events are queued for this client (ask again on the next refresh). */
+typedef struct {
+    nxw_hdr_t hdr;
+    uint32_t  flags;        /* 0 */
+} nxw_window_list_t;
+
+/* 1.2. Close another app's window. window and pid come from a
+ * WINDOW_LIST_REPLY entry; the server refuses (-NXW_EBADF) when that window
+ * is gone or now belongs to a different process, so a reused id never
+ * closes the wrong app. Without NXW_CLOSE_FORCE the window's app gets
+ * CLOSE_REQUEST, exactly as if the user clicked its close button (it may
+ * ask to save first). With NXW_CLOSE_FORCE the server ends the app's
+ * connection: every window of that app closes at once. Refused with
+ * -NXW_EPERM: the caller is not Task Manager, the window is the desktop's
+ * own (NXW_WL_SYSTEM) or the caller's. Every refusal and every forced
+ * close is logged. No reply on success. Same caller rule as WINDOW_LIST. */
+#define NXW_CLOSE_FORCE        0x1u
+typedef struct {
+    nxw_hdr_t hdr;
+    uint32_t  window;       /* entry.window */
+    uint32_t  pid;          /* entry.pid: the process that must still own it */
+    uint32_t  flags;        /* 0 or NXW_CLOSE_FORCE */
+} nxw_window_close_other_t;
+
 /* ============ Events and replies ============ */
 
 typedef struct {
@@ -260,6 +294,29 @@ typedef struct {
     char      path[NXW_PATH_MAX];
 } nxw_open_path_t;
 
+/* 1.2. One window in WINDOW_LIST_REPLY. */
+#define NXW_WL_MAX             NXW_WINDOWS_TOTAL
+#define NXW_WL_TITLE_MAX       48          /* bytes of UTF-8 including the NUL; longer titles are cut */
+#define NXW_WL_SYSTEM          0x1u        /* the desktop's own window: never closed by WINDOW_CLOSE_OTHER */
+#define NXW_WL_SELF            0x2u        /* a window of the asking client */
+#define NXW_WL_FOCUSED         0x4u
+#define NXW_WL_MINIMIZED       0x8u
+typedef struct {
+    uint32_t  window;       /* the desktop's window id (not a protocol window id) */
+    uint32_t  pid;          /* owning process; the desktop's own PID for NXW_WL_SYSTEM */
+    uint32_t  flags;        /* NXW_WL_* */
+    char      title[NXW_WL_TITLE_MAX];  /* valid UTF-8, NUL-terminated, rest zero */
+} nxw_wl_entry_t;
+
+/* 1.2. Reply to WINDOW_LIST: entries[0..count) in front-to-back order, the
+ * rest zero. Fits one channel message (NX_CHAN_DATA_MAX, 1024 bytes). */
+typedef struct {
+    nxw_hdr_t      hdr;
+    uint32_t       count;
+    uint32_t       reserved;    /* 0 */
+    nxw_wl_entry_t entries[NXW_WL_MAX];
+} nxw_window_list_reply_t;
+
 typedef struct {
     nxw_hdr_t hdr;
     uint16_t  op;           /* the request's op */
@@ -288,5 +345,10 @@ _Static_assert(sizeof(nxw_pointer_t) == 36, "nxw_pointer_t is frozen at 36 bytes
 _Static_assert(sizeof(nxw_error_t) == 20, "nxw_error_t is frozen at 20 bytes");
 _Static_assert(sizeof(nxw_shell_open_t) == 272, "nxw_shell_open_t is frozen at 272 bytes");
 _Static_assert(sizeof(nxw_open_path_t) == 272, "nxw_open_path_t is frozen at 272 bytes");
+_Static_assert(sizeof(nxw_window_list_t) == 12, "nxw_window_list_t is frozen at 12 bytes");
+_Static_assert(sizeof(nxw_window_close_other_t) == 20, "nxw_window_close_other_t is frozen at 20 bytes");
+_Static_assert(sizeof(nxw_wl_entry_t) == 60, "nxw_wl_entry_t is frozen at 60 bytes");
+_Static_assert(sizeof(nxw_window_list_reply_t) == 976, "nxw_window_list_reply_t is frozen at 976 bytes");
+_Static_assert(sizeof(nxw_window_list_reply_t) <= 1024, "WINDOW_LIST_REPLY must fit one channel message");
 
 #endif /* NEOLYX_NXWIN_PROTO_H */

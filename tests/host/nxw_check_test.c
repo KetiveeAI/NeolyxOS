@@ -4,7 +4,8 @@
  *
  * Covers every framing violation that must close a connection, the size,
  * buffer and title rules that give a recoverable ERROR, damage clipping, and
- * the protocol 1.1 shell-open path check and per-op minor version.
+ * the protocol 1.1 shell-open path check and per-op minor version, and the
+ * protocol 1.2 window list rules (caller, target, title cut).
  *
  * Build and run on the development machine:
  *   gcc -std=c11 -O1 -Wall -Wextra -o /tmp/nxw_check_test nxw_check_test.c
@@ -172,6 +173,87 @@ int main(void) {
     check(nxw_path_check(pin, pout) == 0 && strlen(pout) == NXW_PATH_MAX - 1, "255-byte path accepted");
 #undef PATH_OK
 #undef PATH_BAD
+
+    /* ---- Protocol 1.2: WINDOW_LIST / WINDOW_CLOSE_OTHER framing ---- */
+    check(nxw_request_size(NXW_OP_WINDOW_LIST) == 12 && nxw_request_size(NXW_OP_WINDOW_CLOSE_OTHER) == 20,
+          "1.2 request sizes");
+    check(nxw_request_minor(NXW_OP_WINDOW_LIST) == 2 && nxw_request_minor(NXW_OP_WINDOW_CLOSE_OTHER) == 2 &&
+          nxw_request_minor(NXW_OP_SHELL_OPEN) == 1, "1.2 ops need minor 2, SHELL_OPEN still 1");
+    check(nxw_request_size(NXW_OP_WINDOW_LIST_REPLY) == 0, "WINDOW_LIST_REPLY is not a request");
+    check(sizeof(nxw_window_list_reply_t) <= 1024, "WINDOW_LIST_REPLY fits one channel message");
+    memset(buf, 0, sizeof(buf));
+    hdr(buf, NXW_OP_WINDOW_LIST, sizeof(nxw_window_list_t));
+    check(nxw_check_frame(buf, sizeof(nxw_window_list_t), 0, 1, &op) == NXW_FRAME_OK && op == NXW_OP_WINDOW_LIST,
+          "WINDOW_LIST frames");
+    check(nxw_check_frame(buf, sizeof(nxw_window_list_t), 1, 1, &op) == NXW_V_HANDLES,
+          "WINDOW_LIST with a handle is a violation");
+    check(nxw_check_frame(buf, sizeof(nxw_window_list_t), 0, 0, &op) == NXW_V_BEFORE_HELLO,
+          "WINDOW_LIST before HELLO is a violation");
+    hdr(buf, NXW_OP_WINDOW_CLOSE_OTHER, 16);
+    check(nxw_check_frame(buf, 16, 0, 1, &op) == NXW_V_SIZE, "short WINDOW_CLOSE_OTHER is a violation");
+    hdr(buf, NXW_OP_WINDOW_LIST_REPLY, sizeof(nxw_window_list_reply_t));
+    check(nxw_check_frame(buf, sizeof(nxw_window_list_reply_t), 0, 1, &op) == NXW_V_OP,
+          "a client sending WINDOW_LIST_REPLY is a violation");
+
+    /* ---- Protocol 1.2: caller rule ---- */
+    const char *why = NULL;
+    check(nxw_wl_caller_check(0, &why) == -NXW_EPERM && why != NULL, "not Task Manager: refused with a reason");
+    check(nxw_wl_caller_check(1, &why) == 0, "Task Manager may list");
+
+    /* ---- Protocol 1.2: close rules ---- */
+    nxw_window_close_other_t co;
+    nxw_wl_target_t t;
+#define CO(win, pid_, fl) do { memset(&co, 0, sizeof(co)); co.window = (win); co.pid = (pid_); co.flags = (fl); } while (0)
+#define TG(ex, sys, cl, owner) do { memset(&t, 0, sizeof(t)); t.exists = (ex); t.system = (sys); \
+        t.closing = (cl); t.owner_pid = (owner); } while (0)
+    CO(5, 9, 0); TG(1, 0, 0, 9);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == 0, "polite close of an app window allowed");
+    CO(5, 9, NXW_CLOSE_FORCE);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == 0, "force close of an app window allowed");
+    check(nxw_close_other_check(0, 4, &co, &t, &why) == -NXW_EPERM, "any other app is refused");
+    CO(5, 9, 0x2);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EINVAL, "unknown flags refused");
+    CO(0, 9, 0);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EBADF, "window 0 refused");
+    CO(5, 9, 0); TG(0, 0, 0, 0);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EBADF, "missing window refused");
+    TG(1, 1, 0, 0);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EPERM, "desktop window refused");
+    CO(5, 1, NXW_CLOSE_FORCE);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EPERM, "desktop window refused even with its PID and FORCE");
+    CO(5, 9, 0); TG(1, 0, 0, 10);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EBADF, "window now owned by another PID refused");
+    CO(5, 4, 0); TG(1, 0, 0, 4);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EPERM, "Task Manager's own window refused");
+    CO(5, 1, 0); TG(1, 0, 0, 1);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EPERM, "a window of PID 1 refused");
+    CO(5, 9, 0); TG(1, 0, 1, 9);
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EBADF, "window already closing refused");
+    TG(1, 0, 0, 9);
+    check(nxw_close_other_check(1, 4, NULL, &t, &why) == -NXW_EINVAL &&
+          nxw_close_other_check(1, 4, &co, NULL, &why) == -NXW_EINVAL, "NULL arguments refused");
+    check(nxw_close_other_check(1, 4, &co, &t, NULL) == 0, "why may be NULL");
+#undef CO
+#undef TG
+
+    /* ---- Protocol 1.2: list titles ---- */
+    char tin[NXW_TITLE_MAX], tout[NXW_WL_TITLE_MAX];
+    memset(tin, 0, sizeof(tin)); strcpy(tin, "Notes");
+    memset(tout, 'x', sizeof(tout));
+    check(nxw_wl_title(tin, tout) == 0 && strcmp(tout, "Notes") == 0 && tout[NXW_WL_TITLE_MAX - 1] == '\0',
+          "short title copied, rest zeroed");
+    memset(tin, 'a', NXW_TITLE_MAX - 1); tin[NXW_TITLE_MAX - 1] = '\0';
+    check(nxw_wl_title(tin, tout) == 0 && strlen(tout) == NXW_WL_TITLE_MAX - 1, "63-byte title cut to 47");
+    /* 46 ASCII bytes then a 2-byte character: it does not fit, cut before it */
+    memset(tin, 0, sizeof(tin)); memset(tin, 'b', 46); tin[46] = (char)0xC3; tin[47] = (char)0xA9; tin[48] = 'z';
+    check(nxw_wl_title(tin, tout) == 0 && strlen(tout) == 46, "title cut at a character boundary");
+    memset(tin, 0, sizeof(tin)); memset(tin, 'b', 45); tin[45] = (char)0xC3; tin[46] = (char)0xA9;
+    check(nxw_wl_title(tin, tout) == 0 && strlen(tout) == 47 && (uint8_t)tout[46] == 0xA9, "character that fits is kept");
+    memset(tin, 0, sizeof(tin)); strcpy(tin, "a\x01" "b\xFF");
+    check(nxw_wl_title(tin, tout) == 0 && strcmp(tout, "a?b?") == 0, "control and invalid bytes replaced");
+    memset(tin, 'c', sizeof(tin));
+    memset(tout, 'x', sizeof(tout));
+    check(nxw_wl_title(tin, tout) == -NXW_EINVAL && tout[0] == '\0', "title without a NUL refused, output zeroed");
 
     printf("%d checks\n", g_checks);
     printf(g_fail ? "RESULT: FAIL\n" : "RESULT: PASS\n");

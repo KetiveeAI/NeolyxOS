@@ -14,7 +14,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Stream | Area | State | Merged PRs | Open PRs | Next step |
 |--------|------|-------|------------|----------|-----------|
 | S1 | Window server, input and display security | In progress | #44, #48 | #55 | Restrict fb.map, fb.flip and input.poll to system processes after the ABI batch |
-| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open) | #92 (Text Editor and Task Manager) | Settings as its own process; then fonts loaded from disk. Task Manager needs proc.list/info/kill (S3 PR 5) to list and end processes; 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
+| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open) | #92 (Text Editor and Task Manager) | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and needs proc.list/info/kill (S3 PR 5) to list and end processes; 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
 | S3 | Kernel process, file and terminal syscalls | In progress | #49 | #58 | PR 1 (mmap, fstat, dup, pipe) by 2026-11-10; proposal approved |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | | Core headers and link flags by 2026-11-12 |
 | S5 | Shell, commands and Terminal | Not started | | | Wave 2: shell parser with host tests |

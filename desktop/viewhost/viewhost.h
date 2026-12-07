@@ -42,6 +42,9 @@ typedef struct {
      * saved what it must), non-zero to keep the window open (the view
      * tells the user why). May be NULL: the window always closes. */
     int  (*close)(void);
+    /* The window server refused an asynchronous request (op: NXW_OP_*,
+     * code: negative errno). Already logged by the host. May be NULL. */
+    void (*server_error)(uint16_t op, int32_t code);
 } viewhost_app_t;
 
 /*

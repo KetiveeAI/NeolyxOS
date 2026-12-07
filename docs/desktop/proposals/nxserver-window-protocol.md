@@ -327,6 +327,113 @@ unterminated or has flags set, and gives the app `NXW_EV_OPEN_PATH`.
   Notes' folder button shows the folder in the running Path through
   `OPEN_PATH`.
 
+## Protocol 1.2: window list for Task Manager (implemented 2026-12-07)
+
+Task Manager left the desktop process (stream S2, PR #92), so it can no
+longer read the desktop's window table to show open apps and close them.
+Protocol 1.2 gives it exactly two requests for that. Approved by the project
+owner on 2026-12-07 with these limits: only a Task Manager process the
+desktop started itself may use them, the desktop's own windows are refused,
+and every refusal and every forced close is logged. Any further request, or
+a looser caller check, needs the owner's approval first. No kernel change.
+
+### Negotiation
+
+- `NXW_PROTO_MINOR` is 2; negotiation is unchanged (`min(client, server)`).
+- A 1.2 request on a connection that negotiated 1.0 or 1.1 is a protocol
+  violation (`NXW_V_OP`) and the connection is closed. A 1.1 client never
+  receives `WINDOW_LIST_REPLY`, because it is only ever a reply to a 1.2
+  request. libnxwindow refuses the 1.2 calls with `-EPROTO`, sending nothing,
+  when the server negotiated less than 1.2.
+- Every 1.0 and 1.1 struct, number and rule is unchanged. Ops 0x0107 to
+  0x010B and 0x0208 to 0x0209 stay reserved for the display security batch,
+  which becomes protocol 1.3 (`display-security-and-protocol-1.1.md`).
+
+```c
+#define NXW_EAGAIN         11          /* WINDOW_LIST: events queued, ask again */
+#define NXW_CLOSE_FORCE    0x1u        /* WINDOW_CLOSE_OTHER flag */
+#define NXW_WL_MAX         16          /* entries per reply (NXW_WINDOWS_TOTAL) */
+#define NXW_WL_TITLE_MAX   48          /* bytes of UTF-8 including the NUL */
+#define NXW_WL_SYSTEM      0x1u        /* the desktop's own window */
+#define NXW_WL_SELF        0x2u        /* a window of the asking client */
+#define NXW_WL_FOCUSED     0x4u
+#define NXW_WL_MINIMIZED   0x8u
+```
+
+| Op | Name | Direction | Body (after the header) | Size |
+| --- | --- | --- | --- | --- |
+| 0x010D | `WINDOW_LIST` | client to server | `u32 flags (0)` | 12 |
+| 0x010E | `WINDOW_CLOSE_OTHER` | client to server | `u32 window, u32 pid, u32 flags` | 20 |
+| 0x020B | `WINDOW_LIST_REPLY` | server to client | `u32 count, u32 reserved (0), entry[16]`; entry = `u32 window, u32 pid, u32 flags, char title[48]` | 976 |
+
+### Who may ask
+
+The caller must be the process the desktop spawned for the built-in app
+"Task Manager" (`/apps/TaskManager`), checked with
+`desktop_app_started_pid("Task Manager", pid)`: the same PID trust that
+`OPEN_PATH` uses (the PID the shell started, still holding its
+connection). A window title is never trusted. Any other client gets
+`ERROR -EPERM`, logged with its PID and the reason, and keeps its
+connection.
+
+### `WINDOW_LIST`
+
+Lists the visible windows, front to back. `window` is the desktop's window
+id (the same for client windows and the desktop's own), `pid` the owning
+process. The desktop's own windows (Settings, Shell and other views drawn by
+the desktop) are listed with `NXW_WL_SYSTEM` and the desktop's PID, so Task
+Manager can show them, but they can never be closed through 1.2. Titles are
+sanitized (invalid UTF-8 and control characters become `?`) and cut at a
+character boundary to fit 48 bytes. The reply is larger than an event-queue
+slot, so, as with `OPEN_PATH`, it is sent only when nothing is queued ahead
+of it; otherwise the answer is `ERROR -EAGAIN` and Task Manager asks again
+at its next refresh (once a second). A request with `flags` set is
+`-EINVAL`.
+
+### `WINDOW_CLOSE_OTHER`
+
+`window` and `pid` come from a list entry. The server checks, in this order
+(`nxw_close_other_check`, `desktop/shell/nxserver/nxw_check.c`), and answers
+a failure with `ERROR` (the connection stays open):
+
+1. The caller is Task Manager (`-EPERM`).
+2. `flags` is 0 or `NXW_CLOSE_FORCE` (`-EINVAL`).
+3. The window exists (`-EBADF`).
+4. It is not the desktop's own window (`-EPERM`).
+5. It still belongs to `pid`, so a reused window id never closes another
+   app (`-EBADF`).
+6. It is not the caller's own window, nor PID 1's (`-EPERM`).
+7. It is not already closing (`-EBADF`).
+
+Then, without `NXW_CLOSE_FORCE`, the owning app gets `CLOSE_REQUEST`, exactly
+as when the user clicks its close button: it may save first or keep the
+window open. With `NXW_CLOSE_FORCE`, the server ends the owning app's
+connection: every window of that app closes at once, as for a client that
+broke the protocol, and the app sees its connection closed (a view-host app
+then exits). The process itself is not killed; the kernel has no call for
+that yet. Every request is logged with both PIDs and the window, every
+refusal with the reason, and every forced close on its own line starting
+`FORCED CLOSE`.
+
+### Task Manager
+
+The Apps tab lists the windows (System ones marked and not closable). End
+Task asks for a close; if the window is still there after 3 seconds the
+button becomes Force Quit, behind a confirmation. A refusal from the server
+is shown in the status line.
+
+### Library and tests
+
+- libnxwindow: `nxw_window_list(out, cap, &count)` (synchronous, 2 s;
+  `-EAGAIN` is not logged) and `nxw_window_close_other(window, pid, flags)`
+  (asynchronous; a refusal arrives as `NXW_EV_ERROR`).
+- `tests/host/nxw_check_test.c`: sizes, per-op minor, framing, every caller
+  and close rule, title cutting.
+- `tests/host/nxwindow_test.c` (`test_proto_1_2`): a 1.1 server (calls
+  refused, nothing sent), reply matching with events queued meanwhile, cap,
+  refusal, busy server, bad count, unterminated title, timeout, close and
+  force close sent, refusal event, a stray reply dropped.
+
 ## Work plan (one PR each, tested in QEMU, merged before the next)
 
 1. **Kernel:** `fb.flip_rects` (148), `nx_fb.h`, ABI 1.2, and a userland test

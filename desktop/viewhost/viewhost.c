@@ -245,6 +245,8 @@ static void vh_event(const nxw_event_t *ev) {
     case NXW_EV_ERROR:
         if (ev->error.op == NXW_OP_SHELL_OPEN) vh_log_code("the shell would not open it, code", ev->error.code);
         else vh_log_code("the window server refused a request, code", ev->error.code);
+        if (g_host.app->server_error) g_host.app->server_error(ev->error.op, ev->error.code);
+        g_host.dirty = 1;
         break;
     case NXW_EV_OPEN_PATH:
         if (g_host.app->open_path && g_host.app->open_path(ev->open_path.path) != 0)
