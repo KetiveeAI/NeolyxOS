@@ -138,17 +138,24 @@ struct MediaInfo {
     }
 };
 
+// One decoded picture. A Frame from Player::currentFrame() owns a
+// reference to the picture's buffer, so data[] stays valid as long as the
+// Frame (or a copy of it) lives. A Frame given to a frame callback borrows
+// the player's picture: use it inside the callback only.
 struct Frame {
-    uint8_t* data[4];
-    int linesize[4];
-    int width;
-    int height;
-    PixelFormat format;
-    double pts;
-    double duration;
-    bool keyframe;
-    uint32_t hwTexture;
-    
+    uint8_t* data[4] = {nullptr, nullptr, nullptr, nullptr};
+    int linesize[4] = {0, 0, 0, 0};
+    int width = 0;              // 0: no picture
+    int height = 0;
+    PixelFormat format = PixelFormat::RGB24;
+    double pts = 0;
+    double duration = 0;
+    bool keyframe = false;
+    uint32_t hwTexture = 0;     // always 0: NeolyxOS has no hardware decoding
+    std::shared_ptr<nxvideo_frame_info_t> owner;    // empty when borrowed
+
+    bool valid() const { return width > 0 && data[0] != nullptr; }
+
     static Frame fromC(const nxvideo_frame_info_t& c) {
         Frame f;
         for (int i = 0; i < 4; i++) {
@@ -161,7 +168,6 @@ struct Frame {
         f.pts = c.pts;
         f.duration = c.duration;
         f.keyframe = c.keyframe;
-        f.hwTexture = c.hw_texture;
         return f;
     }
 };
@@ -290,9 +296,7 @@ public:
             throw VideoException(NXVIDEO_ERROR_NO_MEMORY);
         }
         
-        // Set up callbacks to forward to C++ lambdas
-        nxvideo_player_on_state(handle_, stateCallbackC, this);
-        nxvideo_player_on_progress(handle_, progressCallbackC, this);
+        bindCallbacks();
     }
     
     ~Player() {
@@ -306,8 +310,12 @@ public:
     Player& operator=(const Player&) = delete;
     
     // Move-able
-    Player(Player&& other) noexcept : handle_(other.handle_) {
+    // The C callbacks carry `this`, so a move points them at the new object.
+    Player(Player&& other) noexcept
+        : handle_(other.handle_), onFrame_(std::move(other.onFrame_)), onState_(std::move(other.onState_)),
+          onError_(std::move(other.onError_)), onProgress_(std::move(other.onProgress_)) {
         other.handle_ = NXVIDEO_INVALID_HANDLE;
+        bindCallbacks();
     }
     
     Player& operator=(Player&& other) noexcept {
@@ -317,6 +325,11 @@ public:
             }
             handle_ = other.handle_;
             other.handle_ = NXVIDEO_INVALID_HANDLE;
+            onFrame_ = std::move(other.onFrame_);
+            onState_ = std::move(other.onState_);
+            onError_ = std::move(other.onError_);
+            onProgress_ = std::move(other.onProgress_);
+            bindCallbacks();
         }
         return *this;
     }
@@ -430,14 +443,25 @@ public:
     // Frame
     // ==========================================================================
     
+    // The picture that should be on screen now; an empty Frame (valid()
+    // false) before the first one or when nothing is open.
     Frame currentFrame() const {
-        nxvideo_frame_info_t frame;
-        nxvideo_player_current_frame(handle_, &frame);
-        return Frame::fromC(frame);
+        std::shared_ptr<nxvideo_frame_info_t> ref(new nxvideo_frame_info_t(),
+            [](nxvideo_frame_info_t* p) { nxvideo_frame_free(p); delete p; });
+        if (nxvideo_player_current_frame(handle_, ref.get()) != NXVIDEO_SUCCESS) return Frame();
+        Frame f = Frame::fromC(*ref);
+        f.owner = std::move(ref);
+        return f;
     }
-    
+
+    // Drive the player from the app's loop with its own steady clock (ms).
+    void update(uint64_t nowMs) {
+        nxvideo_player_update(handle_, nowMs);
+    }
+
+    // The same with the engine's clock (nxvideo_platform_time_ms).
     void update() {
-        nxvideo_player_update(handle_);
+        nxvideo_player_update(handle_, nxvideo_platform_time_ms());
     }
     
     // ==========================================================================
@@ -487,6 +511,28 @@ private:
     ErrorCallback onError_;
     ProgressCallback onProgress_;
     
+    void bindCallbacks() {
+        if (handle_ == NXVIDEO_INVALID_HANDLE) return;
+        nxvideo_player_on_frame(handle_, frameCallbackC, this);
+        nxvideo_player_on_state(handle_, stateCallbackC, this);
+        nxvideo_player_on_error(handle_, errorCallbackC, this);
+        nxvideo_player_on_progress(handle_, progressCallbackC, this);
+    }
+
+    static void frameCallbackC(void* userdata, const nxvideo_frame_info_t* frame) {
+        auto* self = static_cast<Player*>(userdata);
+        if (self->onFrame_ && frame) {
+            self->onFrame_(Frame::fromC(*frame));     // borrowed: valid during the call only
+        }
+    }
+
+    static void errorCallbackC(void* userdata, nxvideo_error_t error, const char* msg) {
+        auto* self = static_cast<Player*>(userdata);
+        if (self->onError_) {
+            self->onError_(error, std::string(msg ? msg : ""));
+        }
+    }
+
     static void stateCallbackC(void* userdata, nxvideo_state_t state) {
         auto* self = static_cast<Player*>(userdata);
         if (self->onState_) {

@@ -1,0 +1,4 @@
+nxvideodemo
+*.o
+clip_data.h
+clip_data.h.tmp
