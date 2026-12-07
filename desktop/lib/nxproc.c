@@ -91,6 +91,8 @@ typedef struct {
     uint64_t mem_total, mem_free;
     uint64_t uptime_ms;
     uint32_t procs, threads;
+    int      have_mem;                  /* mem holds mem.stats figures */
+    nxproc_mem_raw_t mem;
 } np_raw_sys_t;
 
 #if defined(NX_HOST_PREVIEW) && !defined(NXPROC_NO_DEMO)
@@ -324,6 +326,15 @@ static nxproc_status_t be_sys(np_raw_sys_t *o) {
     o->uptime_ms = g_demo_last_ms;
     o->procs = procs;
     o->threads = threads;
+    o->have_mem = 1;
+    o->mem.level = NXPROC_MEM_NORMAL;
+    o->mem.total = o->mem_total;
+    o->mem.free = o->mem_free;
+    o->mem.reserve = 64ull << 20;
+    o->mem.kheap = 96ull << 20;
+    o->mem.shm = 180ull << 20;
+    o->mem.user = used - o->mem.kheap - o->mem.shm;
+    o->mem.self = 9ull << 20;
     return NXPROC_OK;
 }
 
@@ -396,9 +407,40 @@ typedef struct {
 } np_k_sysinfo_t;
 _Static_assert(sizeof(np_k_sysinfo_t) == 112, "sysinfo_t mirror out of sync with the kernel");
 
-#define NP_SYS_GETPPID 6
-#define NP_SYS_INFO    50
-#define NP_ENOSYS      38
+/* Mirror of the kernel's nx_mem_stats_t (kernel/include/core/nx_mem.h) for
+ * mem.stats (156), version 1. Same reason and check as above. */
+typedef struct {
+    uint32_t size, version, level, reserved;
+    uint64_t total_bytes, free_bytes, reserve_bytes, user_bytes;
+    uint64_t shm_bytes, kheap_bytes, refusals, self_bytes;
+} np_k_memstats_t;
+_Static_assert(sizeof(np_k_memstats_t) == 80, "nx_mem_stats_t mirror out of sync with the kernel");
+
+#define NP_SYS_GETPPID   6
+#define NP_SYS_INFO      50
+#define NP_SYS_MEM_STATS 156
+#define NP_ENOSYS        38
+
+/* mem.stats into o->mem; failures are logged once and leave have_mem 0. */
+static void be_mem(np_raw_sys_t *o) {
+    static int logged;
+    np_k_memstats_t m;
+    np_zero(&m, sizeof(m));
+    int64_t r = syscall2(NP_SYS_MEM_STATS, (int64_t)(uintptr_t)&m, (int64_t)sizeof(m));
+    if (r < 0 || m.size < sizeof(m) || m.version < 1) {
+        if (!logged) { logged = 1; np_log("mem.stats unavailable or too old; no memory breakdown", ""); }
+        return;
+    }
+    o->mem.level = m.level;
+    o->mem.total = m.total_bytes;
+    o->mem.free = m.free_bytes;
+    o->mem.reserve = m.reserve_bytes;
+    o->mem.user = m.user_bytes;
+    o->mem.shm = m.shm_bytes;
+    o->mem.kheap = m.kheap_bytes;
+    o->mem.self = m.self_bytes;
+    o->have_mem = 1;
+}
 
 static nxproc_status_t be_self(uint32_t *pid, uint32_t *ppid) {
     int64_t p = syscall0(SYS_GETPID);
@@ -446,6 +488,7 @@ static nxproc_status_t be_sys(np_raw_sys_t *o) {
     o->mem_total = info.total_memory;
     o->mem_free = info.free_memory;
     o->uptime_ms = info.uptime_ms;
+    be_mem(o);
     (void)np_unsupported(OP_CPU, "CPU load (proposed sys.stats)");
     return NXPROC_OK;
 }
@@ -579,6 +622,10 @@ nxproc_status_t nxproc_sys_stats(nxproc_sampler_t *s, nxproc_sys_stats_t *out) {
         out->uptime_ms = raw.uptime_ms;
         out->valid |= NXPROC_SYS_UPTIME;
     }
+    if (raw.have_mem && nxproc_mem_detail_apply(&raw.mem, out) != NXPROC_OK) {
+        static int logged;
+        if (!logged) { logged = 1; np_log("mem.stats figures are inconsistent; breakdown not shown", ""); }
+    }
     if (raw.valid & NXPROC_SYS_PROCS) {
         out->proc_count = raw.procs;
         out->thread_count = raw.threads;
@@ -654,6 +701,35 @@ nxproc_status_t nxproc_startup_list(nxproc_startup_t *out, uint32_t cap, uint32_
     *count = 0;
     if (cap > NXPROC_MAX_STARTUP) cap = NXPROC_MAX_STARTUP;
     return be_startup(out, cap, count);
+}
+
+nxproc_status_t nxproc_mem_detail_apply(const nxproc_mem_raw_t *raw, nxproc_sys_stats_t *out) {
+    if (!raw || !out) return NXPROC_ERR_INVALID_ARG;
+    if (raw->total == 0 || raw->free > raw->total || raw->level > NXPROC_MEM_CRITICAL)
+        return NXPROC_ERR_KERNEL;
+    uint64_t used = raw->total - raw->free;
+    /* Each part, and the parts together, fit in what is in use (checked
+     * one by one so the sum cannot wrap). */
+    if (raw->user > used || raw->shm > used || raw->kheap > used) return NXPROC_ERR_KERNEL;
+    if (raw->user + raw->shm > used || raw->user + raw->shm + raw->kheap > used) return NXPROC_ERR_KERNEL;
+    if (raw->self > raw->user || raw->reserve > raw->total) return NXPROC_ERR_KERNEL;
+    out->mem_apps = raw->user;
+    out->mem_shared = raw->shm;
+    out->mem_kernel = raw->kheap;
+    out->mem_reserve = raw->reserve;
+    out->mem_self = raw->self;
+    out->mem_level = raw->level;
+    out->valid |= NXPROC_SYS_MEM_DETAIL;
+    return NXPROC_OK;
+}
+
+const char *nxproc_mem_level_name(uint32_t level) {
+    switch (level) {
+        case NXPROC_MEM_NORMAL:   return "Normal";
+        case NXPROC_MEM_LOW:      return "Low";
+        case NXPROC_MEM_CRITICAL: return "Critical";
+        default:                  return "Unknown";
+    }
 }
 
 const char *nxproc_status_str(nxproc_status_t st) {

@@ -3,7 +3,7 @@
  *
  * Spec: docs/desktop/proposals/nxserver-window-protocol.md (approved by the
  * project owner on 2026-11-01). Listens on port "nx.display", speaks window
- * protocol 1.0 (sdk/nxwindow/nxwin_proto.h) and shows each client window as
+ * protocol 1.2 (sdk/nxwindow/nxwin_proto.h) and shows each client window as
  * an ordinary shell window whose content is the client's shared-memory
  * buffer, mapped read-only and drawn without a copy.
  *

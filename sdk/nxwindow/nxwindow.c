@@ -75,6 +75,7 @@ typedef struct {
     union {
         nxw_welcome_t     welcome;
         nxw_win_created_t created;
+        nxw_window_list_reply_t list;   /* protocol 1.2 */
     } await_msg;
 } nxwl_state_t;
 
@@ -282,6 +283,8 @@ static uint16_t expected_len(uint16_t op) {
         case NXW_OP_POINTER:       return (uint16_t)sizeof(nxw_pointer_t);
         case NXW_OP_ERROR:         return (uint16_t)sizeof(nxw_error_t);
         case NXW_OP_OPEN_PATH:     return g.info.proto_minor >= 1 ? (uint16_t)sizeof(nxw_open_path_t) : 0;
+        case NXW_OP_WINDOW_LIST_REPLY:
+            return g.info.proto_minor >= 2 ? (uint16_t)sizeof(nxw_window_list_reply_t) : 0;
         default:                   return 0;
     }
 }
@@ -328,6 +331,16 @@ static void handle_msg(const uint8_t *data, uint32_t len) {
         } else {
             lg_begin(); lg_str("late WIN_CREATED for window "); lg_dec(m.win); lg_str(": destroying it"); lg_end();
             destroy_orphan(m.win);
+        }
+        return;
+    }
+    case NXW_OP_WINDOW_LIST_REPLY: {
+        if (g.await_op == NXW_OP_WINDOW_LIST && !g.await_done && h.seq == g.await_seq) {
+            c_mem(&g.await_msg.list, data, sizeof(nxw_window_list_reply_t));
+            g.await_done = 1;
+            g.await_code = 0;
+        } else {
+            lg_begin(); lg_str("unexpected WINDOW_LIST_REPLY dropped"); lg_end();
         }
         return;
     }
@@ -806,6 +819,53 @@ int nxw_shell_open(nxw_window_t *w, const char *path) {
     m.flags = 0;
     int r = send_msg(&m, (uint16_t)sizeof(m), 0);
     if (r != 0) return fail("nxw_shell_open", "send failed", r);
+    return 0;
+}
+
+int nxw_window_list(nxw_wl_entry_t *out, uint32_t cap, uint32_t *count) {
+    if (count) *count = 0;
+    if (!out || !count || cap == 0) return fail("nxw_window_list", "NULL pointer or no room", -NXW_EINVAL);
+    if (!g.connected || g.dead) return -NXW_ENOTCONN;
+    if (g.info.proto_minor < 2)
+        return fail("nxw_window_list", "the server speaks protocol 1.1 or older (no window list)", -NXW_EPROTO);
+    nxw_window_list_t m;
+    z_mem(&m, sizeof(m));
+    uint32_t seq = next_seq();
+    hdr(&m.hdr, NXW_OP_WINDOW_LIST, (uint16_t)sizeof(m), seq);
+    int r = request_reply(&m, (uint16_t)sizeof(m), NXW_OP_WINDOW_LIST, seq);
+    if (r == -NXW_EAGAIN) return r;         /* expected now and then: ask again later */
+    if (r != 0) return fail("nxw_window_list", r == -NXW_EPERM ? "refused (only Task Manager may list windows)"
+                                                               : "no reply", r);
+    const nxw_window_list_reply_t *rep = &g.await_msg.list;
+    if (rep->count > NXW_WL_MAX) return fail("nxw_window_list", "bad reply (count)", -NXW_EPROTO);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < rep->count && n < cap; i++) {
+        nxw_wl_entry_t e = rep->entries[i];
+        /* Never hand on an unterminated title, whatever the server sent */
+        e.title[NXW_WL_TITLE_MAX - 1] = '\0';
+        if (e.window == 0) continue;
+        out[n++] = e;
+    }
+    *count = n;
+    return 0;
+}
+
+int nxw_window_close_other(uint32_t window, uint32_t pid, uint32_t flags) {
+    if (window == 0 || pid == 0 || (flags & ~NXW_CLOSE_FORCE) != 0)
+        return fail("nxw_window_close_other", "bad window, pid or flags", -NXW_EINVAL);
+    if (!g.connected || g.dead) return -NXW_ENOTCONN;
+    if (g.info.proto_minor < 2)
+        return fail("nxw_window_close_other", "the server speaks protocol 1.1 or older", -NXW_EPROTO);
+    nxw_window_close_other_t m;
+    z_mem(&m, sizeof(m));
+    hdr(&m.hdr, NXW_OP_WINDOW_CLOSE_OTHER, (uint16_t)sizeof(m), next_seq());
+    m.window = window;
+    m.pid = pid;
+    m.flags = flags;
+    int r = send_msg(&m, (uint16_t)sizeof(m), 0);
+    if (r != 0) return fail("nxw_window_close_other", "send failed", r);
+    lg_begin(); lg_str(flags & NXW_CLOSE_FORCE ? "force close" : "close"); lg_str(" asked for window ");
+    lg_dec(window); lg_str(" of PID "); lg_dec(pid); lg_end();
     return 0;
 }
 

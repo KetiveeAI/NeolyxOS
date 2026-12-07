@@ -54,14 +54,19 @@ static void drawer_strcpy(char *dst, const char *src, int max) {
     dst[i] = '\0';
 }
 
-static int drawer_strcasecmp(const char *a, const char *b) {
-    while (*a && *b) {
-        char ca = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
-        char cb = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
-        if (ca != cb) return ca - cb;
-        a++; b++;
+/* 1 when a program file name names a built-in app: the same letters, case
+ * and spaces ignored ("TaskManager" is "Task Manager"; image paths have no
+ * spaces). */
+static int drawer_same_app(const char *file, const char *app) {
+    for (;;) {
+        while (*file == ' ') file++;
+        while (*app == ' ') app++;
+        char ca = (*file >= 'A' && *file <= 'Z') ? (char)(*file + 32) : *file;
+        char cb = (*app >= 'A' && *app <= 'Z') ? (char)(*app + 32) : *app;
+        if (ca != cb) return 0;
+        if (!ca) return 1;
+        file++; app++;
     }
-    return *a - *b;
 }
 
 static int drawer_strstr(const char *haystack, const char *needle) {
@@ -90,6 +95,7 @@ static const struct {
     { "Path",           "/Applications/Path.app",           APP_CAT_SYSTEM },
     { "Shell",          "/Applications/Shell.app",          APP_CAT_SYSTEM },
     { "Notes",          "/Applications/Notes.app",          APP_CAT_PRODUCTIVITY },
+    { "Task Manager",   "/Applications/TaskManager.app",    APP_CAT_SYSTEM },
     { "FontManager",    "/Applications/FontManager.app",    APP_CAT_SYSTEM },
     { "Calculator",     "/Applications/Calculator.app",     APP_CAT_UTILITIES },
     { "Calendar",       "/Applications/Calendar.app",       APP_CAT_UTILITIES },
@@ -247,8 +253,15 @@ static int bundle_icon_load(const char *path) {
     return slot;
 }
 
+/* 1 when a and b are the same text, ASCII case ignored (manifest categories) */
 static int drawer_eq_ci(const char *a, const char *b) {
-    return drawer_strcasecmp(a, b) == 0;
+    if (!a || !b) return 0;
+    for (;; a++, b++) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (ca != cb) return 0;
+        if (!ca) return 1;
+    }
 }
 
 static app_category_t drawer_category(const char *c) {
@@ -370,8 +383,9 @@ int app_drawer_scan_apps(void) {
     for (int i = 0; builtin_apps[i].name; i++) {
         int installed = 0;
         for (uint32_t d = 0; d < disk_count; d++) {
-            if (drawer_strcasecmp(g_drawer.apps[d].name, builtin_apps[i].name) == 0) {
+            if (drawer_same_app(g_drawer.apps[d].name, builtin_apps[i].name)) {
                 g_drawer.apps[d].exec_path[0] = '\0';
+                drawer_strcpy(g_drawer.apps[d].name, builtin_apps[i].name, sizeof(g_drawer.apps[d].name));
                 g_drawer.apps[d].category = builtin_apps[i].category;
                 drawer_strcpy(g_drawer.apps[d].path, builtin_apps[i].path, APP_PATH_MAX);
                 installed = 1;

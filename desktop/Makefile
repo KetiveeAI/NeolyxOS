@@ -59,6 +59,9 @@ $(TARGET): $(OBJS)
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# nxcrypto objects: see NXCRYPTO_DEFS in sources.mk
+$(NXCRYPTO_SRC:.c=.o): CFLAGS += $(NXCRYPTO_DEFS)
+
 # Assets reference files relative to desktop/ (.incbin)
 %.o: %.S
 	$(CC) -c $< -o $@

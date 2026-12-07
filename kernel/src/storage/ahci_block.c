@@ -81,12 +81,16 @@ int ahci_block_write(void *device, uint64_t block, const void *buffer) {
     
     /* Check bounds */
     if (sector + SECTORS_PER_BLOCK > dev->sector_count) {
+        serial_puts("[AHCI_BLK] Write beyond device end\n");
         return -1;
     }
     
     /* Allocate DMA-safe buffer */
     uint64_t dma_phys = pmm_alloc_page();
-    if (!dma_phys) return -1;
+    if (!dma_phys) {
+        serial_puts("[AHCI_BLK] Failed to allocate DMA buffer\n");
+        return -1;
+    }
     
     uint8_t *dma_buf = (uint8_t *)dma_phys;
     
@@ -96,6 +100,7 @@ int ahci_block_write(void *device, uint64_t block, const void *buffer) {
     /* Write 8 sectors (4KB) */
     if (ahci_write(dev->port, sector, SECTORS_PER_BLOCK, dma_buf) != 0) {
         pmm_free_page(dma_phys);
+        serial_puts("[AHCI_BLK] AHCI write failed\n");
         return -1;
     }
     
@@ -160,6 +165,13 @@ ahci_block_dev_t *ahci_block_open_partition(int port, uint64_t start_sector, uin
     return dev;
 }
 
+/* Flush the drive's write cache (FLUSH CACHE EXT). 0 on success. */
+int ahci_block_flush(void *device) {
+    ahci_block_dev_t *dev = (ahci_block_dev_t *)device;
+    if (!dev) return -1;
+    return ahci_flush(dev->port);
+}
+
 void ahci_block_close(ahci_block_dev_t *dev) {
     (void)dev;
     /* For now, nothing to clean up */
@@ -173,6 +185,7 @@ int ahci_block_init(void) {
     ahci_nxfs_ops.write_block = ahci_block_write;
     ahci_nxfs_ops.get_block_count = ahci_block_get_count;
     ahci_nxfs_ops.get_block_size = ahci_block_get_size;
+    ahci_nxfs_ops.flush = ahci_block_flush;
     
     /* Register with NXFS */
     nxfs_set_block_ops(&ahci_nxfs_ops);

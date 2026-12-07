@@ -24,10 +24,11 @@
  *     stops between those two steps, the next listing finds the
  *     ".saving" file and puts it back under the note's name.
  *   - Changes are saved 1.5 s after the last edit, when the window loses
- *     focus, before switching notes and on Ctrl S. A failed save keeps the
- *     text in memory, says why in the toolbar and is not retried until the
- *     next edit. Switching notes is refused while the current note cannot
- *     be saved, so text is never dropped silently.
+ *     focus, before switching notes, on Ctrl S and when the window closes
+ *     (notes_view_close: a failed save keeps the window open once). A
+ *     failed save keeps the text in memory, says why in the toolbar and is
+ *     not retried until the next edit. Switching notes is refused while
+ *     the current note cannot be saved, so text is never dropped silently.
  *   - "Delete" moves the note into Notes/Recently Deleted (a rename, which
  *     can be undone in Path); nothing is erased.
  *   - A note larger than NV_TEXT_MAX opens read-only instead of being
@@ -1783,4 +1784,36 @@ int notes_view_open_file(const char *path) {
         return -1;
     }
     return 0;
+}
+
+/* Window close (the view host's close hook, desktop/viewhost/notes): save
+ * first. When the save fails the window stays open and says why; a second
+ * close within NV_CLOSE_CONFIRM_MS closes anyway and the change is lost
+ * (logged), so a full or read-only disk can never trap the user. */
+#define NV_CLOSE_CONFIRM_MS 10000u
+static uint64_t g_close_refused_ms;
+
+int notes_view_close(void) {
+    if (N.magic != NV_MAGIC) return 0;
+    if (!N.dirty || N.readonly) return 0;
+    N.save_failed = 0;
+    if (nv_save() == 0) {
+        nv_log("saved before closing", N.doc_name[0] ? N.doc_name : "(new note)");
+        return 0;
+    }
+    uint64_t now = nx_gettime();
+    if (g_close_refused_ms && now >= g_close_refused_ms && now - g_close_refused_ms < NV_CLOSE_CONFIRM_MS) {
+        nv_log("WARNING: closing with unsaved changes (the user closed again)",
+               N.doc_name[0] ? N.doc_name : "(new note)");
+        return 0;
+    }
+    g_close_refused_ms = now;
+    char msg[sizeof(N.status)];
+    nv_strcpy(msg, N.status, (int)sizeof(msg));
+    int n = nv_strlen(msg);
+    if (n > 0 && msg[n - 1] != '.') (void)nv_strcat(msg, ".", (int)sizeof(msg));
+    if (nv_strcat(msg, " Close again to discard.", (int)sizeof(msg)) != 0)
+        nv_strcpy(msg, "Couldn't save this note. Close again to discard the changes.", (int)sizeof(msg));
+    nv_set_status(msg, 1);
+    return -1;
 }

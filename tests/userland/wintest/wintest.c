@@ -16,9 +16,17 @@
  *      a client that stops reading its events (the server keeps running
  *      and drops events instead of blocking).
  *   2. Crash cleanup. A child opens a window, waits until it is on screen
- *      and crashes; the parent checks that all memory comes back (the
- *      server unmaps the window buffer when the connection dies). A first
- *      child warms the desktop up so the measurement sees leaks only.
+ *      and crashes; the parent checks that what the child owned comes back
+ *      (the server unmaps the window buffer when the connection dies). It
+ *      reads mem.stats, not system-wide free memory alone: the window
+ *      buffer must leave the live shared memory total, and free memory
+ *      may drop only by what other processes' live private pages and live
+ *      shared memory grew, plus kernel heap growth, within LEAK_TOLERANCE.
+ *      Other processes allocating in that window (the desktop's heap, for
+ *      one) no longer count as a leak. The reading is retried up to
+ *      SETTLE_TRIES times, SETTLE_MS apart, and every reading is printed.
+ *      A first child warms the desktop up so the measurement sees leaks
+ *      only.
  *   3. A real window. A 360x240 window animates a 64x64 square, sending
  *      only the old and new square as damage, redraws at the new size on
  *      CONFIGURE, logs keys and pointer events, and destroys its window on
@@ -33,6 +41,7 @@
 
 #include <stdint.h>
 #include "../../../kernel/include/core/nx_ipc.h"
+#include "../../../kernel/include/core/nx_mem.h"
 #include "../../../sdk/nxwindow/nxwin_proto.h"
 
 /* ============ Syscalls (numbers from kernel/include/core/syscall.h) ============ */
@@ -55,6 +64,7 @@
 #define SYS_OBJ_WAIT      147
 #define SYS_HANDLE_DUP    149
 #define SYS_PORT_CONNECT  151
+#define SYS_MEM_STATS     156
 
 #define SPAWN_WAITABLE    0x1
 #define EAGAIN            11
@@ -62,6 +72,8 @@
 #define ETIMEDOUT         110
 #define FAULT_EXIT_PF     (128 + 14)          /* terminate() code for a page fault */
 #define LEAK_TOLERANCE    (64ULL * 1024ULL)
+#define SETTLE_MS         250                 /* wait between crash-cleanup readings */
+#define SETTLE_TRIES      12                  /* readings before the check gives up (about 3 s) */
 #define REPLY_MS          2000                /* the server answers within a frame or two */
 
 typedef struct {            /* nx_abi_info_t */
@@ -170,7 +182,6 @@ static uint64_t sysinfo_field(int which) {
     if (sc1(SYS_INFO, (int64_t)&info) != 0) return 0;
     return which ? info.uptime_ms : info.free_memory;
 }
-static uint64_t free_memory(void) { return sysinfo_field(0); }
 static uint64_t uptime_ms(void) { return sysinfo_field(1); }
 
 static int streq(const char *a, const char *b) {
@@ -574,6 +585,56 @@ static void test_hostile(void) {
     sleep_ms(100);
 }
 
+/* Protocol 1.2 from a client that is not Task Manager: WINDOW_LIST and
+ * WINDOW_CLOSE_OTHER are refused with -EPERM (the connection stays), and a
+ * 1.2 request on a 1.1 connection is a violation that closes it. */
+static void test_proto_1_2(void) {
+    int64_t c = connect_display();
+    nxw_welcome_t wl;
+    if (c <= 0 || !do_hello(c, &wl)) { check(0, "1.2: connect", c); if (c > 0) h_close(c); return; }
+    check(wl.minor == NXW_PROTO_MINOR, "1.2: the server negotiates 1.2", wl.minor);
+    nxw_window_list_t l;
+    mzero(&l, sizeof(l));
+    hdr(&l, NXW_OP_WINDOW_LIST, sizeof(l));
+    int64_t r = send_raw(c, &l, sizeof(l), 0, 0);
+    int32_t code = (r == 0) ? expect_error(c, NXW_OP_WINDOW_LIST) : 0;
+    check(code == -NXW_EPERM, "1.2: WINDOW_LIST from a non-Task Manager is -EPERM", code);
+    nxw_window_close_other_t co;
+    mzero(&co, sizeof(co));
+    hdr(&co, NXW_OP_WINDOW_CLOSE_OTHER, sizeof(co));
+    co.window = 1;
+    co.pid = 1;
+    co.flags = NXW_CLOSE_FORCE;
+    r = send_raw(c, &co, sizeof(co), 0, 0);
+    code = (r == 0) ? expect_error(c, NXW_OP_WINDOW_CLOSE_OTHER) : 0;
+    check(code == -NXW_EPERM, "1.2: WINDOW_CLOSE_OTHER from a non-Task Manager is -EPERM", code);
+    uint32_t gw = 0, gh = 0;
+    int64_t w2 = win_create(c, 64, 64, 0, "after 1.2 refusals", &gw, &gh);
+    check(w2 > 0, "1.2: the connection still works after the refusals", w2);
+    if (w2 > 0) win_destroy(c, (uint32_t)w2);
+    h_close(c);
+
+    /* A 1.1 client must not send 1.2 requests */
+    c = connect_display();
+    if (c <= 0) { check(0, "1.2: connect as 1.1", c); return; }
+    nxw_hello_t h;
+    mzero(&h, sizeof(h));
+    hdr(&h, NXW_OP_HELLO, sizeof(h));
+    h.major = NXW_PROTO_MAJOR;
+    h.minor = 1;
+    nxw_welcome_t w;
+    uint32_t len = 0;
+    int ok = send_raw(c, &h, sizeof(h), 0, 0) == 0 && next_msg(c, &w, sizeof(w), &len, REPLY_MS) == 0 &&
+             len == sizeof(w) && w.hdr.op == NXW_OP_WELCOME && w.minor == 1;
+    check(ok, "1.2: a 1.1 client negotiates 1.1", ok);
+    mzero(&l, sizeof(l));
+    hdr(&l, NXW_OP_WINDOW_LIST, sizeof(l));
+    r = send_raw(c, &l, sizeof(l), 0, 0);
+    check(r == 0 && closed_by_server(c), "1.2: WINDOW_LIST on a 1.1 connection closes it", r);
+    h_close(c);
+    sleep_ms(100);
+}
+
 /* ============ 2. Crash cleanup ============ */
 
 /* Child: show a window, wait until it is on screen, crash. Exit codes
@@ -617,15 +678,85 @@ static int run_crash_child(void) {
     return status;
 }
 
+typedef struct {
+    int64_t free_drop;      /* free physical memory lost since the baseline */
+    int64_t user_growth;    /* growth of live processes' private pages (the child is gone) */
+    int64_t shm_growth;     /* growth of live shared memory objects */
+    int64_t kheap_growth;   /* growth of the kernel heap in use */
+    int64_t unaccounted;    /* free_drop - user_growth - shm_growth + kheap_growth */
+} mem_delta_t;
+
+static int mem_stats(nx_mem_stats_t *st) {
+    mzero(st, sizeof(*st));
+    return (int)sc2(SYS_MEM_STATS, (int64_t)st, (int64_t)sizeof(*st));
+}
+
+/* Compare a reading with the baseline. The kernel heap is a fixed region,
+ * so its growth does not show in free memory; it is added on its own so
+ * kernel objects the child left behind still count. Pages that left the
+ * free pool without being a live process page or a live shared object
+ * (the child's frames, page tables or kernel stack) are what remains. */
+static void mem_delta(const nx_mem_stats_t *a, const nx_mem_stats_t *b, mem_delta_t *d) {
+    d->free_drop = (int64_t)a->free_bytes - (int64_t)b->free_bytes;
+    d->user_growth = (int64_t)b->user_bytes - (int64_t)a->user_bytes;
+    d->shm_growth = (int64_t)b->shm_bytes - (int64_t)a->shm_bytes;
+    d->kheap_growth = (int64_t)b->kheap_bytes - (int64_t)a->kheap_bytes;
+    int64_t heap = d->kheap_growth > 0 ? d->kheap_growth : 0;
+    d->unaccounted = d->free_drop - d->user_growth - d->shm_growth + heap;
+}
+
+static void note_delta(const char *what, int try_no, const mem_delta_t *d) {
+    out_str("[WINTEST] ");
+    out_str(what);
+    out_sdec(try_no);
+    out_str(": free drop ");
+    out_sdec(d->free_drop);
+    out_str(", live private ");
+    out_sdec(d->user_growth);
+    out_str(", shm ");
+    out_sdec(d->shm_growth);
+    out_str(", kernel heap ");
+    out_sdec(d->kheap_growth);
+    out_str(", unaccounted ");
+    out_sdec(d->unaccounted);
+    out_str("\n");
+    flush();
+}
+
 static void test_crash(void) {
     int st = run_crash_child();
     check(st == FAULT_EXIT_PF, "warm-up child showed its window, then crashed (status)", st);
-    uint64_t baseline = free_memory();
-    note("free memory baseline (bytes): ", (int64_t)baseline);
+
+    nx_mem_stats_t base;
+    int r = mem_stats(&base);
+    check(r == 0, "mem.stats answers (needed for the crash cleanup check)", r);
+    if (r != 0) return;
+    note("free memory baseline (bytes): ", (int64_t)base.free_bytes);
+    note("shared memory baseline (bytes): ", (int64_t)base.shm_bytes);
+
     st = run_crash_child();
     check(st == FAULT_EXIT_PF, "child showed its window, then crashed (status)", st);
-    int64_t diff = (int64_t)baseline - (int64_t)free_memory();
-    check(diff <= (int64_t)LEAK_TOLERANCE, "all memory back after the crash (bytes missing)", diff);
+
+    /* The server unmaps the buffer at its next frame, which can take
+     * longer on a loaded host: read again until both conditions hold or
+     * the tries run out, and print every reading. */
+    mem_delta_t d;
+    mzero(&d, sizeof(d));
+    int ok_shm = 0, ok_pages = 0;
+    for (int t = 1; t <= SETTLE_TRIES; t++) {
+        nx_mem_stats_t now;
+        r = mem_stats(&now);
+        if (r != 0) break;
+        mem_delta(&base, &now, &d);
+        note_delta("crash cleanup reading ", t, &d);
+        ok_shm = d.shm_growth <= 0;
+        ok_pages = d.unaccounted <= (int64_t)LEAK_TOLERANCE;
+        if (ok_shm && ok_pages) break;
+        sleep_ms(SETTLE_MS);
+    }
+    check(r == 0, "mem.stats answers after the crash", r);
+    check(ok_shm, "the crashed child's window buffer is freed (shm bytes over baseline)", d.shm_growth);
+    check(ok_pages, "all memory back after the crash (bytes unaccounted)", d.unaccounted);
 }
 
 /* ============ 3. A real window ============ */
@@ -817,6 +948,7 @@ void _start(long argc, char **argv) {
     h_close(c);
 
     test_hostile();
+    test_proto_1_2();
     test_crash();
     test_window();
 

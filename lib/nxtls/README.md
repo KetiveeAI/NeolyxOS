@@ -1,8 +1,8 @@
 # nxtls
 
 The NeolyxOS TLS 1.3 client library, written from scratch for NeolyxOS
-(stream S6 of the public beta plan). It is built on `lib/nxcrypto` and will
-carry HTTPS for `lib/nxhttp` and the `fetch` command.
+(stream S6 of the public beta plan). It is built on `lib/nxcrypto` and
+carries HTTPS for `lib/nxhttp` (the HTTP/1.1 client) and the `fetch` command.
 
 It contains the X.509 certificate code, the TLS 1.3 key schedule and
 record protection, and a blocking TLS 1.3 client (`nxt_tls_connect`,

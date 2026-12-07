@@ -4,7 +4,7 @@
  * The library is built with NX_HOST_PREVIEW, so its syscalls come here: a
  * small fake kernel (handles with rights, shared memory, one channel, a
  * fake clock for obj.wait timeouts) and a scripted window server on the
- * other end of the channel that follows protocol 1.0 (1.1 when asked) and records what it
+ * other end of the channel that follows protocol 1.0 (1.1 or 1.2 when asked) and records what it
  * received. The test checks the library's behaviour from the approved spec
  * (docs/desktop/proposals/libnxwindow.md):
  *
@@ -150,6 +150,11 @@ static struct {
     uint32_t last_destroy;
     char     last_title[NXW_TITLE_MAX];
     nxw_shell_open_t last_shell_open;
+    /* protocol 1.2 */
+    int      list_mode;         /* 0 reply, 1 ERROR -EPERM, 2 ERROR -EAGAIN, 3 bad count, 4 silent */
+    uint32_t list_count;        /* entries in the reply */
+    int      list_bad_title;    /* first entry's title has no NUL */
+    nxw_window_close_other_t last_close_other;
     uint32_t destroyed[64];
     int      n_destroyed;
 } S;
@@ -322,6 +327,28 @@ static void srv_handle(const uint8_t *data, uint32_t len, int handle_shm) {
     }
     case NXW_OP_SHELL_OPEN:
         memcpy(&S.last_shell_open, data, sizeof(S.last_shell_open));
+        return;
+    case NXW_OP_WINDOW_LIST: {
+        if (S.list_mode == 1) { srv_error(h.seq, NXW_OP_WINDOW_LIST, -NXW_EPERM, 0); return; }
+        if (S.list_mode == 2) { srv_error(h.seq, NXW_OP_WINDOW_LIST, -NXW_EAGAIN, 0); return; }
+        if (S.list_mode == 4) return;
+        static nxw_window_list_reply_t r;
+        memset(&r, 0, sizeof(r));
+        r.hdr.op = NXW_OP_WINDOW_LIST_REPLY; r.hdr.len = sizeof(r); r.hdr.seq = h.seq;
+        r.count = S.list_mode == 3 ? NXW_WL_MAX + 1 : S.list_count;
+        for (uint32_t i = 0; i < S.list_count && i < NXW_WL_MAX; i++) {
+            r.entries[i].window = 100 + i;
+            r.entries[i].pid = 10 + i;
+            r.entries[i].flags = i == 0 ? NXW_WL_SYSTEM : 0;
+            snprintf(r.entries[i].title, NXW_WL_TITLE_MAX, "Window %u", i);
+        }
+        if (S.list_bad_title) memset(r.entries[0].title, 'q', NXW_WL_TITLE_MAX);
+        srv_send(&r, sizeof(r));
+        return;
+    }
+    case NXW_OP_WINDOW_CLOSE_OTHER:
+        memcpy(&S.last_close_other, data, sizeof(S.last_close_other));
+        if (S.last_close_other.pid == 10) srv_error(h.seq, NXW_OP_WINDOW_CLOSE_OTHER, -NXW_EPERM, 0);
         return;
     default:
         printf("FAIL client sent unknown op 0x%x\n", h.op);
@@ -1008,6 +1035,79 @@ static void test_proto_1_1(void) {
     check(nxw_window_destroy(a) == 0, "1.1: window destroyed");
 }
 
+/* Protocol 1.2: WINDOW_LIST and WINDOW_CLOSE_OTHER go out only on a 1.2
+ * connection; the reply is matched to its request with events queued
+ * meanwhile; refusals, a busy server and bad replies are reported. */
+static void test_proto_1_2(void) {
+    nxw_event_t e;
+    nxw_display_info_t info;
+    nxw_wl_entry_t list[NXW_WL_MAX];
+    uint32_t n = 99;
+
+    reset_all();
+    S.minor = 1;                                /* a 1.1 server */
+    check(nxw_connect(&info) == 0 && info.proto_minor == 1, "1.2: a 1.1 server negotiates 1.1");
+    check(nxw_window_list(list, NXW_WL_MAX, &n) == -NXW_EPROTO && n == 0 && S.n_ops[NXW_OP_WINDOW_LIST] == 0,
+          "1.2: window list on a 1.1 server is -EPROTO and sends nothing");
+    check(nxw_window_close_other(100, 10, 0) == -NXW_EPROTO && S.n_ops[NXW_OP_WINDOW_CLOSE_OTHER] == 0,
+          "1.2: close other on a 1.1 server is -EPROTO and sends nothing");
+
+    reset_all();
+    S.minor = 2;
+    nxw_connect(&info);
+    check(info.proto_minor == 2, "1.2: a 1.2 server negotiates 1.2");
+    nxw_window_t *a = mkwin("a", 40, 40);
+    check(nxw_window_list(NULL, 4, &n) == -NXW_EINVAL && nxw_window_list(list, 0, &n) == -NXW_EINVAL &&
+          nxw_window_list(list, 4, NULL) == -NXW_EINVAL, "1.2: window list checks its arguments");
+    S.list_count = 3;
+    S.key_before_reply = 0;
+    srv_key(sid(a), 'z');                       /* an event already waiting */
+    check(nxw_window_list(list, NXW_WL_MAX, &n) == 0 && n == 3 && list[0].window == 100 && list[0].pid == 10 &&
+          (list[0].flags & NXW_WL_SYSTEM) && strcmp(list[2].title, "Window 2") == 0,
+          "1.2: window list returns the entries");
+    check(next_ev(&e) == 1 && e.type == NXW_EV_KEY && e.key.ascii == 'z', "1.2: events read while waiting are kept");
+    check(nxw_window_list(list, 2, &n) == 0 && n == 2, "1.2: window list stops at cap");
+    S.list_count = 0;
+    check(nxw_window_list(list, NXW_WL_MAX, &n) == 0 && n == 0, "1.2: an empty list");
+    S.list_count = 1; S.list_bad_title = 1;
+    check(nxw_window_list(list, NXW_WL_MAX, &n) == 0 && n == 1 && list[0].title[NXW_WL_TITLE_MAX - 1] == '\0',
+          "1.2: an unterminated title is terminated");
+    S.list_bad_title = 0;
+    S.list_mode = 1;
+    log_clear();
+    check(nxw_window_list(list, NXW_WL_MAX, &n) == -NXW_EPERM && n == 0 && log_has("only Task Manager"),
+          "1.2: a refused list is -EPERM and logged");
+    S.list_mode = 2;
+    log_clear();
+    check(nxw_window_list(list, NXW_WL_MAX, &n) == -NXW_EAGAIN && !log_has("nxw_window_list"),
+          "1.2: a busy server is -EAGAIN and not logged");
+    S.list_mode = 3; S.list_count = 2;
+    check(nxw_window_list(list, NXW_WL_MAX, &n) == -NXW_EPROTO && n == 0, "1.2: a reply with a bad count is refused");
+    S.list_mode = 4;
+    check(nxw_window_list(list, NXW_WL_MAX, &n) == -NXW_ETIMEDOUT, "1.2: no reply times out");
+    S.list_mode = 0;
+
+    check(nxw_window_close_other(0, 11, 0) == -NXW_EINVAL && nxw_window_close_other(101, 0, 0) == -NXW_EINVAL &&
+          nxw_window_close_other(101, 11, 0x4) == -NXW_EINVAL && S.n_ops[NXW_OP_WINDOW_CLOSE_OTHER] == 0,
+          "1.2: close other checks window, pid and flags before sending");
+    check(nxw_window_close_other(101, 11, 0) == 0 && S.last_close_other.window == 101 &&
+          S.last_close_other.pid == 11 && S.last_close_other.flags == 0, "1.2: close other sends window and pid");
+    check(nxw_window_close_other(101, 11, NXW_CLOSE_FORCE) == 0 && S.last_close_other.flags == NXW_CLOSE_FORCE,
+          "1.2: force close sends the flag");
+    drain();
+    check(nxw_window_close_other(100, 10, 0) == 0, "1.2: a close the server will refuse is still sent");
+    check(next_ev(&e) == 1 && e.type == NXW_EV_ERROR && e.error.op == NXW_OP_WINDOW_CLOSE_OTHER &&
+          e.error.code == -NXW_EPERM && e.window == NULL, "1.2: the refusal arrives as an ERROR event");
+
+    /* A reply nobody waits for is dropped */
+    static nxw_window_list_reply_t late;
+    memset(&late, 0, sizeof(late));
+    late.hdr.op = NXW_OP_WINDOW_LIST_REPLY; late.hdr.len = sizeof(late); late.hdr.seq = 999;
+    srv_send(&late, sizeof(late));
+    check(next_ev(&e) == 0, "1.2: an unexpected WINDOW_LIST_REPLY is dropped");
+    check(nxw_window_destroy(a) == 0, "1.2: window destroyed");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "-v") == 0) g_verbose = 1;
     test_connect();
@@ -1015,6 +1115,7 @@ int main(int argc, char **argv) {
     test_frames();
     test_events();
     test_proto_1_1();
+    test_proto_1_2();
     test_tokens();
     test_send_full();
     test_server_gone();

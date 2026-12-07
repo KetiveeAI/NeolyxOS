@@ -35,10 +35,13 @@
 #include "../include/nxglass.h"
 #include "../include/nxframe.h"
 #include "../include/desktop_items.h"
+#include "../include/power_dialog.h"
 #include "../include/menubar.h"
 #include "../include/app_view.h"
 #include "../include/nxpolicy.h"
 #include "../include/nxpassword.h"
+#include "../include/nxaccount.h"
+#include "../include/nxpath_relay.h"
 #include "../include/nxconfig.h"
 #include "../include/setup_assistant.h"
 #include "../include/overview.h"
@@ -1674,7 +1677,7 @@ static int shell_busy(void) {
         overview_active() || menubar_is_open() || dock_menu_is_open() || anveshan_is_active() || control_center_is_visible() ||
         notification_center_is_visible() || volume_osd_is_visible() || keyboard_osd_is_visible() ||
         theme_osd_is_visible() || battery_warning_is_visible() || keyboard_osd_help_visible() ||
-        (qm && qm->visible) || g_ges.kind != GES_NONE || dock_is_animating()) {
+        power_dialog_visible() || (qm && qm->visible) || g_ges.kind != GES_NONE || dock_is_animating()) {
         return 1;
     }
     for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -1891,6 +1894,9 @@ static void frame_draw(int first_pass) {
 
     /* Render keyboard shortcut help overlay (full-screen, above everything) */
     keyboard_osd_help_render(frame);
+
+    /* Shut Down / Restart dialog: modal, above every other overlay */
+    power_dialog_render(frame, (float)g_desktop.width, (float)g_desktop.height);
 
     /* Quick Access Menu (window mode switcher) */
     wm_quick_menu_t *qm = wm_get_quick_menu();
@@ -2134,6 +2140,8 @@ static void render_desktop_tick(int had_input) {
     (void)drew;
     nxs_damage_clear(&g_damage);
     frame_log();
+    /* After "Saving files..." is on screen, the power dialog makes its call */
+    power_dialog_after_frame();
 }
 
 /* ============ Window Management ============ */
@@ -2260,10 +2268,20 @@ uint32_t desktop_create_window(const char *title, int32_t x, int32_t y,
     return win->id;
 }
 
+/* App views that asked to hear when their window goes (app_view_t.close),
+ * indexed like g_windows. */
+static void (*g_view_close[MAX_WINDOWS])(uint32_t win_id);
+
 /* Remove a window everywhere it is referenced. */
 static void window_destroy_now(desktop_window_t *w) {
     if (!w || w->id == 0) return;
     uint32_t id = w->id;
+    long slot = (long)(w - g_windows);
+    if (slot >= 0 && slot < MAX_WINDOWS && g_view_close[slot]) {
+        void (*fn)(uint32_t) = g_view_close[slot];
+        g_view_close[slot] = NULL;
+        fn(id);                      /* the view releases its processes and fds */
+    }
     nxserver_window_destroyed(id);   /* a client window: unmap its buffers */
     stage_on_window_destroyed(id);
     overview_on_window_destroyed(id);
@@ -2980,6 +2998,11 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
         return;
     }
 
+    /* Shut Down / Restart dialog is modal (drawn above the install dialog) */
+    if (power_dialog_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) {
+        return;
+    }
+
     /* An app install dialog owns the pointer while it is shown */
     if (app_install_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) {
         return;
@@ -3234,7 +3257,26 @@ static const struct {
 } g_disk_apps[] = {
     { "Calculator", "/apps/Calculator" },
     { "Path",       "/apps/Path" },      /* Files: the Path view in desktop/viewhost */
+    { "Notes",      "/apps/Notes" },     /* the text editor: Notes view in desktop/viewhost */
+    { "Task Manager", "/apps/TaskManager" }, /* Task Manager view in desktop/viewhost */
 };
+
+/* Other names the dock, app drawer, search and Settings use for the apps
+ * above (app_views.c keeps the same list for shell views). */
+static const struct { const char *alias, *name; } g_disk_app_aliases[] = {
+    { "Files", "Path" }, { "File Manager", "Path" }, { "Finder", "Path" },
+    { "Text Editor", "Notes" }, { "Note", "Notes" }, { "Notepad", "Notes" },
+    { "Activity", "Task Manager" }, { "Tasks", "Task Manager" }, { "Activity Monitor", "Task Manager" },
+    { "TaskManager", "Task Manager" },
+};
+
+static const char *disk_app_name(const char *name) {
+    if (!name) return name;
+    for (unsigned i = 0; i < sizeof(g_disk_app_aliases) / sizeof(g_disk_app_aliases[0]); i++) {
+        if (shell_streq_ci(name, g_disk_app_aliases[i].alias)) return g_disk_app_aliases[i].name;
+    }
+    return name;
+}
 #define DISK_APP_COUNT ((int)(sizeof(g_disk_apps) / sizeof(g_disk_apps[0])))
 
 /* A program needs a moment to connect and open its window; a second click
@@ -3407,6 +3449,26 @@ static void desktop_policy_init(void) {
         if (nxpw_policy_set(&p) != 0)
             serial_puts("[DESKTOP] WARNING: stored password rules are out of range; using the defaults\n");
     }
+
+    /* The account Setup created (lib/nxaccount.c). Its name is the session
+     * user, so home folders resolve to /Users/<name>. No secrets are read
+     * into memory here: nxacct_list returns public fields only. */
+    static nxacct_info_t accts[NXACCT_MAX];
+    int nacct = 0;
+    int arc = nxacct_list(accts, NXACCT_MAX, &nacct);
+    if (arc == NXACCT_OK && nacct > 0) {
+        serial_puts("[ACCOUNT] loaded account ");
+        serial_puts(accts[0].name);
+        serial_puts("\n");
+        if (nxrelay_set_user(accts[0].name) != NXRELAY_OK)
+            serial_puts("[DESKTOP] WARNING: account name not usable as a home folder name\n");
+    } else if (arc == NXACCT_ERR_NOT_FOUND) {
+        serial_puts("[ACCOUNT] no account on this computer yet\n");
+    } else {
+        serial_puts("[ACCOUNT] ERROR: account store unusable: ");
+        serial_puts(nxacct_status_str(arc));
+        serial_puts("\n");
+    }
 }
 
 /*
@@ -3430,6 +3492,7 @@ int desktop_start_app_with(const char *name, const char *arg) {
  * copy is starting: it is a new window on a different place. */
 static int desktop_launch_disk_app_arg(const char *name, const char *arg) {
     if (!name) return 1;
+    name = disk_app_name(name);
     for (int i = 0; i < DISK_APP_COUNT; i++) {
         if (!shell_streq_ci(name, g_disk_apps[i].name)) continue;
         uint64_t now = nx_gettime();
@@ -3490,10 +3553,9 @@ static void desktop_on_app_launched(const nx_event_t *event, void *userdata) {
     const char *name = app->app_name;
     if (!name[0]) return;
     /* Dock labels map to registered startup apps where one exists */
-    if (shell_streq_ci(name, "Files") || shell_streq_ci(name, "File Manager")) name = "Path";
-    else if (shell_streq_ci(name, "Settings")) name = "System Settings";
+    name = disk_app_name(name);
+    if (shell_streq_ci(name, "Settings")) name = "System Settings";
     else if (shell_streq_ci(name, "Fonts")) name = "Font Manager";
-    else if (shell_streq_ci(name, "Activity") || shell_streq_ci(name, "Tasks")) name = "Task Manager";
     else if (shell_streq_ci(name, "Terminal") || shell_streq_ci(name, "Console")) name = "Shell";
     /* Already open: focus and restore */
     for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -3512,12 +3574,17 @@ static void desktop_on_app_launched(const nx_event_t *event, void *userdata) {
         return;
     }
     if (desktop_launch_app(name) != 0) {
-        /* No registered window: cascade a generic one */
-        static int cascade = 0;
-        int32_t x = 180 + (cascade % 6) * 32, y = 110 + (cascade % 6) * 28;
-        cascade++;
-        uint32_t id = desktop_create_window(app->app_name, x, y, 640, 440);
-        if (id) desktop_set_window_render(id, render_empty_content, NULL);
+        /* Nothing behind this name yet (Browser, Mail, Trash, ... in the
+         * dock, or a pin saved by an older build): say so instead of
+         * opening an empty window that looks like a broken app. */
+        serial_puts("[DESKTOP] not available yet: ");
+        serial_puts(app->app_name);
+        serial_puts("\n");
+        notification_push(app->app_name, "Not available yet",
+                          "This app isn't part of this NeolyxOS build yet.", 0xFF8E8E93);
+        /* The notification centre shows no banner; say it on screen too. */
+        theme_osd_show_message(app->app_name, "Not available yet");
+        return;
     }
     dock_set_running(app->app_id, 1);
 }
@@ -3560,7 +3627,14 @@ static void desktop_menu_action(int menu, int action) {
             keyboard_osd_help_show();
             break;
         case 23: /* About This System -> Settings */
+        case MENUBAR_SYS_ABOUT:
             if (settings_view_show_pane("about") != 0) serial_puts("[DESKTOP] About This System failed to open\n");
+            break;
+        case MENUBAR_SYS_RESTART:
+            power_dialog_open(1);
+            break;
+        case MENUBAR_SYS_SHUTDOWN:
+            power_dialog_open(0);
             break;
         default:
             serial_puts("[MENU] action not wired yet\n");
@@ -3632,6 +3706,8 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
     if (scancode == 0x2A || scancode == 0x36) g_shift_down = pressed ? 1 : 0;
     if (scancode == 0x1D) g_ctrl_down = pressed ? 1 : 0;
     if (scancode == 0x38) g_alt_down = pressed ? 1 : 0;
+    /* Shut Down / Restart dialog is modal (modifier state above stays current) */
+    if (power_dialog_handle_key(scancode, pressed)) return;
     /* Ctrl+Shift+Esc opens (or focuses) Task Manager */
     if (scancode == 0x01 && pressed && g_ctrl_down && g_shift_down) {
         for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -4017,6 +4093,8 @@ void desktop_start_apps(void) {
 
 /* Launch a specific app by name */
 int desktop_launch_app(const char *name) {
+    if (!name) return -1;
+    name = disk_app_name(name);
     /* Apps that are their own program: focus the open window, else start it */
     for (int i = 0; i < DISK_APP_COUNT; i++) {
         if (!shell_streq_ci(name, g_disk_apps[i].name)) continue;
@@ -4050,6 +4128,11 @@ int desktop_launch_app(const char *name) {
         if (view->key) desktop_set_window_key_handler(win_id, view->key, NULL);
         if (view->mouse) desktop_set_window_mouse_handler(win_id, view->mouse, NULL);
         if (view->scroll) desktop_set_window_scroll_handler(win_id, view->scroll, NULL);
+        if (view->close) {
+            desktop_window_t *vw = window_by_id(win_id);
+            long slot = vw ? (long)(vw - g_windows) : -1;
+            if (slot >= 0 && slot < MAX_WINDOWS) g_view_close[slot] = view->close;
+        }
         return 0;
     }
     for (int i = 0; g_startup_apps[i].name != NULL; i++) {

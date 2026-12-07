@@ -1,15 +1,18 @@
 /*
- * NeolyxOS - Files (Path) launcher, desktop side
+ * NeolyxOS - Files (Path) and Notes launchers, desktop side
  *
- * Path runs as its own process (/apps/Path, desktop/viewhost/files). The
- * desktop keeps the entry points other parts of the shell call:
+ * Path and Notes run as their own processes (/apps/Path and /apps/Notes,
+ * desktop/viewhost). The desktop keeps the entry points other parts of the
+ * shell call:
  *
  *   path_view_open_at(path)       desktop icons, Notes "Show in Path": show
  *                                 a folder in the open Path window (window
  *                                 protocol 1.1 OPEN_PATH), or start Path
  *                                 there (argv[1])
- *   desktop_shell_open_path(path) SHELL_OPEN from an app (nxserver): a
- *                                 folder opens in Path, a text file in Notes
+ *   notes_view_open_file(path)    a text file: the same for Notes
+ *   desktop_shell_open_path(path) SHELL_OPEN from an app (nxserver), NXBus
+ *                                 "open": a folder opens in Path, a text
+ *                                 file in Notes
  *
  * Paths are normalized and checked against the file system here; an app's
  * path is never used as given.
@@ -35,17 +38,35 @@ static int fl_streq(const char *a, const char *b) {
     return *a == *b;
 }
 
-/* The open Path window: a client window titled "Path" whose process the
- * shell started from /apps/Path. The title alone is not enough: any app can
- * call its window "Path", and must not be sent the folders the user opens. */
-static uint32_t fl_path_window(void) {
+/* The open window of a built-in app program (title "Path" or "Notes")
+ * whose process the shell started from that app's program. The title alone
+ * is not enough: any app can call its window "Notes", and must not be sent
+ * the paths the user opens. */
+static uint32_t fl_app_window(const char *app) {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         const desktop_window_t *w = desktop_window_slot(i);
-        if (!w || !w->id || !fl_streq(w->title, "Path")) continue;
+        if (!w || !w->id || !fl_streq(w->title, app)) continue;
         uint32_t pid = nxserver_window_pid(w->id);
-        if (pid && desktop_app_started_pid("Path", pid)) return w->id;
+        if (pid && desktop_app_started_pid(app, pid)) return w->id;
     }
     return 0;
+}
+
+/* Show canon (already normalized) in the app's open window, or start the
+ * app with canon as argv[1]. 0 when sent or started. */
+static int fl_open_in(const char *app, const char *canon) {
+    uint32_t id = fl_app_window(app);
+    if (id) {
+        int r = nxserver_open_path(id, canon);
+        if (r == 0) {
+            desktop_activate_window(id);
+            return 0;
+        }
+        fl_log(app, "cannot take the path now; starting a new window");
+    }
+    int r = desktop_start_app_with(app, canon);
+    if (r != 0) fl_log("could not start the app for", canon);
+    return r == 0 ? 0 : -1;
 }
 
 int path_view_open_at(const char *path) {
@@ -54,19 +75,17 @@ int path_view_open_at(const char *path) {
         fl_log("open_at: rejected", path ? path : "(null)");
         return -1;
     }
-    uint32_t id = fl_path_window();
-    if (id) {
-        int r = nxserver_open_path(id, canon);
-        if (r == 0) {
-            desktop_activate_window(id);
-            return 0;
-        }
-        fl_log("open_at: the open Path window cannot take it now; new window at", canon);
+    return fl_open_in("Path", canon);
+}
+
+int notes_view_open_file(const char *path) {
+    char canon[NXRELAY_PATH_MAX];
+    if (!path || nxrelay_normalize(path, canon, (int)sizeof(canon)) != NXRELAY_OK ||
+        !nxrelay_is_text_name(canon)) {
+        fl_log("notes: rejected", path ? path : "(null)");
+        return -1;
     }
-    /* No Path window (or it cannot take the request): a new one there */
-    int r = desktop_start_app_with("Path", canon);
-    if (r != 0) fl_log("open_at: could not start Path at", canon);
-    return r == 0 ? 0 : -1;
+    return fl_open_in("Notes", canon);
 }
 
 int desktop_shell_open_path(const char *path) {

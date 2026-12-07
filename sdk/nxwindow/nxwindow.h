@@ -2,7 +2,7 @@
  * libnxwindow - open windows on the NeolyxOS window server
  *
  * Spec: docs/desktop/proposals/libnxwindow.md (approved by the project owner
- * on 2026-11-01). The library speaks window protocol 1.0 (nxwin_proto.h)
+ * on 2026-11-01). The library speaks window protocol 1.2 (nxwin_proto.h)
  * with nxserver, the window server inside the desktop, so an app never
  * builds protocol messages or handles shared memory itself.
  *
@@ -52,7 +52,7 @@ extern "C" {
 #endif
 
 #define NXWL_API_MAJOR 1
-#define NXWL_API_MINOR 1
+#define NXWL_API_MINOR 2
 
 /* Error codes returned negated, in addition to the NXW_E* values of
  * nxwin_proto.h. The first six are the kernel's numbers; the kernel has no
@@ -151,6 +151,25 @@ int nxw_window_set_title(nxw_window_t *w, const char *title);
  * NXW_OP_SHELL_OPEN. -NXW_EPROTO (server is 1.0), -NXW_EINVAL (path),
  * -NXW_EBADF, -NXW_ENOTCONN, -NXW_EPIPE. */
 int nxw_shell_open(nxw_window_t *w, const char *path);
+
+/* ---- Protocol 1.2: windows of other apps (Task Manager only) ---- */
+
+/* WINDOW_LIST; waits up to 2 s for the reply. Copies at most cap entries,
+ * front to back, into out and sets *count. Only the Task Manager process
+ * the desktop started may ask: anyone else gets -NXW_EPERM. -NXW_EAGAIN
+ * (the server had events queued for us: ask again on the next refresh; not
+ * logged), -NXW_EPROTO (server older than 1.2), -NXW_EINVAL, -NXW_ENOTCONN,
+ * -NXW_ETIMEDOUT, -NXW_EPIPE. */
+int nxw_window_list(nxw_wl_entry_t *out, uint32_t cap, uint32_t *count);
+
+/* WINDOW_CLOSE_OTHER for an entry from nxw_window_list (window and pid as
+ * listed). flags 0: the app gets a close request, as from its close button.
+ * NXW_CLOSE_FORCE: the server ends that app's connection (all its windows
+ * close). Returns once sent; a refusal arrives as NXW_EV_ERROR with op
+ * NXW_OP_WINDOW_CLOSE_OTHER (-NXW_EPERM: not Task Manager, a desktop window
+ * or our own; -NXW_EBADF: gone or owned by another process now).
+ * -NXW_EPROTO (server older than 1.2), -NXW_EINVAL, -NXW_ENOTCONN, -NXW_EPIPE. */
+int nxw_window_close_other(uint32_t window, uint32_t pid, uint32_t flags);
 
 /* Current content size and NXW_STATE_* (from the last CONFIGURE, or the
  * size granted at creation). Any out pointer may be NULL. -NXW_EBADF. */

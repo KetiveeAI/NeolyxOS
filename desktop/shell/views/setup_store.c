@@ -7,12 +7,16 @@
  *   - No password, hint or e-mail value is ever logged. Names are logged
  *     as "(set)"; only non-identifying preferences are logged by value.
  *   - Only non-secret choices are persisted (config layer + marker file).
+ *     The account password goes to the account store (lib/nxaccount.c),
+ *     which keeps only a salted PBKDF2 hash.
  *
  * Copyright (c) 2025 KetiveeAI
  */
 
 #include "setup_internal.h"
 #include "nxpassword.h"
+#include "nxaccount.h"
+#include "nxsec_platform.h"
 #include "nxconfig.h"
 #include "nxsyscall.h"
 #include "nxnet.h"
@@ -54,12 +58,6 @@ void setup_strcpy(char *dst, const char *src, size_t cap) {
         while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
     }
     dst[i] = '\0';
-}
-
-static int s_eq(const char *a, const char *b) {
-    if (!a || !b) return 0;
-    while (*a && *a == *b) { a++; b++; }
-    return *a == *b;
 }
 
 static char lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
@@ -186,25 +184,10 @@ const char *setup_check_full_name(const char *s) {
     return 0;
 }
 
-static const char *const k_reserved_accounts[] = {
-    "root", "admin", "administrator", "system", "guest", "daemon",
-    "nobody", "kernel", "neolyx", "setup", "user", "users",
-};
-
+/* Account name rules live in lib/nxaccount.c so Setup and the account
+ * store (which checks them again on every write and read) agree. */
 const char *setup_check_account(const char *s) {
-    size_t n = setup_strlen(s);
-    if (n == 0) return "Enter an account name.";
-    if (n > 31) return "Use 31 characters or fewer.";
-    if (!(s[0] >= 'a' && s[0] <= 'z')) return "Start with a lowercase letter.";
-    for (size_t i = 0; i < n; i++) {
-        char ch = s[i];
-        int ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
-                 ch == '.' || ch == '_' || ch == '-';
-        if (!ok) return "Use lowercase letters, numbers, . _ or -";
-    }
-    for (size_t i = 0; i < sizeof(k_reserved_accounts) / sizeof(k_reserved_accounts[0]); i++)
-        if (s_eq(s, k_reserved_accounts[i])) return "That name is reserved by the system.";
-    return 0;
+    return nxacct_check_name(s);
 }
 
 /* Password rules live in lib/nxpassword.c so Setup, System Settings >
@@ -355,16 +338,39 @@ int setup_network_join(const char *ssid, const char *password, size_t password_l
 
 int setup_accounts_create(const char *account, const char *full_name,
                           const char *password, size_t password_len,
-                          const char *hint) {
-    if (!account || !full_name || !password || password_len == 0 || password_len >= SETUP_FIELD_CAP)
+                          const char *hint, const char **message) {
+    if (message) *message = 0;
+    if (!account || !full_name || !password || password_len == 0 || password_len >= SETUP_FIELD_CAP) {
+        if (message) *message = nxacct_status_message(NXACCT_ERR_INVALID);
         return SETUP_ERR_INVALID;
-    if (setup_check_account(account) || setup_check_full_name(full_name)) return SETUP_ERR_INVALID;
-    (void)hint;
-    /* No accounts syscall exists (docs/desktop/proposals/setup.md). The
-     * password is not hashed or stored here: a userspace hash with no
-     * protected store would be weaker than the proposed kernel service. */
-    setup_log("[SETUP] account create: accounts service unavailable (unsupported)\n");
-    return SETUP_ERR_UNSUPPORTED;
+    }
+    if (setup_check_account(account) || setup_check_full_name(full_name)) {
+        if (message) *message = nxacct_status_message(NXACCT_ERR_INVALID);
+        return SETUP_ERR_INVALID;
+    }
+    /* The account store hashes the password (PBKDF2-HMAC-SHA-256, random
+     * salt) and writes only the hash; it logs the outcome, never secrets. */
+    int rc = nxacct_create_first(account, full_name, password, password_len, hint, nxsec_random);
+    if (rc == NXACCT_ERR_EXISTS) {
+        /* Setup ran before and stopped after the account was saved (power
+         * loss before the marker). Continue only for the same account and
+         * password; anything else must not take the computer over. */
+        int v = nxacct_verify(account, password, password_len);
+        if (v == NXACCT_OK) {
+            setup_log("[SETUP] account create: account from an earlier run confirmed\n");
+            return SETUP_OK;
+        }
+        setup_log("[SETUP] account create: refused, another account already exists\n");
+        if (message) *message = "This computer already has an account. Enter that account's name and password.";
+        return SETUP_ERR_INVALID;
+    }
+    if (rc != NXACCT_OK) {
+        setup_log2("[SETUP] account create failed: ", nxacct_status_str(rc));
+        if (message) *message = nxacct_status_message(rc);
+        return rc == NXACCT_ERR_IO ? SETUP_ERR_IO : SETUP_ERR_INVALID;
+    }
+    setup_log("[SETUP] account created\n");
+    return SETUP_OK;
 }
 
 /* ============ Persistence ============ */
@@ -439,7 +445,6 @@ int setup_store_save_prefs(const setup_model_t *m) {
                       g_setup_accents[clamp_index(m->accent, g_setup_accent_count)].color & 0x00FFFFFFu) != 0) rc = SETUP_ERR_IO;
     if (set_logged(cfg, "account", "full_name", m->full_name.buf, 1)) rc = SETUP_ERR_IO;
     if (set_logged(cfg, "account", "name", m->account.buf, 1)) rc = SETUP_ERR_IO;
-    if (set_logged(cfg, "account", "pending_creation", m->result_account == SETUP_OK ? "false" : "true", 0)) rc = SETUP_ERR_IO;
     if (m->ketivee_pending && set_logged(cfg, "ketivee", "pending_email", m->kid_email.buf, 1)) rc = SETUP_ERR_IO;
     /* Optional: a network name the file cannot hold (control bytes from a
      * hostile access point) is left out instead of failing Setup. */
@@ -494,7 +499,6 @@ int setup_store_write_marker(const setup_model_t *m) {
     sb_add(&b, "[account]\n");
     sb_kv(&b, "full_name", m->full_name.buf);
     sb_kv(&b, "name", m->account.buf);
-    sb_kv(&b, "pending_creation", m->result_account == SETUP_OK ? "false" : "true");
     sb_add(&b, "[privacy]\n");
     sb_kv(&b, "share_analytics", m->privacy[SETUP_PRIV_ANALYTICS] ? "true" : "false");
     sb_kv(&b, "share_crash_reports", m->privacy[SETUP_PRIV_CRASH_REPORTS] ? "true" : "false");

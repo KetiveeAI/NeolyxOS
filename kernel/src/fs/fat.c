@@ -43,6 +43,7 @@ static void fat_strcpy(char *dst, const char *src, int max) {
 /* Use raw AHCI for 512-byte sector access */
 extern int ahci_read(int port, uint64_t sector, uint32_t count, void *buffer);
 extern int ahci_write(int port, uint64_t sector, uint32_t count, const void *buffer);
+extern int ahci_flush(int port);
 
 /* ahci_block_dev_t structure (must match ahci_block.h) */
 typedef struct {
@@ -76,7 +77,11 @@ static int fat_write_sector(void *device, uint32_t sector, const void *buffer) {
     fat_ahci_dev_t *dev = (fat_ahci_dev_t *)device;
     uint64_t absolute_sector = dev->partition_offset + sector;
     
-    return ahci_write(dev->port, absolute_sector, 1, buffer);
+    int result = ahci_write(dev->port, absolute_sector, 1, buffer);
+    if (result != 0) {
+        serial_puts("[FAT] AHCI write failed at sector\n");
+    }
+    return result;
 }
 
 /* For compatibility - can be used to set block ops if needed */
@@ -90,8 +95,19 @@ void fat_set_block_ops(nxfs_block_ops_t *ops) {
 
 static int fat_set_entry(fat_mount_t *fat, uint32_t cluster, uint32_t value);
 
-uint32_t fat_get_next_cluster(fat_mount_t *fat, uint32_t cluster) {
-    if (cluster < 2) return 0;
+/*
+ * fat_next_cluster - Follow the cluster chain one step.
+ *
+ * Sets *next to the cluster after @cluster, or 0 at the end of the chain.
+ * Returns VFS_OK, or VFS_ERR_IO when the FAT sector could not be read.
+ * Callers must tell the two apart: treating a failed read as the end of
+ * the chain would cut a file short on read and, on write, link a new
+ * cluster over the rest of the file.
+ */
+static int fat_next_cluster(fat_mount_t *fat, uint32_t cluster, uint32_t *next) {
+    *next = 0;
+    if (!fat || cluster < 2) return VFS_OK;
+    if (fat->bytes_per_sector == 0 || fat->bytes_per_sector > FAT_SECTOR_SIZE) return VFS_ERR_INVALID;
     
     uint32_t fat_offset = cluster * 4;  /* FAT32 = 4 bytes per entry */
     uint32_t fat_sector = fat->fat_start + (fat_offset / fat->bytes_per_sector);
@@ -99,14 +115,27 @@ uint32_t fat_get_next_cluster(fat_mount_t *fat, uint32_t cluster) {
     
     uint8_t buffer[FAT_SECTOR_SIZE];
     if (fat_read_sector(fat->device, fat_sector, buffer) != 0) {
-        return 0;
+        serial_puts("[FAT] ERROR: cannot read the FAT to follow a cluster chain\n");
+        return VFS_ERR_IO;
     }
     
     uint32_t entry = *(uint32_t *)(buffer + offset_in_sector);
     entry &= 0x0FFFFFFF;  /* Mask reserved bits */
     
-    if (entry >= FAT32_EOC) return 0;  /* End of chain */
-    return entry;
+    if (entry >= FAT32_EOC) return VFS_OK;  /* End of chain */
+    *next = entry;
+    return VFS_OK;
+}
+
+/*
+ * fat_get_next_cluster - Next cluster in the chain, 0 at the end.
+ * Also 0 when the FAT cannot be read (logged); code that must tell an
+ * I/O error from the end of the chain uses fat_next_cluster().
+ */
+uint32_t fat_get_next_cluster(fat_mount_t *fat, uint32_t cluster) {
+    uint32_t next = 0;
+    if (fat_next_cluster(fat, cluster, &next) != VFS_OK) return 0;
+    return next;
 }
 
 uint32_t fat_alloc_cluster(fat_mount_t *fat) {
@@ -416,7 +445,8 @@ static void fat_lfn_take(fat_dir_iter_t *it, const uint8_t *raw, uint32_t cl, ui
 static int fat_dir_iter_next(fat_dir_iter_t *it, fat_dir_item_t *out) {
     while (it->cluster >= 2) {
         if (it->index >= it->per_cluster) {
-            uint32_t next = fat_get_next_cluster(it->fat, it->cluster);
+            uint32_t next = 0;
+            if (fat_next_cluster(it->fat, it->cluster, &next) != VFS_OK) return VFS_ERR_IO;
             if (next < 2) { it->cluster = 0; return 0; }
             if (fat_read_cluster(it->fat, next, it->buf) != 0) return VFS_ERR_IO;
             it->cluster = next;
@@ -493,16 +523,20 @@ static int64_t fat_vfs_read(vfs_node_t *node, void *buffer, uint64_t offset, uin
     uint8_t *dst = (uint8_t *)buffer;
     uint32_t cluster = first_cluster;
     
+    int io_error = 0;
+    
     /* Skip to starting cluster */
     uint32_t skip_clusters = offset / fat->bytes_per_cluster;
     for (uint32_t i = 0; i < skip_clusters && cluster >= 2; i++) {
-        cluster = fat_get_next_cluster(fat, cluster);
+        if (fat_next_cluster(fat, cluster, &cluster) != VFS_OK) { io_error = 1; break; }
     }
     
     uint32_t cluster_offset = offset % fat->bytes_per_cluster;
     
-    while (bytes_read < size && cluster >= 2) {
+    while (!io_error && bytes_read < size && cluster >= 2) {
+        /* On a failed read the buffer is not used: nothing stale reaches the caller */
         if (fat_read_cluster(fat, cluster, cluster_buffer) != 0) {
+            io_error = 1;
             break;
         }
         
@@ -513,10 +547,17 @@ static int64_t fat_vfs_read(vfs_node_t *node, void *buffer, uint64_t offset, uin
         bytes_read += to_copy;
         cluster_offset = 0;
         
-        cluster = fat_get_next_cluster(fat, cluster);
+        if (bytes_read < size && fat_next_cluster(fat, cluster, &cluster) != VFS_OK) {
+            io_error = 1;
+        }
     }
     
     kfree(cluster_buffer);
+    if (io_error) {
+        serial_puts("[FAT] ERROR: read failed (disk I/O error)\n");
+        /* Bytes already copied are good; report them, the next read fails */
+        if (bytes_read == 0) return VFS_ERR_IO;
+    }
     return bytes_read;
 }
 
@@ -552,7 +593,8 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
     /* Skip to starting cluster, extending the chain with zeroed clusters */
     uint32_t skip_clusters = (uint32_t)(offset / fat->bytes_per_cluster);
     for (uint32_t i = 0; i < skip_clusters; i++) {
-        uint32_t next = fat_get_next_cluster(fat, current_cluster);
+        uint32_t next = 0;
+        if (fat_next_cluster(fat, current_cluster, &next) != VFS_OK) { result = VFS_ERR_IO; goto out; }
         if (next < 2) next = fat_alloc_linked(fat, current_cluster, cluster_buffer);
         if (next < 2) { result = VFS_ERR_NO_SPACE; goto out; }
         current_cluster = next;
@@ -579,7 +621,8 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
         cluster_offset = 0;
         
         if (bytes_written < size) {
-            uint32_t next = fat_get_next_cluster(fat, current_cluster);
+            uint32_t next = 0;
+            if (fat_next_cluster(fat, current_cluster, &next) != VFS_OK) { result = VFS_ERR_IO; break; }
             if (next < 2) next = fat_alloc_linked(fat, current_cluster, cluster_buffer);
             if (next < 2) { result = VFS_ERR_NO_SPACE; break; }
             current_cluster = next;
@@ -589,11 +632,19 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
 out:
     if (offset + bytes_written > node->size) node->size = offset + bytes_written;
     /* Persist first cluster and size so the data survives a remount */
-    if (fat_update_dirent(fat, node, cluster_buffer) != VFS_OK) {
+    int dirent_ok = (fat_update_dirent(fat, node, cluster_buffer) == VFS_OK);
+    if (!dirent_ok) {
         serial_puts("[FAT] Write error: directory entry update failed\n");
         if (result == 0) result = VFS_ERR_IO;
     }
     kfree(cluster_buffer);
+    if (result != 0) {
+        serial_puts("[FAT] ERROR: write stopped early (");
+        serial_puts(result == VFS_ERR_IO ? "disk I/O error" : "no space");
+        serial_puts(")\n");
+    }
+    /* Without its directory entry the data cannot be found again: fail */
+    if (!dirent_ok) return VFS_ERR_IO;
     if (bytes_written > 0) return (int64_t)bytes_written;   /* partial write */
     return result;
 }
@@ -768,7 +819,8 @@ static int fat_dir_find_slots(fat_mount_t *fat, uint32_t dir_cluster, uint32_t c
                 run = 0;
             }
         }
-        uint32_t next = fat_get_next_cluster(fat, cluster);
+        uint32_t next = 0;
+        if (fat_next_cluster(fat, cluster, &next) != VFS_OK) return VFS_ERR_IO;
         if (next < 2) {
             next = fat_alloc_linked(fat, cluster, buf);
             if (next < 2) return VFS_ERR_NO_SPACE;
@@ -1342,8 +1394,26 @@ int fat_unmount(vfs_mount_t *mount) {
     return VFS_OK;
 }
 
+/*
+ * fat_sync - Put everything written to this volume on the media.
+ *
+ * The FAT driver writes every sector through to the disk at once (no
+ * cached FAT, directory or FSInfo sectors), so the only thing left is the
+ * drive's own volatile write cache: flush it. Returns VFS_ERR_IO when the
+ * flush fails, so fsync and shutdown can report it.
+ */
 int fat_sync(vfs_mount_t *mount) {
-    /* FAT has no delayed writes in this implementation */
+    if (!mount || !mount->device) {
+        serial_puts("[FAT] sync: no device\n");
+        return VFS_ERR_INVALID;
+    }
+    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)mount->device;
+    if (ahci_flush(dev->port) != 0) {
+        serial_puts("[FAT] sync: disk cache flush FAILED for ");
+        serial_puts(mount->path);
+        serial_puts("\n");
+        return VFS_ERR_IO;
+    }
     return VFS_OK;
 }
 
@@ -1725,8 +1795,11 @@ int fat_format(void *device, uint64_t total_sectors, const char *volume_label) {
     fat_memset(buffer, 0, FAT_SECTOR_SIZE);
     uint32_t fat_clear = (fat_sectors < 16) ? fat_sectors : 16;
     for (uint32_t s = 1; s < fat_clear; s++) {
-        ahci_write(port, part_offset + fat1_start + s, 1, buffer);
-        ahci_write(port, part_offset + fat2_start + s, 1, buffer);
+        if (ahci_write(port, part_offset + fat1_start + s, 1, buffer) != 0 ||
+            ahci_write(port, part_offset + fat2_start + s, 1, buffer) != 0) {
+            serial_puts("[FAT] Error: Failed to clear the FAT\n");
+            return -5;
+        }
     }
     
     /* === STEP 4: Zero root directory === */

@@ -2,7 +2,8 @@
  * libctest - checks nxlibc on NeolyxOS itself: the real kernel, real
  * syscalls, real VFS. The full test suites run on the development machine
  * (tests/host/libc_*); this program checks what only the target can:
- * start-up (argc/argv, FPU state), brk-backed malloc, stdio over the VFS,
+ * start-up (argc/argv, FPU state), malloc on brk and (for blocks of
+ * 256 KB or more) on mmap, stdio over the VFS,
  * the RTC and timer, and the ABI feature flags.
  *
  * Output goes to the serial log, one "[LIBCTEST]" line per section, and
@@ -142,6 +143,28 @@ static void test_malloc(void) {
     nxc_heap_stats(&st);
     printf("[LIBCTEST] heap after free: %zu KB mapped (8 MB block given back)\n", st.heap_bytes / 1024);
     CHECK(st.heap_bytes <= 256u * 1024u);
+
+    /* Large blocks get their own mmap mapping (kernel syscalls 11/12), so
+     * together they may exceed the 64 MB brk reserve. 96 x 1 MB, every
+     * page written and checked, then all freed. */
+    static unsigned char *mb[96];
+    int got = 0;
+    bad = 0;
+    for (int i = 0; i < 96; i++) {
+        mb[i] = malloc(1u << 20);
+        if (!mb[i]) break;
+        for (size_t k = 0; k < (1u << 20); k += 4096) mb[i][k] = (unsigned char)(i + k / 4096);
+        got++;
+    }
+    for (int i = 0; i < got; i++)
+        for (size_t k = 0; k < (1u << 20); k += 4096) if (mb[i][k] != (unsigned char)(i + k / 4096)) { bad++; break; }
+    nxc_heap_stats(&st);
+    printf("[LIBCTEST] large blocks: %d MB allocated, brk heap %zu KB\n", got, st.heap_bytes / 1024);
+    CHECK(got == 96);
+    CHECK(bad == 0);
+    CHECK(st.heap_bytes <= 256u * 1024u);   /* none of them on the brk heap */
+    for (int i = 0; i < got; i++) free(mb[i]);
+    CHECK(nxc_heap_check() == 0);
     section("malloc", f0);
 }
 
