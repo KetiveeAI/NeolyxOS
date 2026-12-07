@@ -39,6 +39,8 @@
 #include "../include/app_view.h"
 #include "../include/nxpolicy.h"
 #include "../include/nxpassword.h"
+#include "../include/nxaccount.h"
+#include "../include/nxpath_relay.h"
 #include "../include/nxconfig.h"
 #include "../include/setup_assistant.h"
 #include "../include/overview.h"
@@ -3397,6 +3399,26 @@ static void desktop_policy_init(void) {
         p.auto_lock_minutes = nxc_get_int(cfg, "passwords", "auto_lock_minutes", p.auto_lock_minutes);
         if (nxpw_policy_set(&p) != 0)
             serial_puts("[DESKTOP] WARNING: stored password rules are out of range; using the defaults\n");
+    }
+
+    /* The account Setup created (lib/nxaccount.c). Its name is the session
+     * user, so home folders resolve to /Users/<name>. No secrets are read
+     * into memory here: nxacct_list returns public fields only. */
+    static nxacct_info_t accts[NXACCT_MAX];
+    int nacct = 0;
+    int arc = nxacct_list(accts, NXACCT_MAX, &nacct);
+    if (arc == NXACCT_OK && nacct > 0) {
+        serial_puts("[ACCOUNT] loaded account ");
+        serial_puts(accts[0].name);
+        serial_puts("\n");
+        if (nxrelay_set_user(accts[0].name) != NXRELAY_OK)
+            serial_puts("[DESKTOP] WARNING: account name not usable as a home folder name\n");
+    } else if (arc == NXACCT_ERR_NOT_FOUND) {
+        serial_puts("[ACCOUNT] no account on this computer yet\n");
+    } else {
+        serial_puts("[ACCOUNT] ERROR: account store unusable: ");
+        serial_puts(nxacct_status_str(arc));
+        serial_puts("\n");
     }
 }
 

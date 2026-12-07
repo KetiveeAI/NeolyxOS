@@ -121,15 +121,17 @@ int setup_network_join(const char *ssid, const char *password, size_t password_l
 /* ============ Accounts seam ============ */
 
 /*
- * setup_accounts_create - create the first (administrator) account.
+ * setup_accounts_create - create the first (administrator) account in the
+ * account store (lib/nxaccount.c, /System/Security/accounts.nlc).
  *
- * No userspace accounts service or syscall exists yet (see
- * docs/desktop/proposals/setup.md). Returns SETUP_ERR_UNSUPPORTED on the
- * real system; the caller must still wipe the password buffer.
+ * Returns SETUP_OK, SETUP_ERR_INVALID (details or password refused, or
+ * another account already exists) or SETUP_ERR_IO (the store could not be
+ * written). On failure *message (if message is not NULL) is a static
+ * sentence for the user. The caller must still wipe the password buffer.
  */
 int setup_accounts_create(const char *account, const char *full_name,
                           const char *password, size_t password_len,
-                          const char *hint);
+                          const char *hint, const char **message);
 
 /* ============ Model ============ */
 
@@ -163,6 +165,7 @@ typedef struct {
     /* Results of the Setting up page */
     int     result_prefs;
     int     result_account;
+    const char *account_error;        /* why the account was not saved (static), or NULL */
     int     result_marker;
 } setup_model_t;
 
@@ -254,6 +257,9 @@ int  setup_page_secondary(setup_page_t p);
 /* Per-frame logic (Setting up page runs its tasks here). Returns 1 when
  * the page wants the flow to advance by itself. */
 int  setup_page_tick(setup_page_t p, float dt);
+/* Page to return to when a step failed and the user chose Try Again
+ * (the Setting up page after a failed account save), or -1. */
+int  setup_page_retry_target(setup_page_t p);
 /* Draw the page body inside the card. */
 void setup_page_render(nxc_canvas_t *c, setup_page_t p, nxc_rect_t card);
 

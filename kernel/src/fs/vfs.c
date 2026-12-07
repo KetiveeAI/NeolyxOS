@@ -347,6 +347,14 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
             *err = VFS_ERR_PERM;
             return NULL;
         }
+    } else if (sip_check_path(path, SIP_OP_READ) != 0) {
+        /* SIP SECRET paths (the account store) are not readable by
+         * ordinary user processes */
+        serial_puts("[VFS] SIP: Read denied to ");
+        serial_puts(path);
+        serial_puts("\n");
+        *err = VFS_ERR_PERM;
+        return NULL;
     }
     
     serial_puts("[VFS_OPEN] Calling vfs_resolve...\n");
@@ -518,6 +526,8 @@ int vfs_stat(const char *path, vfs_node_t *node) {
 }
 
 int vfs_readdir(const char *path, vfs_dirent_t *entries, uint32_t count, uint32_t *read) {
+    /* Listing a SIP SECRET directory is reading it */
+    if (sip_check_path(path, SIP_OP_READ) != 0) return VFS_ERR_PERM;
     vfs_node_t *dir = vfs_resolve(path);
     if (!dir) return VFS_ERR_NOT_FOUND;
     if (dir->type != VFS_DIRECTORY) return VFS_ERR_NOT_DIR;

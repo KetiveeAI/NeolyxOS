@@ -170,10 +170,21 @@ int nxsec_file_write(const char *path, const void *buf, size_t len) {
     char np[NXSEC_PATH_MAX];
     if (new_path(path, np, (int)sizeof(np)) != 0) return write_fail("path too long:", path);
 
-    /* /System/Config may not exist on a fresh disk; mkdir fails harmlessly
-     * when it does, and a real failure shows up at the open. */
+    /* The folder (/System/Config, /System/Security) may not exist on a
+     * fresh disk. mkdir fails harmlessly when it does, and a real failure
+     * shows up at the open below. Only "/System/<name>/<file>" parents are
+     * created here; deeper folders must already exist. */
     (void)nx_mkdir("/System");
-    (void)nx_mkdir("/System/Config");
+    {
+        char dir[NXSEC_PATH_MAX];
+        int n = sec_strlen(path), cut = -1;
+        for (int i = n - 1; i > 0; i--) if (path[i] == '/') { cut = i; break; }
+        if (cut > 0 && cut < (int)sizeof(dir)) {
+            for (int i = 0; i < cut; i++) dir[i] = path[i];
+            dir[cut] = '\0';
+            (void)nx_mkdir(dir);
+        }
+    }
 
     /* Finish an earlier save that stopped between remove and rename, so the
      * verified ".new" (the only good copy) is not truncated below. */

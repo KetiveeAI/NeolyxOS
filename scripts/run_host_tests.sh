@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
+KNOWN=(bootlog_test nxaccount_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
        nxbus_check_test nxconfig_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
        virtio_proto_test)
 
@@ -115,6 +115,10 @@ run_test nxpkg_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg \
     tests/host/nxpkg_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c
 run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
+run_test nxaccount_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include -Ilib/nxcrypto/include \
+    tests/host/nxaccount_test.c desktop/lib/nxaccount.c desktop/lib/nxpassword.c \
+    lib/nxcrypto/src/util.c lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/hash.c \
+    lib/nxcrypto/src/hmac.c lib/nxcrypto/src/pbkdf2.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxsec_test.c desktop/lib/nxpolicy.c desktop/lib/nxpassword.c
 run_test nxs_damage_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxs_damage_test.c

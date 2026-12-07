@@ -141,7 +141,7 @@ keyboard. A mouse click hides them again.
 |-------|----------------|
 | Full name | Required; printable ASCII; at least one letter |
 | Account name | Filled in from the full name (lowercase a-z0-9) until you edit it. Required; 1 to 31 characters; starts with a-z; only a-z 0-9 . _ - ; reserved names (root, admin, administrator, system, guest, daemon, nobody, kernel, neolyx, setup, user, users) are rejected |
-| Password | Masked with bullets. At least 8 characters; not on the common-password list; strength at least Fair |
+| Password | Masked with bullets. At least the minimum length that Settings > Passwords sets (8 by default, the help text shows the number); at most 63; not on the common-password list; strength at least Fair |
 | Verify | Must match, compared in constant time |
 | Hint | Optional; must not contain the password |
 
@@ -185,8 +185,15 @@ Four tasks run one after another, about 0.6 s apart. A progress bar and a list
 of task rows show where it is: grey ring (waiting), spinner (running), green
 check (done), amber "!" with "Not available yet" (unsupported), or red "!"
 with "Failed" (error).
-1. Creating your account calls `setup_accounts_create()`, then **wipes the
-   password and verify buffers whatever the result**.
+1. Creating your account calls `setup_accounts_create()`, which saves the
+   account in the account store (`desktop/lib/nxaccount.c`, see below), then
+   **wipes the password and verify buffers whatever the result**.
+   If the account is not saved, nothing else runs: the row shows a red "!"
+   and "Failed", a red box says why (for example "Your account couldn't be
+   saved to the disk."), and the only button is **Try Again**. It returns to
+   the account page, which keeps the name fields, shows the same message and
+   asks for the password again. No marker is written, so Setup also opens
+   again after a power cut.
 2. Saving your preferences calls `setup_store_save_prefs()`, which writes
    through nxconfig.
 3. Applying your appearance.
@@ -197,17 +204,36 @@ The assistant moves on to Done by itself 0.8 s after the last task.
 ### 10. Done
 - Green check tile, "You're all set", "Welcome to NeolyxOS, <first name>."
 - Summary card: Account, Ketivee ID, Network, Appearance.
-- An amber notice appears when something did not finish: no account service
-  (so no password was set), a marker write failure (setup will open again), or
-  a failed preferences save.
+- Done is reached only after the account was saved. An amber notice appears
+  when a later step did not finish: a marker write failure (setup will open
+  again) or a failed preferences save.
 - Primary: Start Using NeolyxOS. The assistant fades out, wipes every secret
   field again and hands input back to the desktop.
 
 ## Security and persistence
 
-- No accounts syscall or userspace accounts service exists. The kernel's
-  `user_auth` is reachable only inside the kernel. See
-  `docs/desktop/proposals/setup.md`.
+- Accounts live in `/System/Security/accounts.nlc`, written by the desktop
+  (a system process) through `desktop/lib/nxaccount.c`:
+  - The password is never stored. The store keeps PBKDF2-HMAC-SHA-256
+    (`lib/nxcrypto`) with a 16-byte salt from `random.get` and 600,000
+    iterations, plus the name, full name and hint.
+  - The password must pass the same policy check as the form
+    (`nxpw_policy_check`), and the hint must not contain it; the store checks
+    again so no caller can skip it.
+  - Only the first account is created this way: if the store already holds
+    an account, Setup continues only when the same name and password verify
+    (a Setup that stopped after saving the account), and refuses otherwise.
+  - The file ends with a SHA-256 check line and every field is checked on
+    read. An unreadable or damaged file is never overwritten.
+  - Kernel SIP marks `/System/Security` SECRET: ordinary user processes can
+    not read, list or write it; system processes (the desktop) can.
+  - Log lines (`[ACCOUNT] ...`) carry the account name and the outcome, never
+    the password, hint, salt or hash.
+  - At boot the desktop loads the account's public fields and makes its name
+    the session user (`[ACCOUNT] loaded account <name>`). Nothing checks the
+    password at sign-in yet: the lock screen still has no verifier.
+  - Host test: `tests/host/nxaccount_test.c`. QEMU end to end:
+    `scripts/qemu_setup_test.sh`.
 - Passwords (account, verify, Ketivee, Wi-Fi) live only in fixed 64-byte
   `setup_field_t` buffers. They are wiped with volatile stores:
   - after the account task,
@@ -221,17 +247,13 @@ The assistant moves on to Done by itself 0.8 s after the last task.
   per key: `[SETUP] config <section>.<key> = <value>`.
 - Saved through nxconfig (`NXC_SYSTEM_CONFIG`): `locale.*`,
   `accessibility.*`, `privacy.*`, `desktop.theme/accent/accent_color`,
-  `account.full_name/name/pending_creation`, `ketivee.pending_email`,
+  `account.full_name/name`, `ketivee.pending_email`,
   `network.preferred`, `setup.completed`.
 - Marker: `/System/Config/setup_complete.nlc` is written with
   `nx_open(O_WRONLY|O_CREAT|O_TRUNC)` and also carries a copy of the
-  non-secret choices, because `nxc_config_save()` has no VFS backend yet (it
-  is a TODO in `lib/nxconfig.c`). Delete the file to run setup again at the
-  next boot.
-- Pending account: when account creation is unsupported, setup still
-  completes and records `account.pending_creation = true`, so a later accounts
-  service can ask the user to finish. This is a usability-versus-security
-  choice that the owner should confirm (see the proposal).
+  non-secret choices. It is written only after the account was saved. Delete
+  it to run setup again at the next boot (the existing account must then be
+  confirmed with its password).
 
 ## Preview
 

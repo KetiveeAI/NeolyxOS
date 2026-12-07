@@ -42,6 +42,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Bootloader without gnu-efi (from-scratch rule) | S9 | Not started |
 | Shutdown powers off and flushes files | S9 | Not started |
 | USB keyboard, mouse and boot stick | S8 | Paused |
+| First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | In progress: PR open (account store with PBKDF2 hashes in `/System/Security`, SIP SECRET rule, Try Again on failure; QEMU-verified 2026-12-07). Next: a password check at the lock screen and sign-in |
 | License text matches file headers | Owner | Waiting on owner |
 
 ## Milestones
