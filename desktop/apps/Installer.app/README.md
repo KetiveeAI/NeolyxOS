@@ -1,89 +1,31 @@
-# NeolyxOS App Installer
+# Installer
 
-Native application installer for NeolyxOS with a wizard-style UI.
+Lists the app packages (`.nxpkg`) in `/Users/Shared` and
+`/Users/Shared/Downloads` and asks the desktop to install the one you pick.
 
-## Features
+The Installer cannot install anything itself: `/Applications` is writable
+by system processes only. It sends NXBus INVOKE `install` with the package
+path; the desktop reads the package, checks it and its signature against
+the trusted keys in `/System/Library/Keys/packages`, asks you in a dialog
+the Installer cannot click, and installs it as `/Applications/Name.app`.
+Every step is logged to `/Library/Logs/install.log`.
 
-- **Wizard UI Flow**: 5-step installation process
-  1. Welcome - App name, version, author
-  2. Permissions - Display required permissions
-  3. Location - Choose /Applications or custom path
-  4. Progress - Progress bar during install
-  5. Complete - Option to add to Dock/Desktop
-
-- **Package Format**: `.nxpkg` (ZIP-like with `manifest.npa`)
-- **Manifest Parsing**: JSON-based app metadata
-- **Permission System**: 8 permission types
-- **App Registry**: `/System/Library/Registry/apps.json`
-
-## Package Format (.nxpkg)
-
-A `.nxpkg` file contains:
-
-```
-package.nxpkg/
-├── manifest.npa      # App metadata (JSON)
-├── bin/              # Executables
-├── lib/              # Libraries
-└── resources/        # Icons, strings, assets
-```
-
-## Manifest Format (manifest.npa)
-
-```json
-{
-  "name": "Calculator",
-  "version": "1.0.0",
-  "bundle_id": "com.neolyx.calculator",
-  "category": "Utilities",
-  "description": "A calculator app for NeolyxOS",
-  "author": "KetiveeAI",
-  "binary": "bin/calculator",
-  "icon": "resources/calculator.nxi",
-  "size": 4200000,
-  "permissions": ["filesystem.read", "filesystem.write"]
-}
-```
-
-## Permissions
-
-| Permission         | Description            |
-| ------------------ | ---------------------- |
-| `filesystem.read`  | Read files from disk   |
-| `filesystem.write` | Write files to disk    |
-| `network`          | Access the network     |
-| `camera`           | Use the camera         |
-| `microphone`       | Use the microphone     |
-| `location`         | Access user location   |
-| `bluetooth`        | Use Bluetooth          |
-| `system.registry`  | Modify system registry |
-
-## Build
+Packages are checked here with the same SDK code (`sdk/nxpkg`,
+`nxapp_check_package`) so the list shows the app name and version, or why
+a package is damaged. A damaged package can still be sent: the desktop
+refuses it and says why.
 
 ```bash
-make
+make              # bin/installer (needs gui/nxrender_c and sdk/nxbus)
+make app-check    # check this folder as a bundle
 ```
 
-## Run
+Installed on the image as `/apps/Installer` (`config/image-apps.list`).
+To try it with test packages:
 
 ```bash
-# Demo mode
-./bin/installer
-
-# With package
-./bin/installer path/to/package.nxpkg
+scripts/make_test_packages.sh /tmp/pkgs
+NEOLYX_TEST_PACKAGES=/tmp/pkgs ./rebuild_image.sh
 ```
 
-## Files
-
-| File                  | Purpose                 |
-| --------------------- | ----------------------- |
-| `main.c`              | UI wizard flow          |
-| `src/package.c`       | Package open/extract    |
-| `src/manifest.c`      | JSON manifest parsing   |
-| `src/registry.c`      | App registry management |
-| `include/installer.h` | API definitions         |
-
----
-
-**Copyright (c) 2025-2026 KetiveeAI. All Rights Reserved.**
+Format and install rules: `System/Library/Specs/nxpkg.md`.

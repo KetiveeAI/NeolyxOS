@@ -1,86 +1,60 @@
-# NeolyxOS App Installer - Makefile
-# Wizard-style installer with NXRender GUI support
+# Installer.app Makefile - NeolyxOS app installer (C on the NxUI C API)
+#
+# The Installer lists .nxpkg packages and asks the desktop to install them
+# over NXBus (see src/installer.c); it checks packages with sdk/nxpkg, the
+# same code the desktop and the nxpkg tool use.
+#
+# Targets:
+#   all / bin/installer   freestanding NeolyxOS program (sdk/reox.mk support objects)
+#   app-check             check this folder as an application bundle (sdk/package.mk)
+#   app-package           build/Installer.nxpkg
+#   clean
+#
+# Copyright (c) 2025-2026 KetiveeAI
 
-CC = gcc
-CFLAGS = -Wall -Wextra -std=c11 -Iinclude
-LDFLAGS = -lm
+include ../../../sdk/reox.mk
 
-# NXRender paths (relative to Installer.app)
-NXRENDER_ROOT = ../../gui/nxrender_c
-NXRENDER_INC = $(NXRENDER_ROOT)/include
-NXRENDER_LIB = $(NXRENDER_ROOT)/libnxrender.a
+BIN_DIR := bin
+BIN     := $(BIN_DIR)/installer
 
-# NXZIP compression library
-NXZIP_ROOT = ../../../lib/nxzip
-NXZIP_INC = $(NXZIP_ROOT)/include
-NXZIP_LIB = $(NXZIP_ROOT)/libnxzip.a
+NXBUS_DIR := $(NEOLYX_ROOT)/sdk/nxbus
+NXBUS_LIB := $(NXBUS_DIR)/libnxbus.a
+NXPKG_DIR := $(NEOLYX_ROOT)/sdk/nxpkg
 
-# Always include nxzip
-CFLAGS += -I$(NXZIP_INC)
-LDFLAGS += $(NXZIP_LIB)
+# The package checks run here too (nxapp_check_package); no crypto needed:
+# the desktop verifies signatures.
+INST_PKG_SRCS := nxpkg.c nxmanifest.c nxapp.c
+INST_PKG_OBJS := $(addprefix $(REOX_BUILD_DIR)/nxpkg/,$(INST_PKG_SRCS:.c=.o))
+APP_OBJS      := $(REOX_BUILD_DIR)/installer.o $(INST_PKG_OBJS)
 
-# Check if NXRender is available
-NXRENDER_EXISTS := $(shell test -f $(NXRENDER_LIB) && echo yes)
+INST_CFLAGS := $(REOX_CFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns \
+               -I$(NXBUS_DIR) -I$(NXPKG_DIR)
 
-ifeq ($(NXRENDER_EXISTS),yes)
-    CFLAGS += -DNXRENDER_UI -I$(NXRENDER_INC)
-    LDFLAGS += $(NXRENDER_LIB)
-    BUILD_MODE = NXRender GUI
-else
-    BUILD_MODE = Text Mode (NXRender not found)
-endif
+.PHONY: all clean nxrender $(NXBUS_LIB)
 
-TARGET = bin/installer
-SRCS = main.c \
-       src/package.c \
-       src/manifest.c \
-       src/registry.c
+all: $(BIN)
 
-OBJS = $(SRCS:.c=.o)
+APP_PACKAGE_DEPS := $(BIN)
+include ../../../sdk/package.mk
 
-.PHONY: all clean run test demo nxrender-info
+nxrender:
+	$(MAKE) -C $(NXRENDER_DIR) neolyx
 
-all: nxrender-info $(TARGET)
+$(NXBUS_LIB):
+	$(MAKE) -C $(NXBUS_DIR)
 
-nxrender-info:
-	@echo "=== Build Mode: $(BUILD_MODE) ==="
-	@test -f $(NXRENDER_LIB) || echo "Note: Build nxrender_c first for GUI mode"
+$(BIN): $(APP_OBJS) $(REOX_SUPPORT_OBJS) $(NXBUS_LIB) nxrender
+	@mkdir -p $(BIN_DIR)
+	$(LD) $(NEOLYX_USER_LDFLAGS) -o $@ $(APP_OBJS) $(REOX_SUPPORT_OBJS) $(NXBUS_LIB) $(NXRENDER_NEOLYX_LIB)
+	@echo "Built $(BIN)"
 
-$(TARGET): $(SRCS)
-	@mkdir -p bin
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
-	@echo "Built: $@"
+$(REOX_BUILD_DIR)/installer.o: src/installer.c $(NXBUS_DIR)/nxbus.h $(NXBUS_DIR)/nxbus_proto.h $(NXPKG_DIR)/nxapp.h
+	@mkdir -p $(dir $@)
+	$(CC) $(INST_CFLAGS) -c $< -o $@
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c -o $@ $<
+$(REOX_BUILD_DIR)/nxpkg/%.o: $(NXPKG_DIR)/%.c $(NXPKG_DIR)/%.h
+	@mkdir -p $(dir $@)
+	$(CC) $(INST_CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(TARGET) $(OBJS)
-	rm -rf bin/*.o src/*.o
-
-run: $(TARGET)
-	./$(TARGET)
-
-# Run with demo package
-demo: $(TARGET)
-	./$(TARGET) manifest.npa
-
-# Build NXRender first, then rebuild installer
-with-nxrender:
-	@echo "Building NXRender..."
-	cd $(NXRENDER_ROOT) && make
-	@echo "Rebuilding Installer with NXRender..."
-	$(MAKE) clean
-	$(MAKE) all
-
-# Install to system (requires root)
-install: $(TARGET)
-	@mkdir -p /Applications/Installer.app/bin
-	@mkdir -p /Applications/Installer.app/resources
-	cp $(TARGET) /Applications/Installer.app/bin/
-	cp manifest.npa /Applications/Installer.app/
-	@echo "Installed to /Applications/Installer.app"
-
-test: $(TARGET)
-	@echo "=== Running Installer Tests ==="
-	./$(TARGET) manifest.npa
+	rm -rf $(BIN_DIR) $(REOX_BUILD_DIR)

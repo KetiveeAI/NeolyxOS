@@ -13,6 +13,8 @@
 #include "../include/desktop_shell.h"
 #include <string.h>
 #include "../include/nxsyscall.h"
+#include "../include/nxicons.h"
+#include "nxmanifest.h"
 
 extern void serial_puts(const char *s);
 
@@ -176,6 +178,197 @@ static int app_drawer_scan_disk_apps(void) {
     return added;
 }
 
+/* ============ Installed bundles (/Applications/Name.app) ============ */
+
+/*
+ * Bundle icons: the bundle's own 128x128 NXIB file (as rendered by
+ * tools/build_bundle_icons.py), converted once to a premultiplied surface.
+ * A bundle without a readable NXIB icon gets the generic app icon, never
+ * a system app's icon chosen by name, so an installed app cannot dress up
+ * as a built-in one.
+ */
+#define BUNDLE_ICON_DIM   128u
+#define BUNDLE_ICON_BYTES (10u + BUNDLE_ICON_DIM * BUNDLE_ICON_DIM * 4u)
+static nxc_surface_t g_bundle_icons[APP_BUNDLE_ICONS_MAX];
+static int g_bundle_icon_count = 0;
+
+static void bundle_icons_free(void) {
+    for (int i = 0; i < g_bundle_icon_count; i++) {
+        if (g_bundle_icons[i].pixels) nx_mfree(g_bundle_icons[i].pixels);
+        g_bundle_icons[i].pixels = 0;
+    }
+    g_bundle_icon_count = 0;
+}
+
+/* Read up to cap bytes of a file; returns the size, or -1 (also when larger) */
+static int64_t drawer_read_file(const char *path, uint8_t *buf, uint32_t cap) {
+    int fd = nx_open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    uint32_t got = 0;
+    int64_t rc = 0;
+    for (;;) {
+        if (got == cap) {
+            uint8_t extra;
+            if (nx_read(fd, &extra, 1) != 0) rc = -1;
+            break;
+        }
+        int64_t r = nx_read(fd, buf + got, cap - got);
+        if (r < 0) { rc = -1; break; }
+        if (r == 0) break;
+        got += (uint32_t)r;
+    }
+    nx_close(fd);
+    return rc < 0 ? -1 : (int64_t)got;
+}
+
+/* Load @path as a bundle icon; returns its slot or -1 */
+static int bundle_icon_load(const char *path) {
+    if (g_bundle_icon_count >= APP_BUNDLE_ICONS_MAX) return -1;
+    uint8_t *raw = (uint8_t *)nx_malloc(BUNDLE_ICON_BYTES);
+    if (!raw) return -1;
+    int64_t n = drawer_read_file(path, raw, BUNDLE_ICON_BYTES);
+    int ok = n == (int64_t)BUNDLE_ICON_BYTES &&
+             raw[0] == 'N' && raw[1] == 'X' && raw[2] == 'I' && raw[3] == 'B' && raw[4] == 1 &&
+             (raw[5] | (raw[6] << 8)) == (int)BUNDLE_ICON_DIM &&
+             (raw[7] | (raw[8] << 8)) == (int)BUNDLE_ICON_DIM && raw[9] == 0;
+    uint32_t *px = ok ? (uint32_t *)nx_malloc(BUNDLE_ICON_DIM * BUNDLE_ICON_DIM * 4u) : 0;
+    if (!px) {
+        nx_mfree(raw);
+        return -1;
+    }
+    const uint8_t *s = raw + 10;
+    for (uint32_t i = 0; i < BUNDLE_ICON_DIM * BUNDLE_ICON_DIM; i++, s += 4) {
+        uint32_t a = s[3];
+        uint32_t r = (s[0] * a + 127) / 255, g = (s[1] * a + 127) / 255, b = (s[2] * a + 127) / 255;
+        px[i] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    nx_mfree(raw);
+    int slot = g_bundle_icon_count;
+    if (nxc_surface_wrap(&g_bundle_icons[slot], px, (int32_t)BUNDLE_ICON_DIM, (int32_t)BUNDLE_ICON_DIM,
+                         (int32_t)BUNDLE_ICON_DIM, 0) != NXC_OK) {
+        nx_mfree(px);
+        return -1;
+    }
+    g_bundle_icon_count++;
+    return slot;
+}
+
+/* 1 when a and b are the same text, ASCII case ignored (manifest categories) */
+static int drawer_eq_ci(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    for (;; a++, b++) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (ca != cb) return 0;
+        if (!ca) return 1;
+    }
+}
+
+static app_category_t drawer_category(const char *c) {
+    if (drawer_eq_ci(c, "System")) return APP_CAT_SYSTEM;
+    if (drawer_eq_ci(c, "Productivity")) return APP_CAT_PRODUCTIVITY;
+    if (drawer_eq_ci(c, "Media") || drawer_eq_ci(c, "Graphics")) return APP_CAT_MEDIA;
+    if (drawer_eq_ci(c, "Development")) return APP_CAT_DEVELOPMENT;
+    if (drawer_eq_ci(c, "Games")) return APP_CAT_GAMES;
+    return APP_CAT_UTILITIES;
+}
+
+/* dst = a + b + c, bounded; returns 0 or -1 when it does not fit */
+static int drawer_join3(char *dst, int cap, const char *a, const char *b, const char *c) {
+    int n = 0;
+    const char *parts[3] = { a, b, c };
+    for (int k = 0; k < 3; k++) {
+        for (const char *p = parts[k]; p && *p; p++) {
+            if (n >= cap - 1) { dst[0] = '\0'; return -1; }
+            dst[n++] = *p;
+        }
+    }
+    dst[n] = '\0';
+    return 0;
+}
+
+/*
+ * List installed bundles: every APP_BUNDLE_DIR/<Name>.app folder whose
+ * manifest.npa passes the SDK checker (sdk/nxpkg/nxmanifest.c), whose
+ * folder name is the manifest name, and whose program exists. The
+ * installer (app_install.c) only puts verified, signed packages there and
+ * /Applications is writable by system processes only, so the program path
+ * names the code that runs (it is the app id, as /apps paths are).
+ * Staging folders of an install (".staging-...", ".previous-...") are
+ * hidden and skipped. Returns the number registered.
+ */
+static int app_drawer_scan_bundles(void) {
+    static nx_dirent_t entries[APP_BUNDLE_SCAN_MAX];
+    static char manifest[NXPKG_MAX_MANIFEST];
+    static nxmanifest_t m;
+    uint32_t count = 0;
+    bundle_icons_free();
+    if (nx_readdir(APP_BUNDLE_DIR, entries, APP_BUNDLE_SCAN_MAX, &count) != 0) {
+        serial_puts("[DRAWER] No " APP_BUNDLE_DIR " directory on disk\n");
+        return 0;
+    }
+    if (count > APP_BUNDLE_SCAN_MAX) count = APP_BUNDLE_SCAN_MAX;
+    int added = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        nx_dirent_t *e = &entries[i];
+        e->name[NX_DIRENT_NAME_MAX] = '\0';
+        int len = drawer_strlen(e->name);
+        if (e->type != NX_DIRENT_DIR || len < 5 || e->name[0] == '.' ||
+            !drawer_eq_ci(e->name + len - 4, ".app")) continue;
+
+        char bundle[APP_PATH_MAX], mpath[APP_PATH_MAX], exec_path[APP_PATH_MAX];
+        if (drawer_join3(bundle, APP_PATH_MAX, APP_BUNDLE_DIR, "/", e->name) != 0 ||
+            drawer_join3(mpath, APP_PATH_MAX, bundle, "/", "manifest.npa") != 0) {
+            serial_puts("[DRAWER] bundle path too long, skipped\n");
+            continue;
+        }
+        int64_t n = drawer_read_file(mpath, (uint8_t *)manifest, sizeof(manifest));
+        char why[NXMANIFEST_ERROR_MAX];
+        if (n <= 0 || nxmanifest_parse(manifest, (size_t)n, &m, why) != NXMANIFEST_OK) {
+            serial_puts("[DRAWER] ");
+            serial_puts(bundle);
+            serial_puts(": no valid manifest, skipped\n");
+            continue;
+        }
+        /* The folder must be "<manifest name>.app" */
+        char want[NXMANIFEST_NAME_MAX + 8];
+        if (drawer_join3(want, (int)sizeof(want), m.name, ".app", "") != 0 || !drawer_eq_ci(want, e->name)) {
+            serial_puts("[DRAWER] ");
+            serial_puts(bundle);
+            serial_puts(": folder name differs from the manifest name, skipped\n");
+            continue;
+        }
+        if (drawer_join3(exec_path, APP_PATH_MAX, bundle, "/", m.binary) != 0) {
+            serial_puts("[DRAWER] program path too long, skipped\n");
+            continue;
+        }
+        int fd = nx_open(exec_path, O_RDONLY);
+        if (fd < 0) {
+            serial_puts("[DRAWER] ");
+            serial_puts(exec_path);
+            serial_puts(": program missing, skipped\n");
+            continue;
+        }
+        nx_close(fd);
+        if (app_drawer_register_app(m.name, bundle, NULL, drawer_category(m.category)) != 0) break;
+        app_entry_t *app = &g_drawer.apps[g_drawer.app_count - 1];
+        drawer_strcpy(app->exec_path, exec_path, APP_PATH_MAX);
+        app->bundle = 1;
+        if (m.icon[0]) {
+            char ipath[APP_PATH_MAX];
+            if (drawer_join3(ipath, APP_PATH_MAX, bundle, "/", m.icon) == 0) {
+                drawer_strcpy(app->icon_path, ipath, APP_PATH_MAX);
+                app->bundle_icon = (int8_t)bundle_icon_load(ipath);
+            }
+        }
+        added++;
+        serial_puts("[DRAWER] Found installed app ");
+        serial_puts(bundle);
+        serial_puts("\n");
+    }
+    return added;
+}
+
 int app_drawer_scan_apps(void) {
     g_drawer.app_count = 0;
     
@@ -208,6 +401,10 @@ int app_drawer_scan_apps(void) {
         );
     }
     
+    /* Installed bundles last: a bundle never replaces a system app's
+     * entry, even under the same name */
+    app_drawer_scan_bundles();
+
     /* Update filtered list */
     app_drawer_set_category(g_drawer.current_category);
     
@@ -233,6 +430,8 @@ int app_drawer_register_app(const char *name, const char *path,
     }
     
     app->exec_path[0] = '\0';
+    app->bundle_icon = -1;
+    app->bundle = 0;
     app->category = category;
     app->visible = 1;
     app->pinned = 0;
@@ -520,7 +719,14 @@ void app_drawer_render(nxc_canvas_t *c) {
                                        APP_DRAWER_ICON_SIZE + APP_DRAWER_LABEL_HEIGHT + 12.0f), 14.0f,
                            selected ? th->control_fill_pressed : th->control_fill_hover);
         }
-        nxapp_icon_draw(c, nxapp_icon_from_name(app->name), x, y, (float)APP_DRAWER_ICON_SIZE, 255);
+        if (app->bundle && app->bundle_icon >= 0 && app->bundle_icon < g_bundle_icon_count) {
+            nxc_draw_surface(c, &g_bundle_icons[(int)app->bundle_icon], nxc_irect(0, 0, BUNDLE_ICON_DIM, BUNDLE_ICON_DIM),
+                             nxc_rect(x, y, (float)APP_DRAWER_ICON_SIZE, (float)APP_DRAWER_ICON_SIZE), 255,
+                             NXC_FILTER_SMOOTH);
+        } else {
+            nxapp_icon_draw(c, app->bundle ? NXAPP_GENERIC : nxapp_icon_from_name(app->name), x, y,
+                            (float)APP_DRAWER_ICON_SIZE, 255);
+        }
         nxui_text_in_rect(c, NXUI_TEXT_CAPTION, nxc_rect(x - 10.0f, y + APP_DRAWER_ICON_SIZE + 2.0f,
                                                         APP_DRAWER_ICON_SIZE + 20.0f, 18.0f),
                           app->name, th->text_primary, NXC_ALIGN_CENTER);
@@ -584,6 +790,25 @@ int app_drawer_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
         }
     }
     
+    /* Page dots (drawn 16 px above the bottom edge, 14 px apart): a click
+     * near one shows that page, so apps past the first page can be reached
+     * with the pointer too */
+    if ((buttons & 0x01) && g_drawer.total_pages > 1) {
+        int32_t dot_y = g_drawer.drawer_y + (int32_t)g_drawer.drawer_height - 16;
+        int32_t first_x = g_drawer.drawer_x +
+                          ((int32_t)g_drawer.drawer_width - (int32_t)g_drawer.total_pages * 14) / 2 + 7;
+        if (y >= dot_y - 10 && y <= dot_y + 10) {
+            for (uint32_t pg = 0; pg < g_drawer.total_pages && pg < APP_DRAWER_PAGE_DOTS; pg++) {
+                int32_t cx = first_x + (int32_t)pg * 14;
+                if (x >= cx - 7 && x < cx + 7) {
+                    g_drawer.current_page = pg;
+                    g_drawer.hover_index = -1;
+                    return 1;
+                }
+            }
+        }
+    }
+
     /* Check category tabs click */
     if (buttons & 0x01) {
         int32_t tab_x = g_drawer.drawer_x + 40;
@@ -606,6 +831,14 @@ int app_drawer_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
     return 1;  /* Always consume when drawer is open */
 }
 
+/* Show the page that holds the keyboard selection */
+static void drawer_follow_selection(void) {
+    uint32_t per_page = APP_DRAWER_COLS * APP_DRAWER_ROWS;
+    if (g_drawer.selected_index < 0) return;
+    uint32_t pg = (uint32_t)g_drawer.selected_index / per_page;
+    if (pg < g_drawer.total_pages) g_drawer.current_page = pg;
+}
+
 int app_drawer_handle_key(uint8_t scancode, uint8_t pressed) {
     if (!g_drawer.visible) return 0;
     
@@ -621,24 +854,28 @@ int app_drawer_handle_key(uint8_t scancode, uint8_t pressed) {
     if (scancode == 0x48) {  /* Up */
         if (g_drawer.selected_index >= APP_DRAWER_COLS) {
             g_drawer.selected_index -= APP_DRAWER_COLS;
+            drawer_follow_selection();
         }
         return 1;
     }
     if (scancode == 0x50) {  /* Down */
         if (g_drawer.selected_index + APP_DRAWER_COLS < (int32_t)g_drawer.filtered_count) {
             g_drawer.selected_index += APP_DRAWER_COLS;
+            drawer_follow_selection();
         }
         return 1;
     }
     if (scancode == 0x4B) {  /* Left */
         if (g_drawer.selected_index > 0) {
             g_drawer.selected_index--;
+            drawer_follow_selection();
         }
         return 1;
     }
     if (scancode == 0x4D) {  /* Right */
         if (g_drawer.selected_index < (int32_t)g_drawer.filtered_count - 1) {
             g_drawer.selected_index++;
+            drawer_follow_selection();
         }
         return 1;
     }

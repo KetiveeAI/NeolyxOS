@@ -175,6 +175,12 @@ _Static_assert(sizeof(nxb_ok_t) == 8, "nxb_ok_t layout");
 
 #define NXB_INVOKED_APP        1u       /* an app's handler got the INTENT */
 #define NXB_INVOKED_SHELL      2u       /* no handler; the shell opened the path */
+#define NXB_INVOKED_SYSTEM     3u       /* "install": the system installer took the request */
+
+/* INVOKE verb served by the system itself, never by an app's handler: the
+ * path is an .nxpkg file; the desktop verifies it and asks the user
+ * before installing it (docs/desktop/proposals/nxbus.md, "Installing apps") */
+#define NXB_VERB_INSTALL       "install"
 
 typedef struct {
     int32_t  code;          /* negative NXB_E* */

@@ -29,6 +29,9 @@
 #define APP_PATH_MAX            128     /* Max app path length */
 #define APP_DISK_DIR            "/apps" /* Programs here appear in the drawer */
 #define APP_DISK_SCAN_MAX       32      /* Max /apps entries read (MAX_APPS caps the drawer) */
+#define APP_BUNDLE_DIR          "/Applications" /* Installed bundles (Name.app) appear too */
+#define APP_BUNDLE_SCAN_MAX     32      /* Max /Applications entries read */
+#define APP_BUNDLE_ICONS_MAX    16      /* Bundle icons kept in memory (64 KB each) */
 
 /* ============ App Entry Structure ============ */
 
@@ -41,6 +44,8 @@ typedef struct {
     uint8_t pinned;                 /* Pinned to dock */
     uint8_t recent;                 /* Recently used */
     uint8_t visible;                /* Visible in drawer */
+    int8_t  bundle_icon;            /* installed bundle's own icon slot, -1 = none */
+    uint8_t bundle;                 /* 1: an installed /Applications bundle */
 } app_entry_t;
 
 /* App categories */

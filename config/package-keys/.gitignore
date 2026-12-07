@@ -1,0 +1,2 @@
+# Only public keys belong here; a secret key must never be committed.
+*.key

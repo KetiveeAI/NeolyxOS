@@ -50,6 +50,7 @@
 #include "../lib/nxicons/nxicons_internal.h"
 #include "../include/nxicon_pack.h"
 #include "nxserver/nxserver.h"
+#include "../include/app_install.h"
 #include "nxserver/nxs_damage.h"
 #include "nxbus/nxbus_desktop.h"
 #include "nxbus/nxbus_broker.h"
@@ -1672,8 +1673,8 @@ static void window_signature(const desktop_window_t *w, const win_anim_t *a, win
 /* A shell component that is open or animating redraws everything. */
 static int shell_busy(void) {
     wm_quick_menu_t *qm = wm_get_quick_menu();
-    if (setup_assistant_active() || app_drawer_is_open() || switcher_active() || overview_active() ||
-        menubar_is_open() || dock_menu_is_open() || anveshan_is_active() || control_center_is_visible() ||
+    if (setup_assistant_active() || app_drawer_is_open() || app_install_active() || switcher_active() ||
+        overview_active() || menubar_is_open() || dock_menu_is_open() || anveshan_is_active() || control_center_is_visible() ||
         notification_center_is_visible() || volume_osd_is_visible() || keyboard_osd_is_visible() ||
         theme_osd_is_visible() || battery_warning_is_visible() || keyboard_osd_help_visible() ||
         power_dialog_visible() || (qm && qm->visible) || g_ges.kind != GES_NONE || dock_is_animating()) {
@@ -1873,6 +1874,9 @@ static void frame_draw(int first_pass) {
     /* App Drawer overlay (above everything except cursor) */
     if (first_pass) app_drawer_update((uint32_t)(nxui_frame_dt() * 1000.0f));
     app_drawer_render(frame);
+
+    /* App install confirmation: modal, above the drawer (app_install.c) */
+    app_install_render(frame);
 
     /* Control Center, Notification Center, then the OSDs above them */
     if (first_pass) control_center_tick();
@@ -2716,7 +2720,7 @@ extern int sprefs_get_bool(const char *sec, const char *key, int def);
  */
 /* A shell overlay covers the windows (pointer input is not theirs). */
 static int shell_overlay_open(void) {
-    return setup_assistant_active() || app_drawer_is_open() || switcher_active() ||
+    return setup_assistant_active() || app_drawer_is_open() || app_install_active() || switcher_active() ||
            overview_active() || menubar_is_open() || anveshan_is_active() ||
            control_center_is_visible() || notification_center_is_visible();
 }
@@ -2994,8 +2998,13 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
         return;
     }
 
-    /* Shut Down / Restart dialog is modal */
+    /* Shut Down / Restart dialog is modal (drawn above the install dialog) */
     if (power_dialog_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) {
+        return;
+    }
+
+    /* An app install dialog owns the pointer while it is shown */
+    if (app_install_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) {
         return;
     }
 
@@ -3780,6 +3789,11 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
         return;
     }
     
+    /* An app install dialog owns the keyboard while it is shown */
+    if (app_install_handle_key(scancode, pressed)) {
+        return;
+    }
+
     /* If App Drawer is open, forward to it first */
     if (app_drawer_is_open()) {
         if (app_drawer_handle_key(scancode, pressed)) {

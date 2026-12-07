@@ -1,0 +1,17 @@
+{
+    "name": "IconLay",
+    "version": "1.0.0",
+    "bundle_id": "com.neolyx.iconlay",
+    "category": "Graphics",
+    "description": "Layered icon editor that exports NeolyxOS .nxi icons",
+
+    "language": "c",
+    "binary": "bin/iconlay",
+    "icon": "resources/iconlay.nxi",
+
+    "permissions": ["filesystem.read", "filesystem.write"],
+
+    "author": "KetiveeAI",
+    "copyright": "Copyright (c) 2025 KetiveeAI",
+    "license": "Proprietary"
+}

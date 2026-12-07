@@ -68,3 +68,6 @@ tests/userland/ptytest       ptytest     /apps/ptytest
 
 # --- S9: file written before Shut Down / Restart is intact after the next boot ---
 tests/userland/powertest     powertest   /apps/powertest
+
+# --- S7: app packages (the Installer asks the desktop to install .nxpkg files) ---
+desktop/apps/Installer.app   bin/installer   /apps/Installer

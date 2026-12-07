@@ -123,7 +123,7 @@ All integers are little-endian. The sections follow each other with no gap.
 | ------ | ---- | ------------- | ---------------------------------------- |
 | 0      | 4    | magic         | `NXPK`                                   |
 | 4      | u16  | version       | 2                                        |
-| 6      | u16  | flags         | 0. No flag is defined in this version    |
+| 6      | u16  | flags         | 0, or 1 (`SIGNED`, see Signatures)       |
 | 8      | u32  | header_size   | 48                                       |
 | 12     | u32  | total_size    | Size of the whole package                |
 | 16     | u32  | manifest_off  | 48                                       |
@@ -147,11 +147,41 @@ All integers are little-endian. The sections follow each other with no gap.
 | 270    | u16  | reserved | 0                                       |
 
 CRC-32 is the IEEE 802.3 one (as in zlib). It detects damage; it is not a
-signature and gives no protection against a deliberately altered package.
+signature and gives no protection against a deliberately altered package:
+that is what the signature is for.
+
+### Signatures
+
+A signed package has flag 1 (`SIGNED`) in its header (the header checksum
+covers the flag) and a 128-byte signature block right after `total_size`.
+The file is exactly `total_size + 128` bytes; an unsigned one is exactly
+`total_size` bytes. `sdk/nxpkg/nxsign.h` is the reference.
+
+| Offset | Type | Field     | Value                                        |
+| ------ | ---- | --------- | -------------------------------------------- |
+| 0      | 4    | magic     | `NXSG`                                       |
+| 4      | u16  | version   | 1                                            |
+| 6      | u16  | algorithm | 1 = Ed25519                                  |
+| 8      | 32   | key_id    | SHA-256 of the signer's 32-byte public key   |
+| 40     | 64   | signature | Ed25519 over the 72-byte message below       |
+| 104    | 24   | reserved  | 0                                            |
+
+The signed message is block bytes 0 to 39 followed by the SHA-256 of
+package bytes 0 to `total_size - 1`. Every byte except the signature
+itself is covered, including the key the block names.
+
+Keys are one-line text files: `nxpkg-ed25519-public <64 hex digits>` and
+`nxpkg-ed25519-secret <64 hex digits>` (the seed). NeolyxOS trusts the
+public keys in `/System/Library/Keys/packages/*.pub` (read-only under
+System Integrity Protection; the image takes them from
+`config/package-keys/`). Secret keys never enter the repository or the
+image.
 
 ### What a reader must refuse
 
-- A wrong magic, a version other than 2, a non-zero flag
+- A wrong magic, a version other than 2, a flag other than `SIGNED`
+- A file that is not exactly the package (plus the signature block when
+  signed)
 - A header, manifest or table that fails its checksum
 - Any offset or size outside the file, any gap or overlap between sections
 - A path that breaks the path rules, paths not in strictly ascending byte
@@ -161,6 +191,13 @@ signature and gives no protection against a deliberately altered package.
 - A package whose `manifest.npa` entry differs from the manifest section,
   or that lacks the program named by `binary` (which must be executable)
   or the icon named by `icon`
+- A program that NeolyxOS cannot run: it must be a static x86-64 ELF
+  executable (`ET_EXEC`, no `PT_INTERP` or `PT_DYNAMIC`), the rule the
+  kernel loader applies. Programs built for another system's C library
+  are refused (`nxapp_program_check`)
+
+The installer also refuses a package that is unsigned, signed by a key it
+does not trust, or whose signature does not match.
 
 ### Reproducibility
 
@@ -170,12 +207,13 @@ path. Equal bundles give byte-identical packages.
 ## Version history
 
 - **2**: this document. File table with a checksum per file, no
-  compression.
+  compression. Flag 1 (`SIGNED`) and the signature block were added
+  without a version change: a reader that predates them refuses signed
+  packages (non-zero flag), so nothing is misread.
 - **1**: header followed by a "ZIP payload". Never implemented
   consistently; no version 1 package exists. Readers refuse it.
 
-Compression and signatures are not part of version 2. Each would be added
-as a new version or a defined flag.
+Compression is not part of version 2; it would be a new version or flag.
 
 ## Tools
 
@@ -189,16 +227,46 @@ sdk/tools/nxpkg/nxpkg verify Name.nxpkg
 sdk/tools/nxpkg/nxpkg info   Name.nxpkg
 sdk/tools/nxpkg/nxpkg list   Name.nxpkg
 sdk/tools/nxpkg/nxpkg unpack Name.nxpkg -d DIR    # writes DIR/Name.app/
+sdk/tools/nxpkg/nxpkg keygen NAME                 # NAME.key (mode 600) and NAME.pub
+sdk/tools/nxpkg/nxpkg sign   Name.nxpkg -k NAME.key -o Signed.nxpkg
+sdk/tools/nxpkg/nxpkg verify Signed.nxpkg --keys DIR   # also require a signer in DIR/*.pub
+scripts/make_test_packages.sh DIR                 # test packages with throwaway keys
 ```
+
+## Installing on NeolyxOS
+
+Only the desktop installs: `/Applications` is writable by system
+processes only (`SIP_PROT_ADMIN`), and no app is a system process.
+
+1. An app (the Installer, `/apps/Installer`) sends NXBus INVOKE `install`
+   with the package path (`docs/desktop/proposals/nxbus.md`). The verb is
+   reserved for the system; App Permissions gate the request like any
+   other INVOKE.
+2. The desktop reads the file once (at most 32 MB) and checks that copy
+   with `nxapp_check_package` and `nxsign_verify` against
+   `/System/Library/Keys/packages`. A refusal is shown and logged.
+3. It shows a dialog with the app, version, bundle id, signer, the app that
+   asked and the declared permissions. Only a click on Install continues;
+   Cancel, Esc and Enter cancel. Apps cannot send input to the desktop.
+4. `nxinstall_package` (`sdk/nxpkg/nxinstall.h`) checks everything again,
+   writes the files into `/Applications/.staging-Name.app`, moves an older
+   copy with the same `bundle_id` aside, renames the staging folder to
+   `/Applications/Name.app` and removes the old copy. Another app with the
+   same name is refused; any failure leaves the old copy in place.
+5. Every request, refusal, cancel and install is logged to the serial log
+   and `/Library/Logs/install.log`. The app drawer rescans and lists the
+   bundle (with its icon) next to the `/apps` programs.
+
 
 ## Not done yet
 
-- Installing a package on NeolyxOS itself. `Installer.app` still reads the
-  version 1 header and does not extract files; it has to move to
-  `sdk/nxpkg/`.
-- The app drawer and dock do not read `/Applications/Name.app` bundles yet;
-  the image ships bare programs in `/apps`.
 - Permissions are declared but not enforced.
+- One release key is trusted (`config/package-keys/neolyx-release.pub`); no
+  key rotation or revocation yet.
+- Files are not flushed to disk before the rename (no flush call for apps
+  or the desktop yet), so power loss right after an install can lose it.
+- No uninstall, and the dock does not show installed bundles.
+- Double-clicking a package in Files does not start an install yet.
 
 ---
 

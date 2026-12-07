@@ -42,6 +42,14 @@
 #define NXPKG_MAX_MANIFEST    65536    /* bytes */
 #define NXPKG_MANIFEST_NAME   "manifest.npa"
 
+/*
+ * Header flags. NXPKG_FLAG_SIGNED: a signature block of
+ * NXPKG_SIGNATURE_SIZE bytes follows the package at total_size (see
+ * nxsign.h, which creates and checks it). No other flag is defined.
+ */
+#define NXPKG_FLAG_SIGNED     0x0001u
+#define NXPKG_SIGNATURE_SIZE  128
+
 /* Entry modes */
 #define NXPKG_MODE_FILE       0        /* plain data file */
 #define NXPKG_MODE_EXEC       1        /* program: installed executable */
@@ -71,6 +79,8 @@ typedef struct {
     uint32_t file_count;
     const uint8_t *data;
     uint32_t data_size;
+    uint16_t flags;             /* NXPKG_FLAG_* */
+    const uint8_t *signature;   /* the signature block, or NULL when unsigned */
 } nxpkg_t;
 
 typedef struct {
@@ -103,6 +113,10 @@ int nxpkg_path_is_safe(const char *path);
  * nxpkg_open - Check a package held in memory and describe it.
  * @buf, @len: the whole file
  * @pkg:       filled on success; points into @buf
+ *
+ * @len may exceed the package (a larger buffer): bytes past total_size are
+ * ignored, except the signature block of a signed package, which must be
+ * present. nxapp_check_package() requires the exact file length.
  *
  * Verifies the magic, version, header and metadata checksums, every offset
  * and size, every path (safe, strictly ascending, so no duplicates) and

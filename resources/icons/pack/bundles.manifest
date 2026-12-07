@@ -1,0 +1,14 @@
+# NeolyxOS application bundle icons (tools/build_bundle_icons.py)
+#
+# Icons for bundles in desktop/apps that have no icon art of their own,
+# rendered from art already in this repository. Same fields as
+# iconpack.manifest plus out=, the file written inside the bundle.
+#
+# name          size mode   source                                         options
+
+bundle-frame     128 tile-w desktop/resources/icons/image.nxi   tile=#7C6CF2:#3B2E9E scale=0.58 out=desktop/apps/frame.app/resources/frame.nxi
+bundle-installer 128 tile-w desktop/resources/icons/download.nxi tile=#63C7FF:#1E6FE0 scale=0.58 out=desktop/apps/Installer.app/resources/installer.nxi
+bundle-reolab    128 art    desktop/apps/reolab.app/resources/ReoLab.svg                             out=desktop/apps/reolab.app/resources/reolab.nxi
+bundle-rivee     128 tile-w desktop/resources/icons/edit.nxi     tile=#5ED6C8:#148C8C scale=0.56 out=desktop/apps/Rivee.app/resources/rivee.nxi
+bundle-archive   128 tile-w desktop/resources/icons/zip.nxi      tile=#F5B544:#C7741A scale=0.58 out=desktop/apps/Archive-Pie.app/resources/archive.nxi
+bundle-iconlay   128 art    desktop/apps/IconLay.app/resource/icon.svg                               out=desktop/apps/IconLay.app/resources/iconlay.nxi

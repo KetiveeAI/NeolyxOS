@@ -1,30 +1,28 @@
-# NeolyxOS Application Manifest
-# FontManager.app - System Font Management
+{
+    "name": "Font Manager",
+    "version": "1.0.0",
+    "bundle_id": "org.neolyx.fontmanager",
+    "category": "System",
+    "description": "Install, preview, and manage system fonts",
 
-[app]
-id = org.neolyx.fontmanager
-name = Font Manager
-version = 1.0.0
-category = system
-icon = resources/icons/fontmanager.nxi
+    "language": "c",
+    "binary": "bin/fontmanager",
+    "icon": "resources/icons/fontmanager.nxi",
 
-[metadata]
-author = KetiveeAI
-description = Install, preview, and manage system fonts
-copyright = Copyright (c) 2025 KetiveeAI
-license = KetiveeAI-Proprietary
+    "permissions": ["filesystem.read", "filesystem.write"],
 
-[requirements]
-min_os_version = 1.0.0
-permissions = fonts.read, fonts.write, fs.read
+    "fonts": {
+        "system_fonts": "/System/Library/Fonts",
+        "user_fonts": "~/Library/Fonts",
+        "app_fonts": "/Applications/*/resources/fonts"
+    },
 
-[build]
-binary = bin/fontmanager
-main = main.c
-libs = reox_ui, reox_runtime
+    "requirements": {
+        "os_version": "1.0.0",
+        "runtime": ["reox_ui", "reox_runtime"]
+    },
 
-[fonts]
-# Font directories managed by this app
-system_fonts = /System/Library/Fonts
-user_fonts = ~/Library/Fonts
-app_fonts = /Applications/*/Resources/fonts
+    "author": "KetiveeAI",
+    "copyright": "Copyright (c) 2025 KetiveeAI",
+    "license": "Proprietary"
+}

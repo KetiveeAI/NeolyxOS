@@ -109,10 +109,21 @@ AREA_NXSERVER_SRC = shell/nxserver/nxserver.c shell/nxserver/nxw_check.c shell/n
 # NXBus broker (app to app messaging, port "nx.bus") and its desktop hooks
 AREA_NXBUS_SRC    = shell/nxbus/nxbus_broker.c shell/nxbus/nxbus_check.c shell/nxbus/nxbus_desktop.c
 
+# App packages: install service (verify, confirm, install) and the shared
+# SDK code it uses (sdk/nxpkg: format, manifest, signatures, install
+# engine; lib/nxcrypto: Ed25519 and SHA-2)
+AREA_INSTALL_SRC  = shell/app_install.c ../sdk/nxpkg/nxpkg.c ../sdk/nxpkg/nxmanifest.c ../sdk/nxpkg/nxapp.c \
+                    ../sdk/nxpkg/nxsign.c ../sdk/nxpkg/nxinstall.c \
+                    ../lib/nxcrypto/src/ed25519.c ../lib/nxcrypto/src/fe25519.c ../lib/nxcrypto/src/sha256.c \
+                    ../lib/nxcrypto/src/sha512.c ../lib/nxcrypto/src/util.c
+# lib/nxcrypto and NXCanvas both define nxc_status_str; the desktop uses
+# NXCanvas's, so nxcrypto's is renamed in this build (nothing here calls it).
+../lib/nxcrypto/src/util.o: CFLAGS += -Dnxc_status_str=nxcrypto_status_str
+
 SHELL_SRC += $(AREA_SHARED_SRC) $(AREA_GLASS_SRC) $(AREA_SETTINGS_SRC) $(AREA_FONTS_SRC) \
              $(AREA_SETUP_SRC) $(AREA_DOCK_SRC) $(AREA_NET_SRC) $(AREA_TASKMGR_SRC) \
              $(AREA_WINDOWS_SRC) $(AREA_PATH_SRC) $(AREA_SHELL_SRC) $(AREA_NOTES_SRC) \
-             $(AREA_NXSERVER_SRC) $(AREA_SECURITY_SRC) $(AREA_NXBUS_SRC)
+             $(AREA_NXSERVER_SRC) $(AREA_SECURITY_SRC) $(AREA_NXBUS_SRC) $(AREA_INSTALL_SRC)
 
 WIDGET_SRC = widgets/widgets.c
 
