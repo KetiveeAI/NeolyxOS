@@ -69,7 +69,7 @@ run_test() {
 }
 
 KNOWN=(bootlog_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
-       nxbus_check_test nxconfig_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
+       nxbus_check_test nxconfig_test nxpkg_test nxsh_parse_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
        virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
@@ -101,6 +101,8 @@ run_test nx_malloc_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Ikernel
     tests/host/nx_malloc_test.c
 run_test nx_path_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/nx_path_test.c kernel/src/core/nx_path.c
+run_test nxsh_parse_test -- -std=c11 -O1 -Wall -Wextra -Itests/userland/nxsh \
+    tests/host/nxsh_parse_test.c tests/userland/nxsh/nxsh_parse.c
 run_test nxgpu_soft_test -- -std=c11 -O1 -Wall -Wextra -ffp-contract=off -Isdk/nxgpu -Isdk/nxgpu/soft \
     tests/host/nxgpu_soft_test.c sdk/nxgpu/nxir_validate.c sdk/nxgpu/soft/nxgpu_soft.c \
     sdk/nxgpu/soft/nxgpu_exec.c -lm
