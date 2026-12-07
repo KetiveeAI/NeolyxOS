@@ -16,6 +16,7 @@
 #include "core/nx_mem.h"
 #include "core/nx_net.h"
 #include "core/nx_fb.h"
+#include "core/nx_power.h"
 #include "fs/vfs.h"
 #include "drivers/rtc.h"
 #include "net/tcpip.h"

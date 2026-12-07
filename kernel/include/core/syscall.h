@@ -123,8 +123,8 @@
 /* --- S3: Kernel process, file and terminal (90-99: process capabilities) --- */
 
 /* System Control (requires SYS privilege) */
-#define SYS_REBOOT      100 /* int sys_reboot(int cmd) - SYS ONLY */
-#define SYS_SHUTDOWN    101 /* int sys_shutdown(void) - SYS ONLY */
+#define SYS_REBOOT      100 /* int64_t sys_reboot(uint32_t flags) - system processes; core/nx_power.h */
+#define SYS_SHUTDOWN    101 /* int64_t sys_shutdown(uint32_t flags) - system processes; core/nx_power.h */
 /* --- S9: Platform and boot (102-109: mount, umount, power, boot volume) --- */
 #define SYS_MOUNT       102 /* int sys_mount(...) - SYS ONLY */
 #define SYS_UMOUNT      103 /* int sys_umount(const char* path) - SYS ONLY */

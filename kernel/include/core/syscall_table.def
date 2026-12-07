@@ -96,9 +96,10 @@ NX_SYSCALL(57, "random.get", sys_random_get_impl, 3, PRIV_USER, 0)
 
 /* --- S3: Kernel process, file and terminal (90-99: process capabilities) --- */
 
-/* System Control (100-101) - Privileged */
-NX_SYSCALL(100, "reboot",   sys_reboot_impl,   1, PRIV_SYSTEM, NX_FLAG_AUDIT)
-NX_SYSCALL(101, "shutdown", sys_shutdown_impl, 0, PRIV_SYSTEM, NX_FLAG_AUDIT)
+/* System Control (100-101): system processes only, checked in the handler
+ * (PROC_FLAG_SYSTEM). Spec: docs/kernel/proposals/shutdown-flush.md */
+NX_SYSCALL(100, "reboot",   sys_reboot_impl,   1, PRIV_USER, NX_FLAG_AUDIT)
+NX_SYSCALL(101, "shutdown", sys_shutdown_impl, 1, PRIV_USER, NX_FLAG_AUDIT)
 
 /* --- S9: Platform and boot (102-109: mount, umount, power, boot volume) --- */
 

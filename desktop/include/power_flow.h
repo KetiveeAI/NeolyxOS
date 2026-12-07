@@ -26,7 +26,8 @@
 #include <stdint.h>
 
 /* Flag for the shutdown (101) and reboot (100) syscalls: turn off or
- * restart even when some files could not be flushed. */
+ * restart even when some files could not be flushed. Same value as
+ * NX_POWER_FORCE in kernel/include/core/nx_power.h. */
 #define PF_POWER_FORCE  0x1u
 
 typedef enum {

@@ -1,6 +1,8 @@
 # Proposal: Shut Down and Restart that save files and turn the machine off
 
-Status: **proposal, waiting for owner sign-off on decisions P1-P3.**
+Status: **approved by the owner 2026-12-07 (P1, P2 and P3 as written);
+implemented.** Tests: `tests/host/acpi_power_test.c`,
+`tests/host/power_flow_test.c`, `scripts/qemu_power_test.sh`.
 Stream: S9 (platform and boot), beta gap "Shutdown powers off and flushes
 files". Audited against `main` at fcacb0b (2026-12-07).
 

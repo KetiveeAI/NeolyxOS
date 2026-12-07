@@ -14,6 +14,7 @@
  * Copyright (c) 2025 KetiveeAI
  */
 
+#include "core/acpi_power.h"
 #include <stdint.h>
 #include "include/ui/vector_icons_v2.h"
 #include "include/ui/disk_icons.h"
@@ -1330,6 +1331,12 @@ void kernel_main(NeolyxBootInfo *boot_info) {
         mouse_x = fb_width / 2;
         mouse_y = fb_height / 2;
         
+        /* Read what power-off and reset need from the ACPI tables now: the
+         * page allocator below may hand ACPI Reclaim memory out. Read-only;
+         * a failure only means power-off uses its fallbacks.
+         * (docs/kernel/proposals/shutdown-flush.md, P3) */
+        acpi_power_capture(boot_info->acpi_rsdp);
+
         /* Initialize Physical Memory Manager (required for AHCI DMA) */
         if (boot_info->memory_map_addr && boot_info->memory_map_size > 0) {
             extern void pmm_init(void *mmap, uint64_t size, uint64_t desc_size);

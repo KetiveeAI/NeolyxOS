@@ -325,8 +325,12 @@ typedef struct {
 } nxsys_sysinfo_t;
 
 long nxsys_info(nxsys_sysinfo_t *info);
-long nxsys_reboot(int cmd);                 /* system processes only */
-long nxsys_shutdown(void);                  /* system processes only */
+/* System processes only. Every volume is flushed first; on a flush failure
+ * they return -EIO and nothing is turned off, unless NXSYS_POWER_FORCE is
+ * set. Return only on failure (-EPERM, -EINVAL, -EIO). */
+#define NXSYS_POWER_FORCE        0x1u
+long nxsys_reboot(uint32_t flags);
+long nxsys_shutdown(uint32_t flags);
 
 /* ============ NXGame bridge (110-119) ============ */
 /* Session structures belong to the NXGame bridge and are passed as

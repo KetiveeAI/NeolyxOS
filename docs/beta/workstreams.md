@@ -21,7 +21,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | | #52, #53, #54, #56, #57 | X.509 and TLS 1.3 client |
 | S7 | Signed packages and app store | Not started | | | Wave 2: NPA v2 format and host signing tools |
 | S8 | USB input and storage | Paused | | | Owner decides around 2026-12-01 (VM-only testing until then) |
-| S9 | Platform and boot | In progress | #50 | | RAM above 4 GB, from-scratch loader, shutdown and flush |
+| S9 | Platform and boot | In progress | #50 | beta-shutdown | RAM above 4 GB, from-scratch loader; shutdown and flush in review |
 | S10 | Release, CI and integration | In progress | #51 | | CI on every PR, Beta ABI batch on 2026-11-06 |
 | N | Networking | Waiting on owner | #43, #45, #46, #47 | network-tls-for-zepra | Beta ABI batch code ready (timeouts, poll, non-blocking connect, resolve, random.get); merges after sign-off |
 
@@ -40,7 +40,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Low-end VM performance runs (1 CPU, 1 GiB) | S10 | Not started |
 | RAM above 4 GB | S9 | Not started |
 | Bootloader without gnu-efi (from-scratch rule) | S9 | Not started |
-| Shutdown powers off and flushes files | S9 | Not started |
+| Shutdown powers off and flushes files | S9 | Done in QEMU (`scripts/qemu_power_test.sh`); not tried on real hardware |
 | USB keyboard, mouse and boot stick | S8 | Paused |
 | License text matches file headers | Owner | Waiting on owner |
 

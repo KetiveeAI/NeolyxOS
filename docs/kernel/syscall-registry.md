@@ -57,7 +57,7 @@ S6 `docs/kernel/proposals/random.md`.
 | 20-25 | existing | open, close, read, write, seek, stat | in use |
 | 26-29 | S3 | `fstat`, `unlink`, `ftruncate`, spare (29) | 26-28 approved, 29 reserved |
 | 30-35 | existing | readdir, mkdir, rmdir, chdir, getcwd, rename | in use |
-| 36-39 | S3 | `fsync`, `statfs`, spares (38-39) | 36-37 approved, 38-39 reserved |
+| 36-39 | S3 | `fsync`, `statfs`, spares (38-39) | 36 in use (landed with S9 shutdown), 37 approved, 38-39 reserved |
 | 40-47 | existing (N) | socket, bind, listen, accept, connect, send, recv, closesock | in use |
 | 48-49 | N | `sock.setopt`, `sock.poll` | proposed (beta batch); code ready, waits for sign-off |
 | 50 | existing | `info` | in use |
@@ -67,7 +67,7 @@ S6 `docs/kernel/proposals/random.md`.
 | 60-69 | S3 | `pty.open`, `pty.set_size`, `pty.get_size`, `pty.set_mode`, `pty.get_mode`, `pty.set_fg` (60-65), spares (66-69) | 60-65 approved (replace the old declarations), 66-69 reserved |
 | 70-89 | unallocated | threads and later work, not used in the beta | free |
 | 90-99 | S3 | process capabilities (`docs/desktop/proposals/sys-capabilities.md`), stretch | reserved |
-| 100-101 | existing | `reboot`, `shutdown` | in use |
+| 100-101 | existing (S9) | `reboot(flags)`, `shutdown(flags)`: flush, then reset or power off; system processes only; `core/nx_power.h`, `docs/kernel/proposals/shutdown-flush.md` (approved 2026-12-07) | in use |
 | 102-109 | S9 | `mount`, `umount` (102-103, declared), power and boot-volume info | 102-103 declared, rest reserved |
 | 110-119 | existing | NXGame bridge | in use |
 | 120-124 | existing | `fb.map`, `fb.info`, `fb.flip`, `input.poll`, `input.register` | in use |

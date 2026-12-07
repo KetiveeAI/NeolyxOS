@@ -15,6 +15,8 @@
 #include "mm/pmm.h"
 #include "mm/addrspace.h"
 #include "core/nx_fdtab.h"
+#include "core/acpi_power.h"
+#include "core/nx_power.h"
 #include "drivers/virtio_gpu.h"
 
 /* ============ External Dependencies ============ */
@@ -418,38 +420,64 @@ int64_t sys_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, 
     return 0;
 }
 
-/* System Control (requires privilege) */
+/* System Control: reboot (100), shutdown (101)
+ * Spec: docs/kernel/proposals/shutdown-flush.md (approved 2026-12-07) */
 
-int64_t sys_reboot_impl(uint64_t cmd, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)cmd; (void)a2; (void)a3; (void)a4; (void)a5;
-    
-    if (!syscall_has_priv(PRIV_SYSTEM)) {
+/* Checks shared by both calls. Returns 0 to go ahead, or -errno. */
+static int64_t power_request_check(const char *what, uint64_t flags) {
+    process_t *proc = process_current();
+    if (!proc || !(proc->flags & PROC_FLAG_SYSTEM)) {
+        serial_puts("[POWER] ");
+        serial_puts(what);
+        serial_puts(" refused: caller is not a system process\n");
         return -EPERM;
     }
-    
-    serial_puts("[SYSCALL] Rebooting system...\n");
-    
-    /* Triple fault to reboot */
-    __asm__ volatile("cli");
-    uint64_t null_idt[2] = {0, 0};
-    __asm__ volatile("lidt %0" : : "m"(null_idt));
-    __asm__ volatile("int $3");
-    
-    while (1) __asm__ volatile("hlt");
+    if (flags & ~(uint64_t)NX_POWER_VALID) {
+        serial_puts("[POWER] ");
+        serial_puts(what);
+        serial_puts(" refused: unknown flags\n");
+        return -EINVAL;
+    }
+    return 0;
 }
 
-int64_t sys_shutdown_impl(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-    
-    if (!syscall_has_priv(PRIV_SYSTEM)) {
-        return -EPERM;
+/* Put every volume on its disk. Returns 0 to go on, -EIO to stop. */
+static int64_t power_flush(const char *what, uint64_t flags) {
+    vfs_sync_report_t rep;
+    int rc = vfs_sync_all(&rep);
+    if (rc == VFS_OK) return 0;
+    serial_puts("[POWER] ");
+    serial_puts(what);
+    if (flags & NX_POWER_FORCE) {
+        serial_puts(": flush FAILED (first: ");
+        serial_puts(rep.first_failed);
+        serial_puts("); going ahead because NX_POWER_FORCE is set\n");
+        return 0;
     }
-    
-    serial_puts("[SYSCALL] Shutting down...\n");
-    
-    /* ACPI shutdown or halt */
-    __asm__ volatile("cli");
-    while (1) __asm__ volatile("hlt");
+    serial_puts(": flush FAILED (first: ");
+    serial_puts(rep.first_failed);
+    serial_puts("); nothing turned off\n");
+    return -EIO;
+}
+
+int64_t sys_reboot_impl(uint64_t flags, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    int64_t rc = power_request_check("restart", flags);
+    if (rc != 0) return rc;
+    serial_puts("[POWER] Restart requested: saving files\n");
+    rc = power_flush("restart", flags);
+    if (rc != 0) return rc;
+    acpi_power_reset();             /* does not return */
+}
+
+int64_t sys_shutdown_impl(uint64_t flags, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    int64_t rc = power_request_check("shut down", flags);
+    if (rc != 0) return rc;
+    serial_puts("[POWER] Shut down requested: saving files\n");
+    rc = power_flush("shut down", flags);
+    if (rc != 0) return rc;
+    acpi_power_off();               /* does not return */
 }
 
 /* ============ NXGame Bridge Syscalls ============ */
@@ -1206,4 +1234,4 @@ void syscall_trace(uint64_t num, uint64_t ret) {
     serial_puts(" = ");
     serial_dec(ret);
     serial_puts("\n");
-}
+}
