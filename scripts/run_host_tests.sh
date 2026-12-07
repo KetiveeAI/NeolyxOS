@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(bootlog_test nxaccount_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
+KNOWN=(bootlog_test nxaccount_test sip_test mem_reclaim_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxgfx_canvas_test
        nxbus_check_test nxconfig_test nxpkg_test nxsec_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxir_validate_test nxs_damage_test nxw_check_test nxwindow_test pmm_test sched_queue_test
        virtio_proto_test)
 
@@ -141,6 +141,7 @@ run_test nxwindow_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Isdk/nxw
     -Idesktop/include -Ikernel/include/core tests/host/nxwindow_test.c
 run_test pmm_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include -no-pie \
     -Wl,--defsym=_kernel_end=0x200000 tests/host/pmm_test.c
+run_test sip_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sip_test.c
 run_test sched_queue_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sched_queue_test.c
 run_test virtio_proto_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/virtio_proto_test.c kernel/src/drivers/graphics/virtio_proto.c

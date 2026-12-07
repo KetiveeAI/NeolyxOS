@@ -10,6 +10,9 @@
  *   /Library/   - System libraries
  *   /Boot/      - Bootloader files
  * 
+ *   /System/Security/ - Account store: SECRET, so ordinary user processes
+ *                 cannot even read or list it (docs/kernel/sip.md)
+ * 
  * User-writable paths:
  *   /Users/     - User data
  *   /Applications/ - User apps (admin to install)
