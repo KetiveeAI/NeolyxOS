@@ -46,6 +46,10 @@ run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test $(CXX_TESTS
 	@echo "== allocator misuse must abort (status 134)"
 	@$(OUT)/libc_malloc_test --double-free 2>/dev/null; test $$? -eq 134
 	@$(OUT)/libc_malloc_test --bad-free 2>/dev/null; test $$? -eq 134
+	@$(OUT)/libc_malloc_test --double-free-big 2>/dev/null; test $$? -eq 134
+	@NXC_TEST_MMAP=1 $(OUT)/libc_malloc_test --double-free-big 2>/dev/null; test $$? -eq 134
+	@echo "== libc_malloc_test (mmap on, small 8 MB area: large blocks fall back to brk)"
+	@(cd $(OUT) && NXC_TEST_MMAP=1 NXC_TEST_MMAP_MB=8 ./libc_malloc_test 2>&1)
 	@set -e; for t in $(TESTS); do \
 	    echo "== $$t (kernel ABI 1.4)"; \
 	    (cd $(OUT) && ./$$t 2>&1); \
@@ -70,7 +74,9 @@ $(OUT)/libnxc_host.a: lib
 	@rm -f $@
 	@$(AR) rcs $@ $(filter-out %/nx/syscall.o,$(shell find $(LIBC)/build/obj -name '*.o' | sort))
 
-$(OUT)/libc_host_sys.o: libc_host_sys.c
+# The shim builds the kernel's mmap area bookkeeping in (see the file)
+$(OUT)/libc_host_sys.o: TEST_CFLAGS += -iquote $(ROOT)/kernel/include
+$(OUT)/libc_host_sys.o: libc_host_sys.c $(ROOT)/kernel/src/mm/mmap_area.c $(ROOT)/kernel/include/mm/mmap_area.h
 	@mkdir -p $(OUT)
 	$(CC) $(TEST_CFLAGS) -c $< -o $@
 

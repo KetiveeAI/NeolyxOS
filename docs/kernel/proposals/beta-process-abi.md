@@ -1,7 +1,8 @@
 # Proposal: process, file and terminal syscalls for the beta (S3)
 
-Status: **proposal, not implemented.** No kernel code changes with this
-document. It is part of the Beta ABI batch (owner decision D2, 2026-11-06).
+Status: **partly implemented.** Sections 6.2 (`pipe`), 7 (`spawn_ex`,
+`wait_ex`) and 8 (PTY 60-65) are implemented (owner approval 2026-12-07,
+branch `claude/beta-shell-f35ead`); the rest is still a proposal. It is part of the Beta ABI batch (owner decision D2, 2026-11-06).
 Stream: S3 of `/mnt/project-files/beta-plan/parallel-workstreams.md`.
 Checked against: `main` at 18512d2 (PR #45).
 
@@ -308,6 +309,8 @@ int32_t dup2(int32_t fd, int32_t new_fd);
 
 ### 6.2 `pipe` (16)
 
+> **Implemented** (2026-12-07). `sys_pipe_impl` in `kernel/src/core/nx_file.c`, pipe ends in `kernel/src/core/nx_stream.c`.
+
 ```c
 #define NX_PIPE_BUF  4096        /* buffer size; writes up to this size are atomic */
 
@@ -431,6 +434,8 @@ it. `-ENOENT`, `-EFAULT`, `-EINVAL` (size).
 
 ## 7. Starting programs: `spawn_ex` (17), `wait_ex` (19)
 
+> **Implemented** (2026-12-07). `kernel/src/core/nx_spawn.c`, `process_spawn_file_ex`/`process_wait_ex` in `kernel/src/core/process.c`. `spawn_ex` uses the limits and the stack layout of section 4.4 (envp inline after argv's NULL). Section 4.4 itself was not part of this change: `exec` and `spawn` keep 16 arguments of 256 bytes and `RDX` is not set at entry (nxlibc's crt0 finds envp after argv's NULL).
+
 Header: `kernel/include/core/nx_proc.h`.
 
 ```c
@@ -518,6 +523,8 @@ after a CPU exception (as today); 129 hangup (PTY master closed); 130 Ctrl-C;
 137 `proc.kill` KILL; 143 TERM deadline passed.
 
 ## 8. Terminals: PTY (60-65)
+
+> **Implemented** (2026-12-07). `kernel/src/core/nx_pty.c`; `NX_ABI_FLAG_PTY` is set. Not yet: `obj.wait` on fds (section 4.5), so `NX_SIGNAL_RESIZED` and `NX_SIGNAL_PEER_CLOSED` are not raised; readers poll or block in `read`.
 
 Header: `kernel/include/core/nx_pty.h`. New code in `kernel/src/core/nx_pty.c`;
 the unused stub `kernel/src/io/pty.c` and `kernel/include/io/pty.h` are

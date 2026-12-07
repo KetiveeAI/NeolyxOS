@@ -43,6 +43,7 @@
 #define SYS_UNLINK      27  /* files only; -EISDIR for a directory */
 #define SYS_RMDIR       32  /* empty directories only */
 #define SYS_RENAME      35
+#define SYS_FSYNC       36  /* data and directory entry on the device */
 
 /* File open flags - MUST MATCH the kernel's VFS_O_* (include/fs/vfs.h) */
 #define O_RDONLY  0x0001
@@ -308,6 +309,13 @@ static inline int nx_remove(const char *path) {
  * Returns NX_FS_OK or an NX_FS_* error (NX_FS_INVALID across volumes). */
 static inline int nx_rename(const char *old_path, const char *new_path) {
     return nx_fs_result(syscall2(SYS_RENAME, (int64_t)old_path, (int64_t)new_path));
+}
+
+/* Put everything written to fd, and its directory entry, on the device
+ * (drive write cache included). 0, or a negative errno: -EBADF, -EIO,
+ * -ENOSYS on a kernel without fsync. */
+static inline int nx_fsync(int fd) {
+    return (int)syscall1(SYS_FSYNC, (int64_t)fd);
 }
 
 /* Seek in file, returns new position or negative error */

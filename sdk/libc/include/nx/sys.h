@@ -25,8 +25,10 @@
  * nxsys_file_errno(rc, NXSYS_<call>) to turn any file-syscall result into
  * an errno value; the ISO C layer does this already.
  *
- * Syscalls that stream S3 adds for the beta (mmap, fstat, dup, pipe,
+ * Syscalls that stream S3 adds for the beta (fstat, dup, pipe,
  * spawn_ex, pty, proc.*) are added here when their ABI is signed off.
+ * pipe, spawn_ex, wait_ex and pty.* have numbers here; their layouts are in
+ * kernel/include/core/nx_proc.h and nx_pty.h (no wrappers yet).
  *
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT
@@ -57,10 +59,15 @@ extern "C" {
 #define NXSYS_EXEC               8
 #define NXSYS_WAIT               9
 #define NXSYS_BRK                10
+#define NXSYS_MMAP               11
+#define NXSYS_MUNMAP             12
 #define NXSYS_SPAWN              13
 #define NXSYS_DUP                14
 #define NXSYS_DUP2               15
+#define NXSYS_PIPE               16     /* S3, beta-process-abi.md 6.2 */
+#define NXSYS_SPAWN_EX           17     /* S3, beta-process-abi.md 7 */
 #define NXSYS_FD_CTL             18
+#define NXSYS_WAIT_EX            19     /* S3, beta-process-abi.md 7 */
 #define NXSYS_OPEN               20
 #define NXSYS_CLOSE              21
 #define NXSYS_READ               22
@@ -75,6 +82,7 @@ extern "C" {
 #define NXSYS_CHDIR              33
 #define NXSYS_GETCWD             34
 #define NXSYS_RENAME             35
+#define NXSYS_FSYNC              36
 #define NXSYS_SOCKET             40
 #define NXSYS_BIND               41
 #define NXSYS_LISTEN             42
@@ -87,6 +95,12 @@ extern "C" {
 #define NXSYS_SOCK_POLL          49     /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_INFO               50
 #define NXSYS_RANDOM_GET         57     /* Beta ABI batch, awaiting sign-off */
+#define NXSYS_PTY_OPEN           60     /* S3, beta-process-abi.md 8 */
+#define NXSYS_PTY_SET_SIZE       61
+#define NXSYS_PTY_GET_SIZE       62
+#define NXSYS_PTY_SET_MODE       63
+#define NXSYS_PTY_GET_MODE       64
+#define NXSYS_PTY_SET_FG         65
 #define NXSYS_REBOOT             100
 #define NXSYS_SHUTDOWN           101
 #define NXSYS_NXGAME_CREATE      110
@@ -174,6 +188,20 @@ long     nxsys_wait(long pid, int *status);
 long     nxsys_brk(void *addr);                 /* addr NULL: query; returns the break */
 long     nxsys_spawn(const char *path, char *const argv[], uint32_t flags);
 
+/* Anonymous memory (11, 12; kernel core/nx_file.h, beta-process-abi.md
+ * section 5). nxsys_mmap maps len bytes (rounded up to pages) of private,
+ * zero-filled memory and returns its page-aligned address, or -EINVAL /
+ * -ENOMEM; -ENOSYS on kernels without it. hint must be 0, flags exactly
+ * NXSYS_MAP_ANON, prot NXSYS_PROT_READ or NXSYS_PROT_READ|NXSYS_PROT_WRITE.
+ * nxsys_munmap removes the mapped pages of [addr, addr + len) (addr page
+ * aligned, the range inside the process's mmap area; partial unmaps are
+ * allowed) and returns 0 or -EINVAL. */
+#define NXSYS_PROT_READ  0x1u
+#define NXSYS_PROT_WRITE 0x2u
+#define NXSYS_MAP_ANON   0x1u
+long     nxsys_mmap(uint64_t hint, uint64_t len, uint32_t prot, uint32_t flags);  /* address */
+long     nxsys_munmap(void *addr, uint64_t len);
+
 /* ============ Files and directories (20-35) ============ */
 
 /* nxsys_open flags (the kernel's VFS_O_*). Read-only is 1, not 0. */
@@ -236,6 +264,9 @@ long nxsys_rmdir(const char *path);                      /* a file or an empty d
 long nxsys_chdir(const char *path);
 long nxsys_getcwd(char *buf, size_t size);               /* length without the NUL */
 long nxsys_rename(const char *oldpath, const char *newpath);
+/* Put the file's data and directory entry on the device. 0 or -errno
+ * (-EBADF, -EIO; -ENOSYS on kernels before it landed). */
+long nxsys_fsync(int fd);
 
 /* errno value (> 0) for a negative result of file syscall `num`
  * (NXSYS_OPEN ... NXSYS_RENAME), 0 for rc >= 0 */
@@ -321,8 +352,12 @@ typedef struct {
 } nxsys_sysinfo_t;
 
 long nxsys_info(nxsys_sysinfo_t *info);
-long nxsys_reboot(int cmd);                 /* system processes only */
-long nxsys_shutdown(void);                  /* system processes only */
+/* System processes only. Every volume is flushed first; on a flush failure
+ * they return -EIO and nothing is turned off, unless NXSYS_POWER_FORCE is
+ * set. Return only on failure (-EPERM, -EINVAL, -EIO). */
+#define NXSYS_POWER_FORCE        0x1u
+long nxsys_reboot(uint32_t flags);
+long nxsys_shutdown(uint32_t flags);
 
 /* ============ NXGame bridge (110-119) ============ */
 /* Session structures belong to the NXGame bridge and are passed as

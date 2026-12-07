@@ -34,6 +34,8 @@ SHELL_SRC = shell/desktop_shell.c \
             shell/volume_osd.c \
             shell/keyboard_osd.c \
             shell/theme_osd.c \
+            shell/power_flow.c \
+            shell/power_dialog.c \
             shell/battery_warning.c \
             shell/network_indicator.c \
             shell/yantra_grid.c \

@@ -31,6 +31,14 @@ typedef struct {
     int                   count;
 } menubar_menu_t;
 
+/* The system menu (power symbol at the far left of the bar). It is always
+ * present and its items always go to the shell handler, with menu ==
+ * MENUBAR_SYS_MENU and these actions. */
+#define MENUBAR_SYS_MENU       99
+#define MENUBAR_SYS_ABOUT      24
+#define MENUBAR_SYS_RESTART    25
+#define MENUBAR_SYS_SHUTDOWN   26
+
 /* Called when an enabled item is activated. */
 typedef void (*menubar_action_fn)(int menu, int action);
 

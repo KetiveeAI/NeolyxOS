@@ -7,6 +7,8 @@
  * as is. Layouts here are frozen once 1.0 ships.
  *
  * Syscalls (S3 block):
+ *   11 mmap       void *mmap(uint64_t hint, uint64_t len, uint32_t prot, uint32_t flags)
+ *   12 munmap     int munmap(uint64_t addr, uint64_t len)
  *   14 dup        int32_t dup(int32_t fd)
  *   15 dup2       int32_t dup2(int32_t fd, int32_t new_fd)
  *   18 fd.ctl     int64_t fd_ctl(int32_t fd, uint32_t cmd, uint64_t arg)
@@ -15,7 +17,7 @@
  *   28 ftruncate  int ftruncate(int32_t fd, uint64_t length)
  *   36 fsync      int fsync(int32_t fd)
  *   37 statfs     int statfs(const char *path, nx_statfs_t *buf)
- * and later in this group: 11 mmap, 12 munmap, 16 pipe, 17 spawn_ex
+ * and later in this group: 16 pipe, 17 spawn_ex
  * (core/nx_proc.h), 19 wait_ex (core/nx_proc.h).
  *
  * Test NX_ABI_FLAG_FILEIO in nx_abi_info_t.flags (syscall 0) before relying
