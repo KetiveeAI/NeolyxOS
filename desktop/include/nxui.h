@@ -76,6 +76,16 @@ void nxui_frame_skipped(void);
 /* Screen rect the cursor bitmap covers with its tip at (x, y). */
 nxc_irect_t nxui_cursor_bounds(int32_t cursor_x, int32_t cursor_y);
 /*
+ * Hardware cursor (NXGPU G3.3). nxui_hw_cursor: 1 while the kernel's
+ * hardware cursor shows the cursor; nxui_draw_cursor then draws nothing and
+ * a pointer move needs no damage. nxui_cursor_update: call every tick with
+ * the pointer position (the kernel ignores repeats); returns 1 when the
+ * hardware cursor has just gone (the display fell back), and the caller
+ * must damage the cursor box so it is drawn into the next frame.
+ */
+int nxui_hw_cursor(void);
+int nxui_cursor_update(int32_t cursor_x, int32_t cursor_y);
+/*
  * 1 if an nxui_approach or nxui_spring_step since the last call has not
  * settled (the frame loop then keeps drawing), and clears the flag.
  * nxui_motion_note sets it for animations driven some other way.

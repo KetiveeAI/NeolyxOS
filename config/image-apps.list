@@ -71,3 +71,6 @@ tests/userland/powertest     powertest   /apps/powertest
 
 # --- S7: app packages (the Installer asks the desktop to install .nxpkg files) ---
 desktop/apps/Installer.app   bin/installer   /apps/Installer
+
+# --- S1: only system processes reach the screen, the cursor and global input ---
+tests/userland/sectest       sectest     /apps/sectest

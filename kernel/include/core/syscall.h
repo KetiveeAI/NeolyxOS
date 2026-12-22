@@ -144,13 +144,13 @@
 
 /* ============ Framebuffer Syscalls (for userspace desktop) ============ */
 /* These enable proper kernel/userspace separation for the desktop shell */
-#define SYS_FB_MAP              120 /* void* sys_fb_map(fb_info_t* info) - Map framebuffer */
-#define SYS_FB_INFO             121 /* int sys_fb_info(fb_info_t* info) - Get framebuffer info */
-#define SYS_FB_FLIP             122 /* int sys_fb_flip(void) - Swap buffers (VSync) */
+#define SYS_FB_MAP              120 /* int sys_fb_map(fb_info_t* info) - Screen info, returns 1; no address (system only) */
+#define SYS_FB_INFO             121 /* int sys_fb_info(fb_info_t* info) - Get framebuffer info (base_addr 0 for apps) */
+#define SYS_FB_FLIP             122 /* int sys_fb_flip(const void* back) - Copy a whole frame (system only) */
 
 /* ============ Input Syscalls (for userspace desktop) ============ */
-#define SYS_INPUT_POLL          123 /* int sys_input_poll(input_event_t* events, int max) */
-#define SYS_INPUT_REGISTER      124 /* int sys_input_register(uint32_t types) */
+#define SYS_INPUT_POLL          123 /* int sys_input_poll(input_event_t* events, int max) (system only) */
+#define SYS_INPUT_REGISTER      124 /* int sys_input_register(uint32_t types) (system only) */
 
 /* --- S1: Window server, input and display security (125-126) --- */
 
@@ -158,7 +158,7 @@
 #define SYS_DEBUG_PRINT         127 /* void sys_debug_print(const char* msg) - Print to serial */
 
 /* ============ Cursor Syscalls (kernel cursor compositor) ============ */
-#define SYS_CURSOR_SET          128 /* int sys_cursor_set(int x, int y, int visible) */
+#define SYS_CURSOR_SET          128 /* int sys_cursor_set(int x, int y, int visible) (system only); 0, or NX_CURSOR_SOFTWARE (core/nx_fb.h) */
 
 /* --- S1: Window server, input and display security (129) --- */
 
@@ -200,6 +200,8 @@
 /* --- S1: Window server, input and display security (157-167) --- */
 
 /* --- S9: Platform and boot (168-175: display backend, GPU) --- */
+/* NXGPU G3.3 hardware cursor; constants in core/nx_fb.h */
+#define SYS_CURSOR_IMAGE        168 /* int sys_cursor_image(const uint32_t *pixels, uint32_t size, uint32_t hot) */
 
 /* 176-255: unallocated; ask S10 (docs/kernel/syscall-registry.md) */
 
@@ -297,7 +299,7 @@ typedef struct {
 
 /* Framebuffer info structure (for userspace desktop) */
 typedef struct {
-    uint64_t base_addr;     /* Physical/mapped address of framebuffer */
+    uint64_t base_addr;     /* Physical address; not mapped for user mode, 0 for apps */
     uint32_t width;         /* Width in pixels */
     uint32_t height;        /* Height in pixels */
     uint32_t pitch;         /* Bytes per row */

@@ -118,7 +118,9 @@ NX_SYSCALL(101, "shutdown", sys_shutdown_impl, 1, PRIV_USER, NX_FLAG_AUDIT)
 
 /* --- S9: Platform and boot (102-109: mount, umount, power, boot volume) --- */
 
-/* NXGame Bridge (110-119) */
+/* NXGame Bridge (110-119): system processes only. This and the fb, input
+ * and cursor calls below are checked in the handler, which logs refusals
+ * (core/nx_display.h); fb.info is open but gives apps no address. */
 NX_SYSCALL(110, "nxgame.create",      sys_nxgame_create_impl,      3, PRIV_USER, 0)
 NX_SYSCALL(111, "nxgame.destroy",     sys_nxgame_destroy_impl,     1, PRIV_USER, 0)
 NX_SYSCALL(112, "nxgame.start",       sys_nxgame_start_impl,       1, PRIV_USER, 0)
@@ -130,12 +132,12 @@ NX_SYSCALL(117, "nxgame.audio",       sys_nxgame_audio_impl,       5, PRIV_USER,
 NX_SYSCALL(118, "nxgame.input",       sys_nxgame_input_impl,       2, PRIV_USER, 0)
 NX_SYSCALL(119, "nxgame.get_buffer",  sys_nxgame_get_buffer_impl,  2, PRIV_USER, 0)
 
-/* Framebuffer (120-122) */
+/* Framebuffer (120-122): core/nx_fb.c */
 NX_SYSCALL(120, "fb.map",  sys_fb_map_impl,  1, PRIV_USER, 0)
 NX_SYSCALL(121, "fb.info", sys_fb_info_impl, 1, PRIV_USER, 0)
 NX_SYSCALL(122, "fb.flip", sys_fb_flip_impl, 1, PRIV_USER, 0)
 
-/* Input (123-124) */
+/* Input (123-124): core/nx_input.c */
 NX_SYSCALL(123, "input.poll",     sys_input_poll_impl,     2, PRIV_USER, 0)
 NX_SYSCALL(124, "input.register", sys_input_register_impl, 1, PRIV_USER, 0)
 
@@ -144,7 +146,7 @@ NX_SYSCALL(124, "input.register", sys_input_register_impl, 1, PRIV_USER, 0)
 /* Debug (127) */
 NX_SYSCALL(127, "debug.print", sys_debug_print_impl, 1, PRIV_USER, 0)
 
-/* Cursor (128) */
+/* Cursor (128): core/nx_fb.c */
 NX_SYSCALL(128, "cursor.set", sys_cursor_set_impl, 3, PRIV_USER, 0)
 
 /* --- S1: Window server, input and display security (129) --- */
@@ -187,5 +189,10 @@ NX_SYSCALL(156, "mem.stats",         sys_mem_stats_impl,         2, PRIV_USER, 0
 /* --- S1: Window server, input and display security (157-167) --- */
 
 /* --- S9: Platform and boot (168-175: display backend, GPU) --- */
+/* 168 cursor.image - NXGPU G3.3, core/nx_fb.h, core/nx_cursor.c. Privilege
+ * (system processes only) is checked in the handler, which logs the first
+ * 8 refusals per boot, then one notice. Spec:
+ * docs/desktop/proposals/virtio-gpu-display.md */
+NX_SYSCALL(168, "cursor.image", sys_cursor_image_impl, 3, PRIV_USER, 0)
 
 /* 176-255: unallocated; ask S10 (docs/kernel/syscall-registry.md) */

@@ -1775,8 +1775,10 @@ static void frame_collect_damage(int had_input, int snapshot_drawn) {
         }
     }
 
-    /* Cursor: where it was drawn and where it is now */
-    if (g_desktop.mouse_x != g_cursor_drawn_x || g_desktop.mouse_y != g_cursor_drawn_y) {
+    /* Cursor: where it was drawn and where it is now (nothing to redraw
+     * while the hardware cursor shows it) */
+    if (!nxui_hw_cursor() &&
+        (g_desktop.mouse_x != g_cursor_drawn_x || g_desktop.mouse_y != g_cursor_drawn_y)) {
         if (g_cursor_drawn_x != CURSOR_NOT_DRAWN) {
             nxc_irect_t o = nxui_cursor_bounds(g_cursor_drawn_x, g_cursor_drawn_y);
             damage_rect(o.x, o.y, o.w, o.h);
@@ -2080,6 +2082,12 @@ static void render_desktop_tick(int had_input) {
     g_fs.ticks++;
 
     int snapshot_drawn = frame_tick();
+    /* Hardware cursor: one small kernel command when the pointer moved. If
+     * it has just gone, the old frame has no cursor: draw it in this one. */
+    if (nxui_cursor_update(g_desktop.mouse_x, g_desktop.mouse_y)) {
+        g_cursor_drawn_x = CURSOR_NOT_DRAWN;
+        g_cursor_drawn_y = CURSOR_NOT_DRAWN;
+    }
     frame_collect_damage(had_input, snapshot_drawn);
 
     int drew = 0;
