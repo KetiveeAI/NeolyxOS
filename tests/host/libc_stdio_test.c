@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <nx/sys.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -146,6 +147,23 @@ static void test_rename_remove(void) {
     CHECK_INT(errno, ENOENT);
     errno = 0;
     CHECK_INT(rename("nxlibc_missing.tmp", F2), -1);
+    CHECK_INT(errno, ENOENT);
+
+    /* remove takes an empty directory too, and names the reason if not empty */
+    static const char dir[] = "nxlibc_dir.tmp", in[] = "nxlibc_dir.tmp/f";
+    remove(in);         /* left by an earlier run that failed */
+    remove(dir);
+    CHECK_INT(nxsys_mkdir(dir, 0755), 0);
+    f = fopen(in, "w");
+    CHECK(f != NULL);
+    if (f) fclose(f);
+    errno = 0;
+    CHECK_INT(remove(dir), -1);
+    CHECK_INT(errno, ENOTEMPTY);
+    CHECK_INT(remove(in), 0);
+    CHECK_INT(remove(dir), 0);
+    errno = 0;
+    CHECK_INT(remove(dir), -1);
     CHECK_INT(errno, ENOENT);
 }
 

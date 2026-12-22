@@ -29,6 +29,7 @@ cancels both.
 | NX+` | Next window of the same app (on this space) |
 | NX+S | Stage on / off |
 | NX+Space | Search (unchanged) |
+| NX+L | Lock the screen (see `lock-screen.md`) |
 | Esc / Return in Overview | Leave Overview (Return focuses the hovered window) |
 
 NX+Up used to maximize. The brief assigns NX+Up to Overview, so maximize moved

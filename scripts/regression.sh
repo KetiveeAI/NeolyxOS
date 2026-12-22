@@ -63,11 +63,12 @@ log() { echo "[REGRESSION] $*"; }
 # checks are done and its window is open.
 TESTS=(
     memprobe:60
-    fdtest:120 shmtest:120 ipc_test:120 fbtest:120 classtest:300
+    fdtest:120 bigwrite:120 shmtest:120 ipc_test:120 fbtest:120 sectest:120 classtest:300
     nettest:240 tlstest:240
     wintest:300 nxwtest:300
     nxgpudemo:300
     cxxhello:300
+    mmaptest:180 ptytest:180 bustest:120 nxvideodemo:120
     "nxuitest:300:window open: click the buttons"
     memprobe:60
     "cpuhog:120:kloops in 20 s"
@@ -78,7 +79,9 @@ TESTS=(
 # Keyboard and pointer input for tests that need it (qemu_run.sh --input).
 # cxxhello: three keys and a click in its window (centred under the
 # pointer), then a click on its close button (209,-200 from there).
+# sectest: a key and pointer movement (and back) that it must not see.
 INPUTS=(
+    "sectest:[SECTEST] polling for input:sendkey a;mouse_move 40 30;mouse_move -40 -30;sendkey b"
     "cxxhello:[CXXHELLO] ready for input:sendkey h;sendkey i;sendkey x;mouse_move 12 8;mouse_button 1;mouse_button 0;mouse_move 100 -100;mouse_move 109 -100;mouse_button 1;mouse_button 0"
 )
 
@@ -150,6 +153,23 @@ memprobe() {
     }'
 }
 
+# nettest and tlstest check against servers on this machine (10.0.2.2 in the
+# VM) and skip those checks when nothing listens. Start both, on the loopback
+# address only; a port that is already in use is left alone.
+SERVER_PIDS=()
+stop_servers() { [ ${#SERVER_PIDS[@]} -gt 0 ] && kill "${SERVER_PIDS[@]}" 2>/dev/null; }
+trap stop_servers EXIT
+PKI=tests/userland/tlstest/build/pki
+mkdir -p "$OUT/www"
+if ! nc -z 127.0.0.1 8080 2>/dev/null; then
+    python3 -I -m http.server 8080 --bind 127.0.0.1 --directory "$OUT/www" > "$OUT/http-server.log" 2>&1 &
+    SERVER_PIDS+=($!)
+fi
+if ! nc -z 127.0.0.1 8443 2>/dev/null && [ -f "$PKI/chain.pem" ]; then
+    python3 -I tests/userland/tlstest/tls_server.py "$PKI" > "$OUT/tls-server.log" 2>&1 &
+    SERVER_PIDS+=($!)
+fi
+
 for p in $PROFILES; do
     case "$p" in
         low)    cpus=1; mem=1G ;;
@@ -208,6 +228,13 @@ for p in $PROFILES; do
             n="${k#run_}"
             echo "| $n | $v | $(summary_get "$s" "run_${n}_s") |"
         done
+        echo
+        echo "Checks skipped inside passing tests:"
+        echo
+        skips=$(tr -d '\r' < "$serial" | grep -aoE '^\[[A-Z0-9_]+\] SKIP .*' | sort -u | sed 's/^/- /')
+        echo "${skips:-- none}"
+        echo
+        echo "Other VMs running when this one started: $(summary_get "$s" other_vms_at_start)."
         echo
     } >> "$REPORT"
 done

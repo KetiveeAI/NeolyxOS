@@ -230,8 +230,8 @@ The assistant moves on to Done by itself 0.8 s after the last task.
   - Log lines (`[ACCOUNT] ...`) carry the account name and the outcome, never
     the password, hint, salt or hash.
   - At boot the desktop loads the account's public fields and makes its name
-    the session user (`[ACCOUNT] loaded account <name>`). Nothing checks the
-    password at sign-in yet: the lock screen still has no verifier.
+    the session user (`[ACCOUNT] loaded account <name>`) and shows sign-in, which
+    checks the password: see `docs/desktop/lock-screen.md`.
   - Host test: `tests/host/nxaccount_test.c`. QEMU end to end:
     `scripts/qemu_setup_test.sh`.
 - Passwords (account, verify, Ketivee, Wi-Fi) live only in fixed 64-byte

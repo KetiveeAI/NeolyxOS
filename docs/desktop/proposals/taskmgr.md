@@ -1,6 +1,9 @@
 # Proposal: kernel syscalls for process management (Task Manager)
 
-Status: **proposal, not implemented**. No kernel file has been changed for this.
+Status: **implemented**, with the changes in
+`docs/kernel/proposals/beta-process-abi.md` section 9, which wins where the two
+differ (`kernel/src/core/nx_procinfo.c`). The table below describes the kernel
+before that.
 Owner of the client side: `desktop/lib/nxproc.c` (Task Manager area).
 
 ## Why

@@ -44,6 +44,15 @@ const uint32_t g_nxgame_quotas_size = sizeof(nxgame_quotas_t);
 /* Size of nxgame_buffer_t, for syscall.c, which copies it to user space */
 const uint32_t g_nxgame_buffer_size = sizeof(nxgame_buffer_t);
 
+/* Clear the kernel addresses in a copy of an nxgame_buffer_t that is about to
+ * go to user space (nxgame.get_buffer): user mode cannot use them */
+void nxgame_buffer_hide_addresses(void *buffer) {
+    nxgame_buffer_t *b = (nxgame_buffer_t *)buffer;
+    if (!b) return;
+    b->phys_addr = 0;
+    b->virt_addr = NULL;
+}
+
 static const nxgame_quotas_t g_default_quotas = {
     .max_vram_mb = 0,           /* Unlimited */
     .max_cpu_percent = 0,       /* Unlimited */

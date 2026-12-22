@@ -29,7 +29,7 @@ enum {
     MB_VIEW_ICONS, MB_VIEW_LIST, MB_VIEW_SIDEBAR, MB_VIEW_APPEARANCE, MB_VIEW_GRID,
     MB_WIN_MINIMIZE, MB_WIN_ZOOM, MB_WIN_TILE_LEFT, MB_WIN_TILE_RIGHT, MB_WIN_BRING_ALL,
     MB_HELP_SHORTCUTS, MB_HELP_ABOUT,
-    MB_SYS_ABOUT, MB_SYS_RESTART, MB_SYS_SHUTDOWN,     /* = MENUBAR_SYS_* in menubar.h */
+    MB_SYS_ABOUT, MB_SYS_RESTART, MB_SYS_SHUTDOWN, MB_SYS_LOCK,     /* = MENUBAR_SYS_* in menubar.h */
 };
 
 static const menubar_item_t g_file_items[] = {
@@ -80,6 +80,8 @@ static const menubar_item_t g_sys_items[] = {
     { NULL, NULL, 0, 0 },
     { "Restart\xE2\x80\xA6",     NULL, 1, MB_SYS_RESTART },
     { "Shut Down\xE2\x80\xA6",   NULL, 1, MB_SYS_SHUTDOWN },
+    { NULL, NULL, 0, 0 },
+    { "Lock Screen",            "NX L", 1, MB_SYS_LOCK },
 };
 
 #define N(a) ((int)(sizeof(a) / sizeof(a[0])))

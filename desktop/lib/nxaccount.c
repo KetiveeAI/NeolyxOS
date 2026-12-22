@@ -431,7 +431,22 @@ int nxacct_create_first(const char *name, const char *full_name,
     return NXACCT_OK;
 }
 
-int nxacct_verify(const char *name, const char *password, size_t password_len) {
+/* The check in progress. As secret as the password: wiped as soon as there
+ * is an answer. */
+static struct {
+    nxc_pbkdf2_ctx kdf;
+    uint8_t want[NXACCT_HASH_LEN];
+    char    name[NXACCT_NAME_CAP];      /* for the log line */
+    int     known;                      /* the account exists */
+    int     active;
+} g_vf;
+
+void nxacct_verify_cancel(void) {
+    nxc_memzero(&g_vf, sizeof(g_vf));
+}
+
+int nxacct_verify_begin(const char *name, const char *password, size_t password_len) {
+    nxacct_verify_cancel();
     if (!name || !password || password_len == 0 || password_len > NXACCT_PASSWORD_MAX)
         return NXACCT_ERR_DENIED;
     int rc = db_load();
@@ -444,15 +459,47 @@ int nxacct_verify(const char *name, const char *password, size_t password_len) {
     static const uint8_t k_dummy_salt[NXACCT_SALT_LEN] = { 0 };
     const uint8_t *salt = idx >= 0 ? g_db.rec[idx].salt : k_dummy_salt;
     uint32_t iter = idx >= 0 ? g_db.rec[idx].iterations : NXACCT_ITERATIONS;
-    uint8_t got[NXACCT_HASH_LEN];
-    rc = derive(password, password_len, salt, iter, got);
-    int match = rc == NXACCT_OK && idx >= 0 && nxc_ct_equal(got, g_db.rec[idx].hash, NXACCT_HASH_LEN);
-    nxc_memzero(got, sizeof(got));
+    int k = nxc_pbkdf2_begin(&g_vf.kdf, NXC_HASH_SHA256, password, password_len, salt, NXACCT_SALT_LEN, iter);
+    if (idx >= 0) for (size_t i = 0; i < NXACCT_HASH_LEN; i++) g_vf.want[i] = g_db.rec[idx].hash[i];
     db_wipe();
-    if (rc != NXACCT_OK) { acct_log("verify: key derivation failed", ""); return rc; }
-    if (!match) { acct_log("verify failed for ", name); return NXACCT_ERR_DENIED; }
-    acct_log("verified ", name);
-    return NXACCT_OK;
+    if (k != NXC_OK) {
+        nxacct_verify_cancel();
+        acct_log("verify: key derivation failed", "");
+        return NXACCT_ERR_CRYPTO;
+    }
+    a_copy(g_vf.name, name, sizeof(g_vf.name));
+    g_vf.known = idx >= 0;
+    g_vf.active = 1;
+    return NXACCT_PENDING;
+}
+
+int nxacct_verify_step(uint32_t max_iterations) {
+    if (!g_vf.active) return NXACCT_ERR_INVALID;
+    uint32_t left = 0;
+    int k = nxc_pbkdf2_step(&g_vf.kdf, max_iterations, &left);
+    if (k == NXC_OK && left > 0) return NXACCT_PENDING;
+    uint8_t got[NXACCT_HASH_LEN];
+    if (k == NXC_OK) k = nxc_pbkdf2_finish(&g_vf.kdf, got, sizeof(got));
+    int rc;
+    if (k != NXC_OK) {
+        acct_log("verify: key derivation failed", "");
+        rc = NXACCT_ERR_CRYPTO;
+    } else if (nxc_ct_equal(got, g_vf.want, NXACCT_HASH_LEN) && g_vf.known) {
+        acct_log("verified ", g_vf.name);
+        rc = NXACCT_OK;
+    } else {
+        acct_log("verify failed for ", g_vf.name);
+        rc = NXACCT_ERR_DENIED;
+    }
+    nxc_memzero(got, sizeof(got));
+    nxacct_verify_cancel();
+    return rc;
+}
+
+int nxacct_verify(const char *name, const char *password, size_t password_len) {
+    int rc = nxacct_verify_begin(name, password, password_len);
+    while (rc == NXACCT_PENDING) rc = nxacct_verify_step(0xFFFFFFFFu);
+    return rc;
 }
 
 int nxacct_list(nxacct_info_t *out, int max, int *count) {
@@ -469,6 +516,7 @@ int nxacct_list(nxacct_info_t *out, int max, int *count) {
 
 const char *nxacct_status_str(int s) {
     switch (s) {
+        case NXACCT_PENDING:       return "pending";
         case NXACCT_OK:            return "ok";
         case NXACCT_ERR_INVALID:   return "invalid";
         case NXACCT_ERR_POLICY:    return "password policy";

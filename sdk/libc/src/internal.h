@@ -25,6 +25,9 @@ extern uint64_t __nxc_start_ms NXC_HIDDEN;  /* uptime when the program started *
 /* Sets errno from a negative result of file syscall num (NXSYS_*) and
  * returns -1; returns rc unchanged when rc >= 0. */
 long __nxc_file_ret(long rc, int num) NXC_HIDDEN;
+/* 1 when file syscalls return -errno only and rmdir takes directories only
+ * (files: nxsys_unlink); 0 on kernels before dup and unlink */
+int __nxc_errno_abi(void) NXC_HIDDEN;
 /* Sets errno = -rc for a negative -errno result and returns -1 */
 long __nxc_sys_ret(long rc) NXC_HIDDEN;
 

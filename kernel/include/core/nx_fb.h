@@ -28,7 +28,37 @@ typedef struct {
 /* nx_abi_info_t.flags: fb.flip_rects is available */
 #define NX_ABI_FLAG_FB_RECTS    0x0004u
 
+/* nx_abi_info_t.flags: only system processes reach the screen, the cursor
+ * and the global input queue. For any other process fb.map, fb.flip,
+ * fb.flip_rects, input.poll, input.register, cursor.set and nxgame.* are
+ * -EPERM, fb.info reports base_addr 0, and the framebuffer is not mapped for
+ * user mode (a write to it ends the process). Apps draw and get input
+ * through the window server.
+ * Spec: docs/desktop/proposals/display-security-and-protocol-1.1.md, Part A. */
+#define NX_ABI_FLAG_DISPLAY_SECURE  0x0010u
+
 _Static_assert(sizeof(nx_fb_rect_t) == 16, "nx_fb_rect_t layout is frozen at 16 bytes");
+
+/*
+ * cursor.image (syscall 168, system processes only; NXGPU G3.3, spec:
+ * docs/desktop/proposals/virtio-gpu-display.md, "G3.3 amendment"):
+ *   int cursor.image(const uint32_t *pixels, uint32_t size, uint32_t hot)
+ * Gives the hardware cursor the caller's picture: width x height
+ * premultiplied 0xAARRGGBB words, row by row. 0 = the hardware cursor shows
+ * it (stop drawing your own); -ENODEV (or -ENOSYS on an older kernel) = no
+ * hardware cursor, keep drawing your own. pixels == 0 returns to the
+ * kernel arrow.
+ */
+#define NX_CURSOR_MAX_DIM           64u
+#define NX_CURSOR_SIZE(w, h)        ((uint32_t)(w) | ((uint32_t)(h) << 16))
+#define NX_CURSOR_HOT(x, y)         ((uint32_t)(x) | ((uint32_t)(y) << 16))
+
+/* cursor.set (128) returns this, instead of 0, to the process whose
+ * cursor.image picture is gone (the display fell back): draw your own
+ * cursor again. It keeps doing so until that process calls cursor.image
+ * again (a new picture, or pixels == 0). Every other caller gets 0.
+ * Other cursor.image results (-EPERM, -EINVAL, -EFAULT, -EIO): see the spec. */
+#define NX_CURSOR_SOFTWARE          1
 
 /*
  * Clip r to a screen of sw x sh pixels. Pure arithmetic in 64 bits, so no

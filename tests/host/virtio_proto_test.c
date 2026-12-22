@@ -550,6 +550,82 @@ static void test_2d_mutations(void) {
     virtio_gpu_bbox_add(NULL, 0, 0, 1, 1);      /* must not crash */
 }
 
+/* ============ G3.3 cursor ============ */
+
+static void test_cursor_encode(void) {
+    uint8_t b[128];
+    CHECK(sizeof(virtio_gpu_update_cursor_t) == 56);
+    CHECK(sizeof(virtio_gpu_cursor_pos_t) == 16);
+
+    /* RESOURCE_CREATE_2D with a format */
+    memset(b, 0xCC, sizeof(b));
+    CHECK(virtio_gpu_encode_resource_create_2d_format(b, sizeof(b), 2, VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM, 64, 64) == 40);
+    virtio_gpu_resource_create_2d_t *c = (virtio_gpu_resource_create_2d_t *)b;
+    CHECK(c->hdr.type == VIRTIO_GPU_CMD_RESOURCE_CREATE_2D && c->hdr.flags == 0 && c->hdr.fence_id == 0);
+    CHECK(c->resource_id == 2 && c->format == 1 && c->width == 64 && c->height == 64);
+    CHECK(virtio_gpu_encode_resource_create_2d_format(b, sizeof(b), 2, VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM, 64, 64) == 40);
+    CHECK(c->format == 2);
+    CHECK(virtio_gpu_encode_resource_create_2d_format(b, sizeof(b), 2, 0, 64, 64) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d_format(b, sizeof(b), 2, 3, 64, 64) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d_format(b, sizeof(b), 2, 67, 64, 64) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d_format(b, sizeof(b), 0, 1, 64, 64) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d_format(b, 39, 2, 1, 64, 64) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d_format(NULL, sizeof(b), 2, 1, 64, 64) == 0);
+    CHECK(virtio_gpu_encode_resource_create_2d_format(b, sizeof(b), 2, 1, 0, 64) == 0);
+    /* The old encoder still says B8G8R8X8 */
+    CHECK(virtio_gpu_encode_resource_create_2d(b, sizeof(b), 1, 1280, 800) == 40 && c->format == 2);
+
+    /* UPDATE_CURSOR / MOVE_CURSOR */
+    memset(b, 0xCC, sizeof(b));
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_UPDATE_CURSOR, 0, 640, 400, 2, 4, 3) == 56);
+    virtio_gpu_update_cursor_t *u = (virtio_gpu_update_cursor_t *)b;
+    CHECK(u->hdr.type == 0x0300 && u->hdr.flags == 0 && u->hdr.fence_id == 0 && u->hdr.ctx_id == 0);
+    CHECK(u->pos.scanout_id == 0 && u->pos.x == 640 && u->pos.y == 400 && u->pos.padding == 0);
+    CHECK(u->resource_id == 2 && u->hot_x == 4 && u->hot_y == 3 && u->padding == 0);
+    CHECK(b[56] == 0xCC);                       /* nothing written past the request */
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_MOVE_CURSOR, 1, 0, 0, 2, 0, 0) == 56);
+    CHECK(u->hdr.type == 0x0301 && u->pos.scanout_id == 1 && u->resource_id == 2);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_UPDATE_CURSOR, 0, 1, 1, 0, 0, 0) == 56);
+    CHECK(u->resource_id == 0);                 /* hide */
+    /* Limits, at the boundary */
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_MOVE_CURSOR, 0, 16384, 16384, 2, 63, 63) == 56);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_MOVE_CURSOR, 0, 16385, 0, 2, 0, 0) == 0);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_MOVE_CURSOR, 0, 0, 16385, 2, 0, 0) == 0);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_UPDATE_CURSOR, 0, 0, 0, 2, 64, 0) == 0);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_UPDATE_CURSOR, 0, 0, 0, 2, 0, 64) == 0);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_UPDATE_CURSOR, 15, 0, 0, 2, 0, 0) == 56);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_UPDATE_CURSOR, 16, 0, 0, 2, 0, 0) == 0);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), 0x0302, 0, 0, 0, 2, 0, 0) == 0);
+    CHECK(virtio_gpu_encode_cursor(b, sizeof(b), VIRTIO_GPU_CMD_RESOURCE_FLUSH, 0, 0, 0, 2, 0, 0) == 0);
+    CHECK(virtio_gpu_encode_cursor(b, 55, VIRTIO_GPU_CMD_MOVE_CURSOR, 0, 0, 0, 2, 0, 0) == 0);
+    CHECK(virtio_gpu_encode_cursor(NULL, sizeof(b), VIRTIO_GPU_CMD_MOVE_CURSOR, 0, 0, 0, 2, 0, 0) == 0);
+}
+
+/* The cursor queue: the device returns the buffer with nothing written
+ * (QEMU), or hostile lengths and ids */
+static void test_cursor_ring(void) {
+    virtq_t vq;
+    fake_dev_t d = {0, 0};
+    CHECK(virtq_init(&vq, g_qmem, 16) == VIRTIO_OK);
+    uint32_t lens[] = {0, 64, 65};
+    int expect[] = {1, 1, VIRTIO_E_USED_LEN};
+    for (int i = 0; i < 3; i++) {
+        uint32_t n = virtio_gpu_encode_cursor(g_req, sizeof(g_req), VIRTIO_GPU_CMD_MOVE_CURSOR, 0, 10, 20, 2, 0, 0);
+        CHECK(n == 56);
+        CHECK(virtq_submit(&vq, (uint64_t)(uintptr_t)g_req, n, (uint64_t)(uintptr_t)g_resp, 64) == VIRTIO_OK);
+        uint16_t head; uint8_t *rq, *rs; uint32_t rql, rsl;
+        CHECK(fake_take(&vq, &d, &head, &rq, &rql, &rs, &rsl) == 1);
+        CHECK(rql == 56 && rsl == 64 && ((virtio_gpu_update_cursor_t *)rq)->pos.y == 20);
+        fake_complete(&vq, &d, head, lens[i], 1);
+        uint32_t got = 99;
+        CHECK(virtq_poll(&vq, &got) == expect[i]);
+        if (expect[i] == 1) CHECK(got == lens[i]);
+    }
+    /* After the refused completion the request is still in flight: the
+     * driver treats that as a failure and falls back; a new submit is busy */
+    CHECK(virtq_submit(&vq, (uint64_t)(uintptr_t)g_req, 56, (uint64_t)(uintptr_t)g_resp, 64) == VIRTIO_E_BUSY);
+}
+
 int main(void) {
     test_caps();
     test_features();
@@ -563,6 +639,8 @@ int main(void) {
     test_2d_bbox();
     test_2d_ring();
     test_2d_mutations();
+    test_cursor_encode();
+    test_cursor_ring();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     printf("RESULT: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

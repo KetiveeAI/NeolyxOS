@@ -178,6 +178,31 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* 7. The roots NeolyxOS ships (config/root-store), when run from
+     *    lib/nxtls as "make test" does: every block is either loaded or
+     *    skipped for a known reason, and nearly all load. */
+    {
+        FILE *f = fopen("../../config/root-store/mozilla-roots.pem", "rb");
+        CHECK(f != NULL, "config/root-store/mozilla-roots.pem not found (run from lib/nxtls)");
+        if (f) {
+            static uint8_t buf[512 * 1024];     /* NXH_ROOTS_FILE_MAX */
+            size_t n = fread(buf, 1, sizeof(buf), f);
+            fclose(f);
+            size_t blocks = 0;
+            static const char mark[] = "-----BEGIN CERTIFICATE-----";
+            for (size_t i = 0; i + sizeof(mark) - 1 <= n; i++)
+                if (memcmp(buf + i, mark, sizeof(mark) - 1) == 0) blocks++;
+            static nxt_x509_cert many[256];     /* NXH_ROOTS_MAX */
+            int r = nxt_roots_load(buf, n, many, 256, &rep);
+            printf("  shipped roots: %zu in the file, %d loaded, %zu skipped (first error %d)\n",
+                   blocks, r, rep.skipped, rep.first_error);
+            CHECK(n < sizeof(buf), "shipped roots do not fit NXH_ROOTS_FILE_MAX");
+            CHECK(r > 100 && rep.dropped == 0, "shipped roots: %d loaded, %zu dropped", r, rep.dropped);
+            CHECK((size_t)r + rep.skipped == blocks, "shipped roots: %d + %zu != %zu", r, rep.skipped, blocks);
+            CHECK(rep.skipped <= 8, "shipped roots: %zu skipped", rep.skipped);
+        }
+    }
+
     printf("[crypto_roots_test] %d checks: %s\n", g_checks, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
 }

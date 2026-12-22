@@ -166,6 +166,7 @@ static const shortcut_entry_t g_shortcuts[] = {
     {"NX", "App Drawer"},
     {"NX + Space", "Anveshan Search"},
     {"NX + Tab", "Switch Windows"},
+    {"NX + L", "Lock Screen"},
     {"Caps Lock", "Toggle Caps Lock"},
     {"Num Lock", "Toggle Num Lock"},
     {"Ctrl + C", "Copy"},

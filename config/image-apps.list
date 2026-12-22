@@ -62,12 +62,28 @@ tests/userland/nxvideodemo   nxvideodemo /apps/nxvideodemo
 # --- S3: anonymous memory (mmap/munmap) ---
 tests/userland/mmaptest    mmaptest    /apps/mmaptest
 
+# --- S3: processes (uname, sys.stats, proc.list, proc.info, proc.kill, proc.setprio) ---
+tests/userland/proctest    proctest    /apps/proctest
+
 # --- S5: the userspace shell; Terminal runs it on a PTY (desktop/shell/views/shell_view.c) ---
 tests/userland/nxsh          nxsh        /bin/nxsh
 tests/userland/ptytest       ptytest     /apps/ptytest
+tests/userland/nxfiles       bin/ls      /bin/ls
+tests/userland/nxfiles       bin/cat     /bin/cat
+tests/userland/nxfiles       bin/cp      /bin/cp
+tests/userland/nxfiles       bin/mv      /bin/mv
+tests/userland/nxfiles       bin/rm      /bin/rm
+tests/userland/nxfiles       bin/mkdir   /bin/mkdir
+tests/userland/nxfiles       bin/rmdir   /bin/rmdir
 
 # --- S9: file written before Shut Down / Restart is intact after the next boot ---
 tests/userland/powertest     powertest   /apps/powertest
 
 # --- S7: app packages (the Installer asks the desktop to install .nxpkg files) ---
 desktop/apps/Installer.app   bin/installer   /apps/Installer
+
+# --- S1: only system processes reach the screen, the cursor and global input ---
+tests/userland/sectest       sectest     /apps/sectest
+
+# --- FAT: a 300 KB file is written to the system disk, read back and deleted, twice ---
+tests/userland/bigwrite      bigwrite    /apps/bigwrite

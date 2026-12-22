@@ -132,6 +132,12 @@ typedef struct {
     uint32_t root_cluster;      /* Root cluster (FAT32) */
     uint32_t num_fats;          /* FAT copies kept in step on writes */
     
+    /* Free space, kept in step by fat_set_entry(). Every cluster below
+     * free_hint is in use, so allocation starts there. */
+    uint32_t free_hint;         /* 0 = not known yet, start at cluster 2 */
+    uint32_t free_count;        /* valid when free_known */
+    int free_known;             /* the FAT has been counted once */
+    
     char volume_label[12];
     
     vfs_node_t *root;
@@ -177,7 +183,7 @@ int fat_write_cluster(fat_mount_t *fat, uint32_t cluster, const void *buffer);
 uint32_t fat_get_next_cluster(fat_mount_t *fat, uint32_t cluster);
 
 /**
- * Allocate a free cluster.
+ * Allocate a free cluster. 0 when the disk is full or fails (logged).
  */
 uint32_t fat_alloc_cluster(fat_mount_t *fat);
 

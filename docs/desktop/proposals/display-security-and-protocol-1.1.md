@@ -12,10 +12,17 @@
 > numbers are still reserved and unchanged. Where this document says 1.1 or
 > 1.2 for Part B, read 1.3.
 
-Status: **proposal, needs the project owner's sign-off** (Beta ABI batch,
-decision D2 in the beta plan). Nothing here is implemented yet.
+Status: **Part A (A1 to A6) approved by the project owner on 2026-12-22 and
+implemented**: owner decisions 1 (supervisor-only framebuffer mapping) and 2
+(`fb.map` returns 1 instead of an address), as written. **Part B: B1 (cursor
+shapes) and B2 (text clipboard, with decision 3: active window and recent
+input only) approved for the beta on 2026-12-22, not implemented yet. B3
+(translucent content and the opaque region, decision 4) is deferred until
+after the beta.**
 Stream: S1, window server, input and display security.
-Audited against `main` at 18512d2 (2026-11-01).
+Audited against `main` at 18512d2 (2026-11-01). Part A was audited again at
+1381f85 (2026-12-22); see "Part A as implemented". The "Why" section
+describes the state before Part A.
 
 This document asks for two things:
 
@@ -31,7 +38,8 @@ registry blocks (125-126, 129, 158-167) unused for now.
 **ABI flag: 0x0010**, `NX_ABI_FLAG_DISPLAY_SECURE`, defined in
 `kernel/include/core/nx_fb.h`. It is set only after `net.if_list` has moved
 off 0x0010 (S10 and N are moving it to 0x0020); until then S1 does not set it.
-**ABI minor:** goes to 1.5 with the batch (S10 bumps it).
+**ABI minor:** goes to 1.5 with the batch (S10 bumps it). It is still 1.4 with
+Part A in: apps test the flag, not the minor.
 
 ## Why
 
@@ -167,6 +175,39 @@ A normal (non-system) process:
 The serial log must show each refusal once and the fault. The desktop must
 still draw, take keyboard and mouse input, and run `wintest`, `nxwtest` and
 `nxuitest` unchanged.
+
+### Part A as implemented (2026-12-22)
+
+Second audit, against `main` at 1381f85:
+
+- **Callers.** Only the desktop makes these calls: `nxui.c` (`fb.info`,
+  `fb.flip`, `fb.flip_rects`, `cursor.set`), `desktop_shell.c` (`input.poll`,
+  `input.register`), `main.c` and `views/settings_sysinfo.c` (`fb.info`). The
+  separate apps (Files, Notes, Task Manager, Calculator, Installer) make none.
+  nxlibc has wrappers (`nxsys_fb_map` and others) that nothing on the image
+  uses for the screen. The dead direct-framebuffer path and the `fb.map` call
+  in `nxui.c` were already gone.
+- **Prerequisites hold.** `nxtask_kdrv_suspend` no longer touches
+  `PROC_FLAG_SYSTEM`; `NX_ABI_FLAG_NET` is 0x0020; `spawn` and `spawn_ex`
+  cannot pass `PROC_FLAG_SYSTEM`.
+- **Other routes to the screen, all closed.** A child gets a fresh address
+  space from the kernel's template, so it inherits no mapping. The identity
+  map's 2 MB pages and the virtio-gpu frame memory are supervisor-only. `mmap`
+  and shared memory hand out only pages from the page allocator. Syscall
+  buffers are checked against the caller's own window. Ring 3 has no port I/O.
+
+Differences from the text above:
+
+- The boot check walks the kernel page tables over the whole framebuffer. The
+  ABI flag is set only when that check passes, so the flag cannot claim more
+  than the mapping gives.
+- `fb.map` still returns `-ENODEV` to a system process while virtio-gpu is the
+  active display (owner decision 2026-11-30, `virtio-gpu-display.md`). An app
+  gets `-EPERM` on both display paths.
+- The kernel no longer tells an app the framebuffer address, so `sectest`
+  reads it from the saved boot log (`\EFI\NEOLYX\boot.log`) or takes it as an
+  argument. It also covers all ten `nxgame.*` calls, bad arguments, reads of
+  the framebuffer, and `input.poll` in a loop while keys and mouse move.
 
 ## Part B: window protocol 1.2 (was 1.1)
 
@@ -345,6 +386,9 @@ After sign-off:
 7. `[ABI]` `BUF_ATTACH_EX`, `WIN_SET_OPAQUE`, culling by region.
 
 ## Decisions for the owner
+
+Decisions 1, 2 and 3: **approved, 2026-12-22**. Decision 4: **deferred until
+after the beta** (2026-12-22).
 
 1. **Part A as written**, including the supervisor-only framebuffer mapping
    (memory layout). Recommended: yes. Without A1, A2 is only a speed bump,
