@@ -167,3 +167,45 @@ void nxh_platform_neolyx(nxh_platform *plat, nxh_neolyx *ctx) {
     plat->unix_time = nx_unix;
     plat->random = nx_random;
 }
+
+/* ============ Root certificates ============ */
+
+int nxh_neolyx_load_roots(nxh_neolyx *ctx, uint8_t *buf, size_t buf_cap,
+                          nxt_x509_cert *certs, size_t max_certs,
+                          nxt_trust_store *store, nxt_roots_report *report) {
+    if (report) report->loaded = report->skipped = report->dropped = 0;
+    if (report) report->first_error = 0;
+    if (!store) return NXH_ERR_ARG;
+    store->anchors = 0;
+    store->count = 0;
+    if (!ctx || !buf || !certs || buf_cap == 0 || max_certs == 0) return NXH_ERR_ARG;
+    ctx->last_errno = 0;
+
+    long fd = nxsys_open(NXH_ROOTS_PATH, NXSYS_O_RDONLY, 0);
+    if (fd < 0) {
+        ctx->last_errno = nxsys_file_errno(fd, NXSYS_OPEN);
+        return NXH_ERR_NO_ROOTS;
+    }
+    size_t len = 0;
+    int rc = NXH_OK;
+    for (;;) {
+        /* A full buffer means the file may go on: never use part of it */
+        if (len == buf_cap) { rc = NXH_ERR_ARG; break; }
+        long r = nxsys_read((int)fd, buf + len, buf_cap - len);
+        if (r == 0) break;
+        if (r < 0 || (size_t)r > buf_cap - len) {
+            ctx->last_errno = r < 0 ? nxsys_file_errno(r, NXSYS_READ) : 0;
+            rc = NXH_ERR_IO;
+            break;
+        }
+        len += (size_t)r;
+    }
+    (void)nxsys_close((int)fd);
+    if (rc != NXH_OK) return rc;
+
+    int n = nxt_roots_load(buf, len, certs, max_certs, report);
+    if (n <= 0) return NXH_ERR_NO_ROOTS;
+    store->anchors = certs;
+    store->count = (size_t)n;
+    return NXH_OK;
+}

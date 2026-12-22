@@ -3,9 +3,9 @@
  *
  * Turns a root CA file into the parsed anchors nxt_trust_store needs.
  * The file may hold PEM blocks ("-----BEGIN CERTIFICATE-----", the format
- * of the Mozilla/CCADB bundle) or DER certificates back to back. Which
- * root list NeolyxOS ships is owner decision D5; this code only reads
- * the file the caller gives it.
+ * of the Mozilla/CCADB bundle) or DER certificates back to back. The root
+ * list NeolyxOS ships is config/root-store (owner decision D5); this code
+ * only parses the bytes the caller gives it.
  *
  * Freestanding like the rest of nxtls: no allocation, no I/O. PEM is
  * decoded in place, so the buffer is modified and must stay alive (and
