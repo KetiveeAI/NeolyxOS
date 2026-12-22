@@ -17,16 +17,26 @@
  *   2. The folder name is the manifest "name" plus ".app". A name that
  *      starts with '.', ends with '.' or ' ', or is longer than
  *      NXINSTALL_NAME_MAX is refused.
- *   3. Every file is written into a hidden staging folder
- *      <root>/.staging-<name>.app (a leftover one from an interrupted
- *      install is removed first).
- *   4. If <root>/<name>.app exists, its manifest.npa must carry the same
- *      bundle_id; otherwise the package is refused (one app can never
- *      replace another that happens to share its name). The old bundle is
- *      renamed to <root>/.previous-<name>.app.
- *   5. The staging folder is renamed to <root>/<name>.app. If that fails
- *      the previous bundle is renamed back.
- *   6. The previous bundle is removed.
+ *   3. What an interrupted install of the same app left is repaired
+ *      (nxinstall_recover does the same for every app at each start).
+ *   4. Every file is written into a hidden staging folder
+ *      <root>/.staging-<name>.app, and the volume is flushed.
+ *   5. If <root>/<name>.app exists, its manifest.npa must carry the same
+ *      bundle_id; otherwise the package is refused before step 4 (one app
+ *      can never replace another that happens to share its name). The old
+ *      bundle is renamed to <root>/.previous-<name>.app and flushed.
+ *   6. The staging folder is renamed to <root>/<name>.app and flushed. If
+ *      either fails the new bundle is taken out and the previous one
+ *      renamed back.
+ *   7. The previous bundle is removed.
+ *
+ * Power cuts: <name>.app only ever names a whole, flushed bundle, and
+ * after a cut at any point nxinstall_recover() finds the old version, the
+ * new version or no app. It needs these rules from the volume: rename
+ * leaves the old name, the new name or both, never neither; flush puts
+ * everything before it on the media. The kernel's FAT driver keeps them
+ * (kernel/src/fs/fat.c, tests/host/install_powercut_test.c); NXFS has not
+ * been checked and is not a volume apps are installed on.
  *
  * Every refusal, failure and success is reported through fs->log as one
  * line ("nxinstall: ..."), which the caller appends to its install log.
@@ -50,6 +60,7 @@
 #define NXINSTALL_PATH_MAX   512     /* any path the engine builds, with NUL */
 #define NXINSTALL_NAME_MAX   63      /* bundle folder name without ".app" */
 #define NXINSTALL_LOG_MAX    384     /* one log line, with NUL */
+#define NXINSTALL_RECOVER_MAX 256    /* leftovers handled in one nxinstall_recover */
 #define NXINSTALL_MANIFEST_READ_MAX NXPKG_MAX_MANIFEST
 
 typedef enum {
@@ -78,7 +89,8 @@ typedef struct {
     int (*kind)(void *ctx, const char *path);
     /* Create one folder; its parent exists. An existing folder is an error. */
     int (*mkdir)(void *ctx, const char *path);
-    /* Create @path (must not exist) with exactly these bytes, durably.
+    /* Create @path (must not exist) with exactly these bytes. They need not
+     * be on the media until flush. A partial file is removed on failure.
      * @executable is 1 for the program. */
     int (*write_file)(void *ctx, const char *path, const uint8_t *data,
                       uint32_t size, int executable);
@@ -87,8 +99,21 @@ typedef struct {
     long (*read_file)(void *ctx, const char *path, uint8_t *buf, uint32_t cap);
     /* Rename within one volume; @to must not exist */
     int (*rename)(void *ctx, const char *from, const char *to);
-    /* Remove a file or a whole folder tree. A missing path is success. */
+    /* Remove a file or a whole folder tree. A missing path is success.
+     * After a rename that was cut half way two names can share one folder:
+     * then only this name may go, not the content. On NeolyxOS that means
+     * trying rmdir first and emptying the folder only when the kernel
+     * answers "not empty". */
     int (*remove_tree)(void *ctx, const char *path);
+    /* Put everything written to the volume of @path (an existing file or
+     * folder) on the media, names and drive write cache included */
+    int (*flush)(void *ctx, const char *path);
+    /* Find an entry of folder @dir whose name starts with @prefix, after
+     * passing over @skip such entries. 1 = its name is in @name (capacity
+     * @cap; a name that does not fit is passed over), 0 = no more, < 0 =
+     * error. */
+    int (*find)(void *ctx, const char *dir, const char *prefix, uint32_t skip,
+                char *name, uint32_t cap);
     /* One line for the install log (no newline). May be NULL. */
     void (*log)(void *ctx, const char *line);
 } nxinstall_fs_t;
@@ -97,6 +122,9 @@ typedef struct {
     nxmanifest_t manifest;               /* valid when the package passed step 1 */
     char bundle_path[NXINSTALL_PATH_MAX]; /* <root>/<name>.app on success */
     int replaced;                         /* 1 when an older copy was replaced */
+    int changed;                          /* 1 when the installed apps may differ from before:
+                                           * always on success; on failure only when
+                                           * the swap could not be undone */
     uint32_t file_count;
     uint32_t total_size;                  /* package size in bytes */
     char signer[NXSIGN_NAME_MAX];         /* name of the trusted key that signed it */
@@ -118,6 +146,20 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
                                      const nxsign_key_t *keys, size_t key_count,
                                      const nxinstall_fs_t *fs, uint8_t *scratch,
                                      nxinstall_result_t *out, char *error);
+
+/**
+ * nxinstall_recover - Repair what interrupted installs left in @root: the
+ * previous copy is put back when the app itself is missing, and staging
+ * folders and spare copies are removed. Call it once at start, before
+ * anything lists or runs the apps in @root. Every step is logged.
+ * @root, @fs, @scratch: as for nxinstall_package
+ * @repaired: optional, number of apps repaired
+ * @failed:   optional, number of problems left (tried again next time)
+ * Returns NXINSTALL_OK, NXINSTALL_ERR_ARG or NXINSTALL_ERR_IO (something
+ * is left; the bundles that are whole can still be used).
+ */
+nxinstall_status_t nxinstall_recover(const char *root, const nxinstall_fs_t *fs, uint8_t *scratch,
+                                     uint32_t *repaired, uint32_t *failed);
 
 /**
  * nxinstall_name_ok - Whether a manifest name can be a bundle folder name.

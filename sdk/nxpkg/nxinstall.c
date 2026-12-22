@@ -165,6 +165,201 @@ static int write_staging(ctx_t *c, const nxpkg_t *pkg, const char *staging) {
     return 0;
 }
 
+/* ============ Leftovers of an interrupted install ============ */
+
+#define STAGING_PREFIX   ".staging-"
+#define PREVIOUS_PREFIX  ".previous-"
+
+typedef struct {
+    const char *root;
+    char final[NXINSTALL_PATH_MAX];      /* <root>/<name>.app */
+    char staging[NXINSTALL_PATH_MAX];
+    char previous[NXINSTALL_PATH_MAX];
+} paths_t;
+
+/* @name_app is the bundle folder name with ".app". Returns 0 or -1. */
+static int make_paths(paths_t *p, const char *root, const char *name_app) {
+    p->root = root;
+    return (s_join3(p->final, sizeof(p->final), root, "/", name_app) != 0 ||
+            s_join3(p->staging, sizeof(p->staging), root, "/" STAGING_PREFIX, name_app) != 0 ||
+            s_join3(p->previous, sizeof(p->previous), root, "/" PREVIOUS_PREFIX, name_app) != 0) ? -1 : 0;
+}
+
+static int fs_ok(const nxinstall_fs_t *fs) {
+    return fs && fs->kind && fs->mkdir && fs->write_file && fs->read_file &&
+           fs->rename && fs->remove_tree && fs->flush && fs->find;
+}
+
+/* Read the manifest of the bundle at @bundle. 1 = valid, 0 = not. */
+static int read_manifest(const nxinstall_fs_t *fs, const char *bundle, uint8_t *scratch, nxmanifest_t *m) {
+    char path[NXINSTALL_PATH_MAX];
+    if (s_join3(path, sizeof(path), bundle, "/", NXPKG_MANIFEST_NAME) != 0) return 0;
+    long n = fs->read_file(fs->ctx, path, scratch, NXINSTALL_MANIFEST_READ_MAX);
+    return n > 0 && nxmanifest_parse((const char *)scratch, (size_t)n, m, NULL) == NXMANIFEST_OK;
+}
+
+/*
+ * Bring one app back to a whole state. The order of nxinstall_package
+ * leaves only these cases, whatever step it was cut at:
+ *
+ *   final   previous  meaning                              action
+ *   there   any       final is whole (a bundle gets that   remove the others
+ *                     name only by a rename of a flushed
+ *                     folder)
+ *   absent  there     cut between the two renames          previous -> final
+ *   absent  absent    a first install was cut              remove staging
+ *
+ * A cut inside a rename can leave both names on one folder. remove_tree
+ * must then drop only the name (see nxinstall_fs_t).
+ *
+ * The staging folder goes first and nothing is logged before the end: on
+ * FAT the half-written files in it may use clusters the disk still lists as
+ * free, so nothing may be written until they are gone.
+ *
+ * Returns 1 when something was repaired, 0 when there was nothing to do,
+ * -1 on a failure (reported; nothing that may be the only good copy is
+ * removed).
+ */
+static int recover_one(ctx_t *c, const paths_t *p, uint8_t *scratch) {
+    const nxinstall_fs_t *fs = c->fs;
+    int kf = fs->kind(fs->ctx, p->final);
+    int ks = fs->kind(fs->ctx, p->staging);
+    int kp = fs->kind(fs->ctx, p->previous);
+    if (kf < 0 || ks < 0 || kp < 0) {
+        report(c, 1, "cannot look for an interrupted install of ", p->final, NULL, NULL);
+        return -1;
+    }
+    if (ks == NXINSTALL_KIND_NONE && kp == NXINSTALL_KIND_NONE) return 0;
+
+    /* A failure here must not stop the previous copy from coming back */
+    int staging_left = ks != NXINSTALL_KIND_NONE && fs->remove_tree(fs->ctx, p->staging) != 0;
+
+    int restored = 0;
+    if (kp != NXINSTALL_KIND_NONE) {
+        nxmanifest_t m;
+        if (kf != NXINSTALL_KIND_NONE) {
+            if (!read_manifest(fs, p->final, scratch, &m)) {
+                /* Not something this engine leaves; the previous copy may be
+                 * the only good one, so keep both */
+                report(c, 1, p->final, " has no valid manifest; its previous copy is kept at ", p->previous, NULL);
+                return -1;
+            }
+        } else if (read_manifest(fs, p->previous, scratch, &m)) {
+            /* fs->rename refuses an existing target, so a final that kind()
+             * wrongly called missing is never overwritten */
+            if (fs->rename(fs->ctx, p->previous, p->final) != 0) {
+                report(c, 1, "cannot put the previous copy back: ", p->previous, NULL, NULL);
+                return -1;
+            }
+            restored = 1;
+        } else {
+            /* Without a manifest it is a half-removed copy (step 7 of
+             * nxinstall_package). With one that cannot be read it may be a
+             * good copy on a failing disk: keep it. */
+            char mp[NXINSTALL_PATH_MAX];
+            if (s_join3(mp, sizeof(mp), p->previous, "/", NXPKG_MANIFEST_NAME) != 0 ||
+                fs->kind(fs->ctx, mp) != NXINSTALL_KIND_NONE) {
+                report(c, 1, "cannot read the previous copy, kept at ", p->previous, NULL, NULL);
+                return -1;
+            }
+        }
+        if (!restored && fs->remove_tree(fs->ctx, p->previous) != 0) {
+            report(c, 1, "cannot remove an old previous copy ", p->previous, NULL, NULL);
+            return -1;
+        }
+    }
+    if (fs->flush(fs->ctx, p->root) != 0) {
+        report(c, 1, "the disk could not save the cleanup of ", p->final, NULL, NULL);
+        return -1;
+    }
+    if (staging_left) {
+        report(c, 1, "cannot remove an old staging folder ", p->staging, NULL, NULL);
+        return -1;
+    }
+    report(c, 0, "cleaned up an interrupted install of ", p->final,
+           restored ? "; the previous version was put back" : NULL, NULL);
+    return 1;
+}
+
+nxinstall_status_t nxinstall_recover(const char *root, const nxinstall_fs_t *fs, uint8_t *scratch,
+                                     uint32_t *repaired, uint32_t *failed) {
+    if (repaired) *repaired = 0;
+    if (failed) *failed = 0;
+    if (!fs_ok(fs) || !scratch || !root_ok(root)) return NXINSTALL_ERR_ARG;
+    ctx_t c = { fs, NULL };
+    int k = fs->kind(fs->ctx, root);
+    if (k == NXINSTALL_KIND_NONE) return NXINSTALL_OK;
+    if (k != NXINSTALL_KIND_DIR) {
+        report(&c, 0, "cannot look for interrupted installs in ", root, NULL, NULL);
+        if (failed) *failed = 1;
+        return NXINSTALL_ERR_IO;
+    }
+
+    static const char *const prefixes[2] = { PREVIOUS_PREFIX, STAGING_PREFIX };
+    int bad = 0;
+    for (int i = 0; i < 2; i++) {
+        uint32_t skip = 0;                 /* entries that could not be handled */
+        for (uint32_t round = 0; round < NXINSTALL_RECOVER_MAX; round++) {
+            char entry[NXINSTALL_NAME_MAX + 32];
+            int r = fs->find(fs->ctx, root, prefixes[i], skip, entry, (uint32_t)sizeof(entry));
+            if (r == 0) break;
+            if (r < 0) {
+                report(&c, 0, "cannot list ", root, NULL, NULL);
+                if (failed) (*failed)++;
+                bad = 1;
+                break;
+            }
+            /* "<prefix><name>.app" with a name this engine would use */
+            char name[NXINSTALL_NAME_MAX + 32];
+            paths_t p;
+            size_t plen = s_len(prefixes[i]);
+            size_t n = s_len(entry);
+            int ok = n > plen + 4 && s_eq(entry + n - 4, ".app") &&
+                     s_join3(name, sizeof(name), entry + plen, "", "") == 0;
+            if (ok) {
+                name[n - plen - 4] = '\0';
+                ok = nxinstall_name_ok(name) && make_paths(&p, root, entry + plen) == 0;
+            }
+            if (!ok) {                     /* not ours: leave it alone */
+                skip++;
+                continue;
+            }
+            if (recover_one(&c, &p, scratch) > 0) {
+                if (repaired) (*repaired)++;
+            } else {
+                if (failed) (*failed)++;
+                bad = 1;
+                skip++;
+            }
+        }
+    }
+    return bad ? NXINSTALL_ERR_IO : NXINSTALL_OK;
+}
+
+/*
+ * Undo the swap after a failure. @moved_old: the old copy is at
+ * p->previous; @moved_new: the new copy is at p->final. Returns 1 when the
+ * app is as it was before the install, 0 when it is not (reported; the next
+ * start repairs it).
+ */
+static int undo_swap(ctx_t *c, const paths_t *p, int moved_old, int moved_new) {
+    const nxinstall_fs_t *fs = c->fs;
+    int ok = 1;
+    if (moved_new && fs->rename(fs->ctx, p->final, p->staging) != 0) ok = 0;
+    /* On a failing disk a rename can report an error and still have added
+     * the new name, so look instead of trusting the results */
+    if (ok && fs->kind(fs->ctx, p->final) != NXINSTALL_KIND_NONE) ok = 0;
+    if (ok && moved_old && fs->rename(fs->ctx, p->previous, p->final) != 0) ok = 0;
+    if (!ok) {
+        report(c, 0, "could not undo the install of ", p->final, "; the next start repairs it", NULL);
+        return 0;
+    }
+    if (fs->remove_tree(fs->ctx, p->staging) != 0) {
+        report(c, 0, "warning: could not remove ", p->staging, "; the next start removes it", NULL);
+    }
+    return 1;
+}
+
 /* ============ Main entry ============ */
 
 nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char *root,
@@ -172,10 +367,7 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
                                      const nxinstall_fs_t *fs, uint8_t *scratch,
                                      nxinstall_result_t *out, char *error) {
     if (error) error[0] = '\0';
-    if (!fs || !fs->kind || !fs->mkdir || !fs->write_file || !fs->read_file ||
-        !fs->rename || !fs->remove_tree || !out || !scratch) {
-        return NXINSTALL_ERR_ARG;
-    }
+    if (!fs_ok(fs) || !out || !scratch) return NXINSTALL_ERR_ARG;
     ctx_t c = { fs, error };
     for (size_t i = 0; i < sizeof(*out); i++) ((uint8_t *)out)[i] = 0;
 
@@ -209,12 +401,11 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
         report(&c, 1, "refused: the app name cannot be a folder name: ", m->name, NULL, NULL);
         return NXINSTALL_ERR_NAME;
     }
-    char final_path[NXINSTALL_PATH_MAX], staging[NXINSTALL_PATH_MAX], previous[NXINSTALL_PATH_MAX];
+    paths_t p;
+    const char *final_path = p.final;
     char name_app[NXINSTALL_NAME_MAX + 8];
     if (s_join3(name_app, sizeof(name_app), m->name, ".app", "") != 0 ||
-        s_join3(final_path, sizeof(final_path), root, "/", name_app) != 0 ||
-        s_join3(staging, sizeof(staging), root, "/.staging-", name_app) != 0 ||
-        s_join3(previous, sizeof(previous), root, "/.previous-", name_app) != 0) {
+        make_paths(&p, root, name_app) != 0) {
         report(&c, 1, "refused: install path too long for ", m->name, NULL, NULL);
         return NXINSTALL_ERR_NAME;
     }
@@ -231,7 +422,11 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
         return NXINSTALL_ERR_IO;
     }
 
-    /* 4 (checked early, before writing): an existing bundle must be this app */
+    /* 3. Repair what an interrupted install of this app left, so that
+     * below only a whole bundle can be at final_path */
+    if (recover_one(&c, &p, scratch) < 0) return NXINSTALL_ERR_IO;
+
+    /* 5 (checked early, before writing): an existing bundle must be this app */
     k = fs->kind(fs->ctx, final_path);
     if (k < 0) {
         report(&c, 1, "cannot look at ", final_path, NULL, NULL);
@@ -243,13 +438,8 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
         return NXINSTALL_ERR_CONFLICT;
     }
     if (k == NXINSTALL_KIND_DIR) {
-        char mpath[NXINSTALL_PATH_MAX];
         nxmanifest_t old;
-        long n = -1;
-        if (s_join3(mpath, sizeof(mpath), final_path, "/", NXPKG_MANIFEST_NAME) == 0) {
-            n = fs->read_file(fs->ctx, mpath, scratch, NXINSTALL_MANIFEST_READ_MAX);
-        }
-        if (n <= 0 || nxmanifest_parse((const char *)scratch, (size_t)n, &old, NULL) != NXMANIFEST_OK) {
+        if (!read_manifest(fs, final_path, scratch, &old)) {
             report(&c, 1, "refused: ", final_path, " exists and has no valid manifest", NULL);
             return NXINSTALL_ERR_CONFLICT;
         }
@@ -260,42 +450,60 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
         replacing = 1;
     }
 
-    /* Leftovers of an interrupted install */
-    if (fs->remove_tree(fs->ctx, staging) != 0) {
-        report(&c, 1, "cannot remove an old staging folder ", staging, NULL, NULL);
+    /* 4. Write everything into the staging folder, then flush: the folder
+     * must be whole on the disk before it can get the app's name */
+    if (write_staging(&c, &pkg, p.staging) != 0) {
+        fs->remove_tree(fs->ctx, p.staging);
         return NXINSTALL_ERR_IO;
     }
-    if (fs->kind(fs->ctx, previous) != NXINSTALL_KIND_NONE && fs->remove_tree(fs->ctx, previous) != 0) {
-        report(&c, 1, "cannot remove an old previous copy ", previous, NULL, NULL);
-        return NXINSTALL_ERR_IO;
-    }
-
-    /* 3. Write everything into the staging folder */
-    if (write_staging(&c, &pkg, staging) != 0) {
-        fs->remove_tree(fs->ctx, staging);
+    if (fs->flush(fs->ctx, p.staging) != 0) {
+        report(&c, 1, "the disk could not save the files of ", m->name, NULL, NULL);
+        fs->remove_tree(fs->ctx, p.staging);
         return NXINSTALL_ERR_IO;
     }
 
-    /* 4-5. Swap it in */
-    if (replacing && fs->rename(fs->ctx, final_path, previous) != 0) {
-        report(&c, 1, "cannot move the installed copy aside: ", final_path, NULL, NULL);
-        fs->remove_tree(fs->ctx, staging);
-        return NXINSTALL_ERR_IO;
-    }
-    if (fs->rename(fs->ctx, staging, final_path) != 0) {
-        report(&c, 1, "cannot move the new copy into place: ", final_path, NULL, NULL);
-        if (replacing && fs->rename(fs->ctx, previous, final_path) != 0) {
-            report(&c, 0, "could not restore the previous copy; it is at ", previous, NULL, NULL);
+    /* 5. Move the old copy aside. Flushed before the next rename, so the
+     * disk never holds the new name without the old one being out of the way */
+    if (replacing) {
+        if (fs->rename(fs->ctx, final_path, p.previous) != 0) {
+            report(&c, 1, "cannot move the installed copy aside: ", final_path, NULL, NULL);
+            fs->remove_tree(fs->ctx, p.staging);
+            return NXINSTALL_ERR_IO;
         }
-        fs->remove_tree(fs->ctx, staging);
+        if (fs->flush(fs->ctx, p.previous) != 0) {
+            report(&c, 1, "the disk could not save moving the installed copy aside: ", final_path, NULL, NULL);
+            out->changed = !undo_swap(&c, &p, 1, 0);
+            return NXINSTALL_ERR_IO;
+        }
+    }
+
+    /* 6. Move the new copy in. The flush is the point where the install is done */
+    if (fs->rename(fs->ctx, p.staging, final_path) != 0) {
+        report(&c, 1, "cannot move the new copy into place: ", final_path, NULL, NULL);
+        out->changed = !undo_swap(&c, &p, replacing, 0);
+        return NXINSTALL_ERR_IO;
+    }
+    if (fs->flush(fs->ctx, final_path) != 0) {
+        report(&c, 1, "the disk could not save the installed app: ", final_path, NULL, NULL);
+        out->changed = !undo_swap(&c, &p, replacing, 1);
         return NXINSTALL_ERR_IO;
     }
 
-    /* 6. The old copy is no longer needed */
-    if (replacing && fs->remove_tree(fs->ctx, previous) != 0) {
-        report(&c, 0, "warning: could not remove ", previous, NULL, NULL);
+    /* 7. The old copy is no longer needed. The new one is safely on the
+     * disk, so a failure here is a warning; the next start tries again.
+     * Its manifest goes first: a half-removed copy must never look whole. */
+    if (replacing) {
+        char old_manifest[NXINSTALL_PATH_MAX];
+        if (s_join3(old_manifest, sizeof(old_manifest), p.previous, "/", NXPKG_MANIFEST_NAME) != 0 ||
+            fs->remove_tree(fs->ctx, old_manifest) != 0 ||
+            fs->remove_tree(fs->ctx, p.previous) != 0) {
+            report(&c, 0, "warning: could not remove ", p.previous, "; the next start removes it", NULL);
+        } else if (fs->flush(fs->ctx, root) != 0) {
+            report(&c, 0, "warning: the disk could not save the removal of ", p.previous, NULL, NULL);
+        }
     }
 
+    out->changed = 1;
     out->replaced = replacing;
     s_join3(out->bundle_path, sizeof(out->bundle_path), final_path, "", "");
     char files[11], bytes[11];

@@ -23,7 +23,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S4 | nxlibc, the NeolyxOS C library | In progress | | #86 | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
 | S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY; next: file commands (`ls`, `cat`, `cp`), history and arrow keys |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66, #93 (nxhttp) | root store on the image (D5) | Update channel for the shipped roots; revocation checks |
-| S7 | Signed packages and app store | In progress | | packages: signing, install, Installer | Store client; flush installs with `nx_fsync` (merged in #87) |
+| S7 | Signed packages and app store | In progress | #89 | installs survive a power cut | Store client: owner decisions in `docs/desktop/proposals/store-client.md` (separate PR), then the code |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository |
 | S9 | Platform and boot | In progress | #50 | #87 | RAM above 4 GB, from-scratch loader; shutdown and flush in review |
 | S10 | Release, CI and integration | In progress | #51, #59, #60, #66 | | Fix the flaky wintest crash check (ops #29, this refresh's PR); record a low-end VM run (`scripts/regression.sh`, profile `low`) |
