@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxbus_check_test nxconfig_test
+KNOWN=(acpi_power_test ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxconfig_test
        nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_damage_test nxsec_test nxsh_parse_test nxvideo_avi_test nxvideo_codec_test
        nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
 
@@ -150,6 +150,18 @@ run_test nxvideo_convert_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -I
     nxvideo/src/convert/convert.c nxvideo/src/core/util.c nxvideo/src/core/init.c -lm
 run_test nxvideo_player_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -Inxvideo/src tests/host/nxvideo_player_test.c \
     nxvideo/src/core/*.c nxvideo/src/formats/*.c nxvideo/src/codecs/*.c nxvideo/src/convert/*.c -lm
+# NXAudio (nxaudio/): decoders, mixer, output; fixtures in tests/host/data/nxaudio
+run_test nxaudio_flac_test -- -std=c11 -O1 -Wall -Wextra -Inxaudio/include -Inxaudio/src tests/host/nxaudio_flac_test.c \
+    nxaudio/src/core/*.c nxaudio/src/codecs/*.c nxaudio/src/dsp/*.c nxaudio/src/out/*.c -lm
+run_test nxaudio_mp3_test -- -std=c11 -O1 -Wall -Wextra -Inxaudio/include -Inxaudio/src tests/host/nxaudio_mp3_test.c \
+    nxaudio/src/core/*.c nxaudio/src/codecs/*.c nxaudio/src/dsp/*.c nxaudio/src/out/*.c -lm
+run_test nxaudio_mixer_test -- -std=c11 -O1 -Wall -Wextra -Inxaudio/include -Inxaudio/src tests/host/nxaudio_mixer_test.c \
+    nxaudio/src/core/*.c nxaudio/src/codecs/*.c nxaudio/src/dsp/*.c nxaudio/src/out/*.c -lm
+run_test nxaudio_hostile_test -- -std=c11 -O1 -Wall -Wextra -Inxaudio/include -Inxaudio/src tests/host/nxaudio_hostile_test.c \
+    nxaudio/src/core/*.c nxaudio/src/codecs/*.c nxaudio/src/dsp/*.c nxaudio/src/out/*.c -lm
+run_test nxaudio_video_sink_test -- -std=c11 -O1 -Wall -Wextra -Inxaudio/include -Inxaudio/src -Inxvideo/include -Inxvideo/src \
+    tests/host/nxaudio_video_sink_test.c nxaudio/src/core/*.c nxaudio/src/codecs/*.c nxaudio/src/dsp/*.c nxaudio/src/out/*.c \
+    nxaudio/src/sink/*.c nxvideo/src/core/*.c nxvideo/src/formats/*.c nxvideo/src/codecs/*.c nxvideo/src/convert/*.c -lm
 run_test nxw_check_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxw_check_test.c
 run_test nxwindow_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -Isdk/nxwindow \
     -Idesktop/include -Ikernel/include/core tests/host/nxwindow_test.c
