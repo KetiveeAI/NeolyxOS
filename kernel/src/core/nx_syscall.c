@@ -12,6 +12,7 @@
 #include "core/process.h"
 #include "core/nx_ipc.h"
 #include "core/nx_fb.h"
+#include "core/nx_display.h"
 #include "core/nx_mem.h"
 #include "core/nx_net.h"
 #include "core/nx_random.h"
@@ -72,6 +73,7 @@ int64_t sys_abi_query_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3,
     info.flags = NX_ABI_FLAG_IPC;
     if (addrspace_shared_ok()) info.flags |= NX_ABI_FLAG_SHM;
     if (g_framebuffer_addr) info.flags |= NX_ABI_FLAG_FB_RECTS;   /* fb.flip_rects (148) */
+    if (nx_display_secure()) info.flags |= NX_ABI_FLAG_DISPLAY_SECURE;   /* checked at boot */
     info.flags |= NX_ABI_FLAG_MEMCLASS;   /* proc.set_class, mem.* (153-156) */
     info.flags |= NX_ABI_FLAG_NET;        /* net.if_list (133); with the Beta ABI batch
                                            * also sock.setopt, sock.poll, net.resolve */

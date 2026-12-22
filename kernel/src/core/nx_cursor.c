@@ -25,6 +25,7 @@
 
 #include "core/nx_cursor.h"
 #include "core/cursor_image.h"
+#include "core/nx_display.h"
 #include "core/nx_fb.h"
 #include "core/process.h"
 #include "core/syscall.h"
@@ -132,10 +133,11 @@ int nx_cursor_software_box(uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y
     return 1;
 }
 
-/* int cursor.set(int x, int y, int visible): 0, or NX_CURSOR_SOFTWARE once a
- * cursor.image picture was lost to a fallback */
+/* int cursor.set(int x, int y, int visible), system processes only: 0, or
+ * NX_CURSOR_SOFTWARE once a cursor.image picture was lost to a fallback */
 int64_t sys_cursor_set_impl(uint64_t x, uint64_t y, uint64_t visible, uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_CURSOR_SET) != 0) return -EPERM;
     g_cursor_x = (int32_t)x;
     g_cursor_y = (int32_t)y;
     g_cursor_visible = visible ? 1 : 0;

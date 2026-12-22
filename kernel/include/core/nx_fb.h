@@ -28,6 +28,15 @@ typedef struct {
 /* nx_abi_info_t.flags: fb.flip_rects is available */
 #define NX_ABI_FLAG_FB_RECTS    0x0004u
 
+/* nx_abi_info_t.flags: only system processes reach the screen, the cursor
+ * and the global input queue. For any other process fb.map, fb.flip,
+ * fb.flip_rects, input.poll, input.register, cursor.set and nxgame.* are
+ * -EPERM, fb.info reports base_addr 0, and the framebuffer is not mapped for
+ * user mode (a write to it ends the process). Apps draw and get input
+ * through the window server.
+ * Spec: docs/desktop/proposals/display-security-and-protocol-1.1.md, Part A. */
+#define NX_ABI_FLAG_DISPLAY_SECURE  0x0010u
+
 _Static_assert(sizeof(nx_fb_rect_t) == 16, "nx_fb_rect_t layout is frozen at 16 bytes");
 
 /*

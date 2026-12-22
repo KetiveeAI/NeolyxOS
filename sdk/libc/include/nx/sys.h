@@ -9,8 +9,8 @@
  *   - Every function returns what the kernel returned: >= 0 on success, a
  *     negative error number (-ENOENT, ...) on failure. errno is NOT set;
  *     the ISO C layer (stdio, stdlib, ...) does that.
- *   - Calls that return an address (brk, fb.map, shm.map) return it as a
- *     long; negative values are errors.
+ *   - Calls that return an address (brk, shm.map) return it as a long;
+ *     negative values are errors.
  *   - A syscall the running kernel does not have returns -ENOSYS. Feature
  *     groups added after ABI 1.0 are announced by a flag in
  *     nxsys_abi_info_t.flags (NXSYS_ABI_FLAG_*); test the flag with
@@ -438,7 +438,7 @@ typedef struct {
 #define NXSYS_CURSOR_HOT(x, y)   ((uint32_t)(x) | ((uint32_t)(y) << 16))
 #define NXSYS_CURSOR_SOFTWARE    1
 
-long nxsys_fb_map(nxsys_fb_info_t *info);        /* address of the framebuffer */
+long nxsys_fb_map(nxsys_fb_info_t *info);        /* system processes only; returns 1, no address */
 long nxsys_fb_info(nxsys_fb_info_t *info);
 long nxsys_fb_flip(const void *backbuffer);
 long nxsys_input_poll(nxsys_input_event_t *events, uint32_t max);

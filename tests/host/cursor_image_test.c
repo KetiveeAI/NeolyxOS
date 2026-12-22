@@ -24,6 +24,7 @@
 
 #include "core/cursor_image.h"
 #include "core/nx_cursor.h"
+#include "core/nx_display.h"
 #include "core/nx_fb.h"
 #include "core/process.h"
 #include "core/syscall.h"
@@ -51,6 +52,13 @@ void serial_putc(char c) { (void)c; }
 static process_t g_proc;
 static int g_no_proc;
 process_t *process_current(void) { return g_no_proc ? 0 : &g_proc; }
+
+/* The rule of core/nx_fb.c, without its log and audit entry */
+int nx_display_require_system(uint32_t num) {
+    (void)num;
+    process_t *proc = process_current();
+    return (proc && (proc->flags & PROC_FLAG_SYSTEM)) ? 0 : -EPERM;
+}
 
 static const void *g_bad_ptr;      /* syscall_validate_ptr refuses this one */
 int syscall_validate_ptr(const void *ptr, size_t size, int write) {
@@ -276,6 +284,17 @@ static void test_privilege(void) {
     CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(32, 32), 0, 0, 0) == -EPERM);
     g_no_proc = 0;
     CHECK(fk.targets == before && fk.defines == 0);      /* nothing reached the driver */
+
+    /* cursor.set too: refused, and the pointer stays where the desktop put it */
+    uint32_t x0, y0, x1, y1;
+    g_proc.flags = PROC_FLAG_SYSTEM;
+    CHECK(sys_cursor_set_impl(20, 30, 1, 0, 0) == 0);
+    g_proc.flags = 0;
+    CHECK(sys_cursor_set_impl(90, 90, 0, 0, 0) == -EPERM);
+    g_no_proc = 1;
+    CHECK(sys_cursor_set_impl(90, 90, 0, 0, 0) == -EPERM);
+    g_no_proc = 0;
+    CHECK(nx_cursor_software_box(&x0, &y0, &x1, &y1) == 1 && x0 == 20 && y0 == 30);
 }
 
 static void test_arrow_hw(void) {
