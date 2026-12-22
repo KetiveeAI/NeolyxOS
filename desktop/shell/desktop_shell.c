@@ -45,6 +45,7 @@
 #include "../include/nxpath_relay.h"
 #include "../include/nxconfig.h"
 #include "../include/setup_assistant.h"
+#include "../include/lock_screen.h"
 #include "../include/overview.h"
 #include "../include/stage.h"
 #include "../include/switcher.h"
@@ -1712,6 +1713,50 @@ static int frame_tick(void) {
     return wm_snapshot_service(nxui_canvas()) > 0;
 }
 
+/* Cursor: where it was drawn and where it is now */
+static void damage_cursor(void) {
+    if (nxui_hw_cursor()) return;       /* the hardware cursor shows it */
+    if (g_desktop.mouse_x == g_cursor_drawn_x && g_desktop.mouse_y == g_cursor_drawn_y) return;
+    if (g_cursor_drawn_x != CURSOR_NOT_DRAWN) {
+        nxc_irect_t o = nxui_cursor_bounds(g_cursor_drawn_x, g_cursor_drawn_y);
+        damage_rect(o.x, o.y, o.w, o.h);
+    }
+    nxc_irect_t n = nxui_cursor_bounds(g_desktop.mouse_x, g_desktop.mouse_y);
+    damage_rect(n.x, n.y, n.w, n.h);
+}
+
+/* While locked only the lock screen is drawn: its own changes, the minute
+ * and the cursor. What the windows below changed is dropped here; unlocking
+ * redraws everything. */
+static void lock_collect_damage(void) {
+    uint32_t hh, mm, ss, dd, mo, yy, wd;
+    nxc_irect_t r;
+    nxs_damage_clear(&g_damage);
+    clock_tick();
+    current_time(&hh, &mm, &ss, &dd, &mo, &yy, &wd);
+    uint32_t minute_key = ((yy * 13u + mo) * 32u + dd) * 1440u + hh * 60u + mm;
+    int d = lock_screen_damage(&r);
+    if (d == 2 || g_force_full || minute_key != g_seen_minute) nxs_damage_add_full(&g_damage);
+    else if (d == 1) damage_rect(r.x, r.y, r.w, r.h);
+    g_force_full = 0;
+    g_seen_minute = minute_key;
+    damage_cursor();
+}
+
+static void render_lock_screen(nxc_canvas_t *frame) {
+    uint32_t hh, mm, ss, dd, mo, yy, wd;
+    current_time(&hh, &mm, &ss, &dd, &mo, &yy, &wd);
+    char hm[8], date[48];
+    char dbuf[3] = { (char)('0' + (dd / 10) % 10), (char)('0' + dd % 10), '\0' };
+    fmt_hhmm(hm, hh, mm);
+    int pos = str_app(date, 0, sizeof(date), day_names_full[wd % 7]);
+    pos = str_app(date, pos, sizeof(date), ", ");
+    pos = str_app(date, pos, sizeof(date), dd >= 10 ? dbuf : dbuf + 1);
+    pos = str_app(date, pos, sizeof(date), " ");
+    (void)str_app(date, pos, sizeof(date), month_names_full[(mo - 1) % 12]);
+    lock_screen_render(frame, hm, date);
+}
+
 /* Everything that changed since the last tick, into g_damage. */
 static void frame_collect_damage(int had_input, int snapshot_drawn) {
     uint64_t now = pit_get_ticks();
@@ -1776,17 +1821,7 @@ static void frame_collect_damage(int had_input, int snapshot_drawn) {
         }
     }
 
-    /* Cursor: where it was drawn and where it is now (nothing to redraw
-     * while the hardware cursor shows it) */
-    if (!nxui_hw_cursor() &&
-        (g_desktop.mouse_x != g_cursor_drawn_x || g_desktop.mouse_y != g_cursor_drawn_y)) {
-        if (g_cursor_drawn_x != CURSOR_NOT_DRAWN) {
-            nxc_irect_t o = nxui_cursor_bounds(g_cursor_drawn_x, g_cursor_drawn_y);
-            damage_rect(o.x, o.y, o.w, o.h);
-        }
-        nxc_irect_t n = nxui_cursor_bounds(g_desktop.mouse_x, g_desktop.mouse_y);
-        damage_rect(n.x, n.y, n.w, n.h);
-    }
+    damage_cursor();
 }
 
 /* Night Mode blue-light filter on the current pass (last step before the
@@ -1826,6 +1861,14 @@ static void frame_draw(int first_pass) {
     nxc_canvas_t *frame = nxui_canvas();
     float dt = nxui_frame_dt();
     PF_MARK(PF_BG);
+
+    /* Locked: nothing else is drawn, so nothing can show through */
+    if (lock_screen_is_active()) {
+        render_lock_screen(frame);
+        night_mode_pass();
+        PF_MARK(PF_OVERLAYS);
+        return;
+    }
 
     /* Below the windows: skipped where this pass cannot show them (pass
      * culling above). Components without fixed bounds are skipped only
@@ -2082,14 +2125,17 @@ static void render_desktop_tick(int had_input) {
     tick_no++;
     g_fs.ticks++;
 
-    int snapshot_drawn = frame_tick();
-    /* Hardware cursor: one small kernel command when the pointer moved. If
-     * it has just gone, the old frame has no cursor: draw it in this one. */
+    int locked = lock_screen_is_active();       /* the desktop below stands still */
+    int snapshot_drawn = locked ? 0 : frame_tick();
+    /* Hardware cursor, on the lock screen too: one small kernel command when
+     * the pointer moved. If it has just gone, the old frame has no cursor:
+     * draw it in this one. */
     if (nxui_cursor_update(g_desktop.mouse_x, g_desktop.mouse_y)) {
         g_cursor_drawn_x = CURSOR_NOT_DRAWN;
         g_cursor_drawn_y = CURSOR_NOT_DRAWN;
     }
-    frame_collect_damage(had_input, snapshot_drawn);
+    if (locked) lock_collect_damage();
+    else frame_collect_damage(had_input, snapshot_drawn);
 
     int drew = 0;
     if (nxs_damage_empty(&g_damage)) {
@@ -2729,7 +2775,7 @@ extern int sprefs_get_bool(const char *sec, const char *key, int def);
  */
 /* A shell overlay covers the windows (pointer input is not theirs). */
 static int shell_overlay_open(void) {
-    return setup_assistant_active() || app_drawer_is_open() || app_install_active() || switcher_active() ||
+    return lock_screen_is_active() || setup_assistant_active() || app_drawer_is_open() || app_install_active() || switcher_active() ||
            overview_active() || menubar_is_open() || anveshan_is_active() ||
            control_center_is_visible() || notification_center_is_visible();
 }
@@ -3001,6 +3047,9 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
     uint8_t prev_buttons = g_desktop.mouse_buttons;
     g_desktop.mouse_buttons = buttons;
     
+    /* The lock screen owns all input while active */
+    if (lock_screen_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) return;
+
     /* First-run Setup Assistant owns all input while active */
     if (setup_assistant_active()) {
         setup_assistant_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons);
@@ -3234,6 +3283,38 @@ void nx_key_tick(void) {
             serial_puts("[KBD] NX key held 500ms, showing help overlay\n");
         }
     }
+}
+
+/* ============ Locking ============ */
+
+static int g_lock_request = 0;      /* 1: asked for (menu, NX+L); 2: inactivity */
+static uint64_t g_last_input_ms = 0;
+
+/*
+ * Lock the screen when asked (between input events, so nothing typed after
+ * the shortcut reaches an app) or after the inactivity time set in System
+ * Settings > Passwords. A held button is let go first, which ends drags and
+ * gives the app under it its release; modifier keys are forgotten, because
+ * their releases go to the lock screen.
+ */
+static void desktop_lock_service(void) {
+    uint64_t now = nx_gettime();
+    uint64_t idle_ms = (uint64_t)nxpw_policy()->auto_lock_minutes * 60000u;
+    if (!g_lock_request && idle_ms > 0 && now - g_last_input_ms >= idle_ms) g_lock_request = 2;
+    if (!g_lock_request) return;
+    int asked = g_lock_request == 1;
+    g_lock_request = 0;
+    g_last_input_ms = now;
+    if (lock_screen_is_active() || setup_assistant_active()) return;
+    if (g_desktop.mouse_buttons) desktop_handle_mouse(0, 0, 0);
+    if (lock_screen_lock() != 0) {
+        if (asked) theme_osd_show_message("Can't lock", "This computer has no account password.");
+        return;
+    }
+    if (g_nx_help_shown) keyboard_osd_help_hide();
+    if (switcher_open_now()) switcher_cancel();
+    g_nx_key_held = g_nx_help_shown = g_nx_down = 0;
+    g_shift_down = g_ctrl_down = g_alt_down = 0;
 }
 
 int desktop_launch_app(const char *name);   /* defined below */
@@ -3662,6 +3743,9 @@ static void desktop_menu_action(int menu, int action) {
         case MENUBAR_SYS_SHUTDOWN:
             power_dialog_open(0);
             break;
+        case MENUBAR_SYS_LOCK:
+            g_lock_request = 1;
+            break;
         default:
             serial_puts("[MENU] action not wired yet\n");
             break;
@@ -3723,6 +3807,12 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
         return;
     }
 #endif
+    /* Caps Lock is followed everywhere, so its state is right after the lock
+     * screen or Setup took the key */
+    static int caps_lock_on = 0;
+    if (scancode == 0x3A && pressed) caps_lock_on = !caps_lock_on;
+    /* The lock screen owns all input while active */
+    if (lock_screen_handle_key(scancode, pressed, g_key_ascii, caps_lock_on)) return;
     /* First-run Setup Assistant owns all input while active */
     if (setup_assistant_active()) {
         setup_assistant_handle_key(scancode, pressed, g_key_ascii);
@@ -3766,12 +3856,8 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
         g_nx_key_held = 0;   /* release of NX must not open the drawer */
         return;
     }
-    /* Track Caps Lock state */
-    static int caps_lock_on = 0;
-    
-    /* Caps Lock key (scancode 0x3A) - toggle and show OSD */
+    /* Caps Lock key (scancode 0x3A) - show OSD (toggled above) */
     if (scancode == 0x3A && pressed) {
-        caps_lock_on = !caps_lock_on;
         keyboard_osd_caps_lock(caps_lock_on);
         return;
     }
@@ -3866,6 +3952,9 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
                 break;
             case 0x11:  /* W: close */
                 if (fw) window_close(fw);
+                break;
+            case 0x26:  /* L: lock the screen */
+                g_lock_request = 1;
                 break;
             case 0x1F:  /* S: Stage */
                 stage_toggle();
@@ -4017,6 +4106,9 @@ int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pit
 
     /* App policy before the window server, which enforces part of it. */
     desktop_policy_init();
+
+    /* Sign-in when there is an account (after the password rules load) */
+    lock_screen_init();
 
     /* Window server: apps open windows through port "nx.display". A failure
      * is logged by nxserver_init; the shell keeps running without it. */
@@ -4212,6 +4304,7 @@ void desktop_run(void) {
     uint32_t input_count = 0;
     int had_input = 0;              /* input since the last frame tick */
     uint64_t next_tick = pit_get_ticks() + FRAME_TICK_MS;
+    g_last_input_ms = nx_gettime();
     
     while (g_desktop.running) {
         /* Poll ALL input events */
@@ -4222,6 +4315,7 @@ void desktop_run(void) {
         while (nx_input_poll(&event) > 0) {
             had_input = 1;
             input_count++;
+            g_last_input_ms = nx_gettime();
             
             if (event.type == INPUT_TYPE_MOUSE_MOVE || event.type == INPUT_TYPE_MOUSE_BUTTON) {
                 /* Mouse event */
@@ -4244,7 +4338,20 @@ void desktop_run(void) {
                 /* Keyboard event */
                 g_key_ascii = (char)event.keyboard.ascii;
                 desktop_handle_key(event.keyboard.scancode, event.keyboard.pressed);
+                if (lock_screen_is_active()) {      /* a password character */
+                    g_key_ascii = 0;
+                    nxpw_wipe(&event, sizeof(event));
+                }
             }
+            if (g_lock_request) desktop_lock_service();
+        }
+        desktop_lock_service();
+        if (lock_screen_poll()) {
+            /* Unlocked: the session is this account's; show the desktop */
+            if (nxrelay_set_user(lock_screen_user()) != NXRELAY_OK)
+                serial_puts("[DESKTOP] WARNING: account name not usable as a home folder name\n");
+            g_last_input_ms = nx_gettime();
+            shell_activity();
         }
         
         /* Process pending events from event bus */
@@ -4280,6 +4387,7 @@ void desktop_run(void) {
         now = pit_get_ticks();
         uint32_t wait_ms = next_tick > now ? (uint32_t)(next_tick - now) : 0;
         if (wait_ms > FRAME_TICK_MS) wait_ms = FRAME_TICK_MS;
+        if (lock_screen_busy()) wait_ms = 0;       /* a password check runs in the loop */
         if (wait_ms > 0 && nxserver_wait(wait_ms) < 0) nx_sleep(wait_ms);
     }
     
