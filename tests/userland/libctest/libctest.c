@@ -379,9 +379,7 @@ static void test_syscalls(char *self) {
         CHECK(nxsys_proc_setprio((uint32_t)child, NXSYS_PRIO_LOW) == 0);
         CHECK(nxsys_proc_kill((uint32_t)child, NXSYS_PROC_KILL_KILL, 1) == -EINVAL);
         CHECK(nxsys_proc_kill((uint32_t)child, NXSYS_PROC_KILL_KILL, 0) == 0);
-        /* wait_ex, not wait: the kernel's wait (9) sleeps forever when the
-         * child was already ended by proc.kill */
-        CHECK(nxsys_call(NXSYS_WAIT_EX, child, (long)(uintptr_t)&status, 0, 0, 0) == child && status == 137);
+        CHECK(nxsys_wait(child, &status) == child && status == 137);
     }
     section("syscalls", f0);
 }

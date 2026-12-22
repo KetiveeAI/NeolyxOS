@@ -11,7 +11,8 @@
  * Checks: each FAT sector is read once per search, the search starts at the
  * first cluster that may be free, a full disk and a failed read are
  * different errors, no used cluster is taken, and freed ones, also below the
- * last allocation, are used again.
+ * last allocation, are used again. Reads and writes go on from where the last
+ * call ended, and never from a place that a truncate or delete made stale.
  *
  * Copyright (c) 2026 KetiveeAI
  */
@@ -58,9 +59,9 @@ static uint32_t bad_read = NONE, bad_write = NONE;
 
 int ahci_read(int port, uint64_t sector, uint32_t count, void *buffer) {
     (void)port;
-    if (count != 1 || sector >= SECTORS || sector == bad_read) return -1;
-    if (sector >= RESERVED && sector < RESERVED + FAT_SIZE) fat_reads++;
-    memcpy(buffer, disk[sector], 512);
+    if (count == 0 || sector + count > SECTORS || (bad_read >= sector && bad_read < sector + count)) return -1;
+    for (uint64_t s = sector; s < sector + count; s++) if (s >= RESERVED && s < RESERVED + FAT_SIZE) fat_reads++;
+    memcpy(buffer, disk[sector], count * 512u);
     return 0;
 }
 int ahci_write(int port, uint64_t sector, uint32_t count, const void *buffer) {
@@ -95,6 +96,9 @@ static void volume(uint32_t used_to) {
     bpb->bpb.total_sectors_32 = SECTORS;
     bpb->fat_size_32 = FAT_SIZE;
     bpb->root_cluster = 2;
+    bpb->fs_info = 1;
+    disk[1][0] = 0x41615252; disk[1][121] = 0x61417272; disk[1][127] = 0xAA550000;
+    disk[1][122] = 12345;               /* wrong until the first sync */
     memcpy(b + 82, "FAT32   ", 8);
     b[510] = 0x55; b[511] = 0xAA;
     put(0, 0x0FFFFFF8);
@@ -221,11 +225,106 @@ static void test_big_file(void) {
     CHECK(taken == 600 && clobbered == 0, "%u clusters taken, %u used ones changed", taken, clobbered);
 }
 
+/* One FAT read per call plus what a new cluster costs, not one per cluster
+ * before it (ops #613) */
+static void test_chain_place(void) {
+    enum { SIZE = 1024 * 1024, CALL = 4096, CALLS = SIZE / CALL };
+    static uint8_t data[SIZE], back[SIZE];
+    for (uint32_t i = 0; i < SIZE; i++) data[i] = (uint8_t)(i ^ (i >> 8) * 31u ^ (i >> 16) * 7u);
+    volume(1000);
+    vfs_node_t *a = new_file("a.bin"), *b = new_file("b.bin");
+
+    /* Two files written in turn, as by two programs: their chains interleave */
+    int ok = 1;
+    fat_reads = 0;
+    for (uint32_t p = 0; p < SIZE; p += CALL) {
+        if (a->ops->write(a, data + p, p, CALL) != CALL) ok = 0;
+        if (b->ops->write(b, data + SIZE - CALL - p, p, CALL) != CALL) ok = 0;
+    }
+    CHECK(ok, "a 4 KB write is short");
+    CHECK(fat_reads < 2 * CALLS * 8 * 5, "2 x 1 MB in 4 KB writes read %u FAT sectors", fat_reads);
+
+    fat_reads = 0;
+    for (uint32_t p = 0; p < SIZE; p += CALL) if (a->ops->read(a, back + p, p, CALL) != CALL) ok = 0;
+    CHECK(ok && memcmp(data, back, SIZE) == 0, "1 MB read back in 4 KB calls differs");
+    CHECK(fat_reads <= CALLS * 8, "1 MB in 4 KB reads read %u FAT sectors", fat_reads);
+    for (uint32_t p = 0; p < SIZE; p += CALL) if (b->ops->read(b, back + SIZE - CALL - p, p, CALL) != CALL) ok = 0;
+    CHECK(ok && memcmp(data, back, SIZE) == 0, "the second file differs");
+
+    /* Any order, any length: the place must never lead to other data */
+    uint32_t seed = 1;
+    for (int i = 0; i < 3000 && ok; i++) {
+        seed = seed * 1103515245u + 12345u;
+        uint32_t at = (seed >> 8) % SIZE, len = (seed >> 4) % 3000 + 1;
+        if (len > SIZE - at) len = SIZE - at;
+        if (i % 3 == 0) {
+            for (uint32_t k = 0; k < len; k++) data[at + k] = (uint8_t)(seed + k);
+            ok = a->ops->write(a, data + at, at, len) == (int64_t)len;
+        } else {
+            ok = a->ops->read(a, back, at, len) == (int64_t)len && memcmp(back, data + at, len) == 0;
+        }
+    }
+    CHECK(ok, "reads and writes at random places went wrong");
+
+    /* Cut the file. The place left at 20000 is in a cluster that another file
+     * gets next: a later write past it must start again from the beginning. */
+    CHECK(a->ops->read(a, back, 20000, 10) == 10, "read before the cut");
+    CHECK(a->ops->truncate(a, 5000) == VFS_OK, "truncate failed");
+    vfs_node_t *c = new_file("c.bin");
+    static uint8_t other[100 * 1024];
+    memset(other, 0xC3, sizeof(other));
+    CHECK(c->ops->write(c, other, 0, sizeof(other)) == (int64_t)sizeof(other), "third file write");
+    CHECK(a->ops->write(a, data + 50000, 50000, 40000) == 40000, "write past the cut");
+    memset(data + 5000, 0, 45000);              /* the gap reads as zeros */
+    CHECK(a->ops->read(a, back, 0, 90000) == 90000 && memcmp(back, data, 90000) == 0, "content after the cut");
+    CHECK(c->ops->read(c, back, 0, sizeof(other)) == (int64_t)sizeof(other) && memcmp(back, other, sizeof(other)) == 0,
+          "a file that got the freed clusters was overwritten");
+
+    /* Delete: a new file may start at the same cluster */
+    uint32_t first = (uint32_t)(uintptr_t)c->private_data;
+    CHECK(mnt.root->ops->unlink(mnt.root, "c.bin") == VFS_OK, "delete failed");
+    vfs_node_t *d = new_file("d.bin");
+    CHECK(d->ops->write(d, data, 0, 700) == 700, "write to the new file");
+    CHECK((uint32_t)(uintptr_t)d->private_data == first, "the test needs the first cluster to be reused");
+    CHECK(d->ops->write(d, data + 700, 700, 60000) == 60000, "second write to the new file");
+    CHECK(d->ops->read(d, back, 0, 60700) == 60700 && memcmp(back, data, 60700) == 0, "the new file differs");
+
+    /* A FAT read error in the middle: reported, then recovered from */
+    uint32_t link = first;
+    for (int i = 0; i < 100; i++) link = entry(0, link) & 0x0FFFFFFF;
+    CHECK(d->ops->read(d, back, 0, 10) == 10, "read before the error");
+    bad_read = RESERVED + link / 128;
+    CHECK(d->ops->read(d, back, 60000, 10) == VFS_ERR_IO, "an unreadable chain was not reported");
+    bad_read = NONE;
+    CHECK(d->ops->read(d, back, 60000, 10) == 10 && memcmp(back, data + 60000, 10) == 0, "no recovery after the error");
+}
+
+/* Sync stores the free cluster count where other systems look for it */
+static void test_free_count(void) {
+    static uint8_t data[50 * 512];
+    volume(1000);
+    CHECK(fat_sync(&mnt) == VFS_OK && disk[1][122] == LAST - 1000, "free count %u after a sync", disk[1][122]);
+    vfs_node_t *f = new_file("a.bin");
+    CHECK(f->ops->write(f, data, 0, sizeof(data)) == (int64_t)sizeof(data), "write");
+    CHECK(fat_sync(&mnt) == VFS_OK && disk[1][122] == LAST - 1050, "free count %u after a write", disk[1][122]);
+    CHECK(mnt.root->ops->unlink(mnt.root, "a.bin") == VFS_OK, "delete");
+    bad_write = 1;
+    CHECK(fat_sync(&mnt) == VFS_OK, "a sync failed for the free count alone");
+    bad_write = NONE;
+    CHECK(fat_sync(&mnt) == VFS_OK && disk[1][122] == LAST - 1000, "free count %u after a delete", disk[1][122]);
+
+    volume(1000);
+    disk[1][121] = 0;                           /* not an FSInfo sector */
+    CHECK(fat_sync(&mnt) == VFS_OK && disk[1][122] == 12345, "wrote into a sector that is not FSInfo");
+}
+
 int main(void) {
     test_hint();
     test_full_reuse();
     test_errors();
     test_big_file();
+    test_chain_place();
+    test_free_count();
     printf("[FATALLOC] %d checks, %d failed\n", checks, failures);
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

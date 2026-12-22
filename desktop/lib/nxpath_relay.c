@@ -13,6 +13,7 @@
 #include "nxpath_relay.h"
 #include <stddef.h>
 #include "nxsyscall.h"
+#include "fs/log_path.h"
 
 #define RELAY_SYS_STAT     25
 #define RELAY_SYS_READDIR  30
@@ -89,8 +90,9 @@ static void relay_log(const char *msg, const char *path, int err) {
     const char *parts[3] = { "[RELAY] ", msg, path ? " path=" : "" };
     for (int p = 0; p < 3; p++)
         for (const char *s = parts[p]; *s && n < (int)sizeof(line) - 24; s++) line[n++] = *s;
+    char shown[LOG_PATH_MAX];            /* no personal file names in the log */
     if (path)
-        for (const char *s = path; *s && n < (int)sizeof(line) - 24; s++) line[n++] = *s;
+        for (const char *s = log_path_format(path, shown, (int)sizeof(shown)); *s && n < (int)sizeof(line) - 24; s++) line[n++] = *s;
     if (err) {
         const char *e = " err=";
         for (const char *s = e; *s; s++) line[n++] = *s;

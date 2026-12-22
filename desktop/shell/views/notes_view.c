@@ -49,6 +49,7 @@
 #include "nxframe.h"
 #include "nxui_cursor.h"
 #include "nxwin_proto.h"
+#include "fs/log_path.h"
 
 extern int desktop_launch_app(const char *name);
 
@@ -150,6 +151,8 @@ static int   g_cw_ready;
 
 /* ============ Small helpers ============ */
 
+/* arg must never hold note text: a file name is the note's first line, so
+ * paths and names are logged with nv_log_path(). */
 static void nv_log(const char *msg, const char *arg) {
     char line[NXRELAY_PATH_MAX + 96];
     int n = 0;
@@ -162,6 +165,11 @@ static void nv_log(const char *msg, const char *arg) {
     line[n++] = '\n';
     line[n] = '\0';
     nx_debug_print(line);
+}
+
+static void nv_log_path(const char *msg, const char *path) {
+    char shown[LOG_PATH_MAX];
+    nv_log(msg, log_path_format(path, shown, (int)sizeof(shown)));
 }
 
 static void nv_strcpy(char *d, const char *s, int cap) {
@@ -340,10 +348,10 @@ static int nv_mkdir_if_missing(const char *path) {
     if (r != NXRELAY_ERR_NOT_FOUND) return r;
     int m = nx_mkdir(path);
     if (m != 0 && !(nxrelay_stat(path, &kind, NULL) == NXRELAY_OK && kind == NXRELAY_KIND_FOLDER)) {
-        nv_log("could not create folder", path);
+        nv_log_path("could not create folder", path);
         return NXRELAY_ERR_IO;
     }
-    nv_log("created folder", path);
+    nv_log_path("created folder", path);
     return NXRELAY_OK;
 }
 
@@ -363,7 +371,7 @@ static int nv_ensure_folder(void) {
 /* Write data to path (created or truncated) and verify the size on disk. */
 static int nv_write_file(const char *path, const char *data, uint32_t len) {
     int fd = nx_open(path, O_WRONLY | O_CREAT | O_TRUNC);
-    if (fd < 0) { nv_log("open for writing failed:", path); return NXRELAY_ERR_DENIED; }
+    if (fd < 0) { nv_log_path("open for writing failed:", path); return NXRELAY_ERR_DENIED; }
     uint32_t done = 0;
     int rc = NXRELAY_OK;
     while (done < len) {
@@ -372,11 +380,11 @@ static int nv_write_file(const char *path, const char *data, uint32_t len) {
         done += (uint32_t)w;
     }
     if (nx_close(fd) < 0 && rc == NXRELAY_OK) rc = NXRELAY_ERR_IO;
-    if (rc != NXRELAY_OK) { nv_log("write failed:", path); return rc; }
+    if (rc != NXRELAY_OK) { nv_log_path("write failed:", path); return rc; }
     uint64_t size = 0;
     nxrelay_kind_t kind;
     if (nxrelay_stat(path, &kind, &size) != NXRELAY_OK || kind != NXRELAY_KIND_FILE || size != len) {
-        nv_log("size check after write failed:", path);
+        nv_log_path("size check after write failed:", path);
         return NXRELAY_ERR_IO;
     }
     return NXRELAY_OK;
@@ -865,10 +873,10 @@ static int nv_recover(const nxrelay_listing_t *l) {
         char tmp[NXRELAY_PATH_MAX], dst[NXRELAY_PATH_MAX];
         if (nxrelay_join(N.folder, nm, tmp, (int)sizeof(tmp)) != NXRELAY_OK ||
             nxrelay_join(N.folder, real, dst, (int)sizeof(dst)) != NXRELAY_OK) continue;
-        if (present) { nv_log("left an unfinished save in place (the note itself is intact):", tmp); continue; }
+        if (present) { nv_log_path("left an unfinished save in place (the note itself is intact):", tmp); continue; }
         int rc = nx_rename(tmp, dst);
-        if (rc == NX_FS_OK) { nv_log("recovered an interrupted save as", dst); fixed++; }
-        else nv_log("could not recover interrupted save:", tmp);
+        if (rc == NX_FS_OK) { nv_log_path("recovered an interrupted save as", dst); fixed++; }
+        else nv_log_path("could not recover interrupted save:", tmp);
     }
     return fixed;
 }
@@ -883,7 +891,7 @@ static void nv_refresh_list(void) {
     N.n_notes = 0;
     N.list_truncated = 0;
     if (l->status != NXRELAY_OK) {
-        if (l->status != NXRELAY_ERR_NOT_FOUND) nv_log("cannot list notes folder:", N.folder);
+        if (l->status != NXRELAY_ERR_NOT_FOUND) nv_log_path("cannot list notes folder:", N.folder);
         return;   /* missing folder: created on the first save */
     }
     /* Copy names first: reading previews must not touch the relay listing. */
@@ -963,7 +971,7 @@ static int nv_load(const char *dir, const char *name) {
         N.readonly = 1;
         nv_set_status("This file is larger than 32 KB, so it opened read-only", 1);
     }
-    nv_log("opened", path);
+    nv_log_path("opened", path);
     return 0;
 }
 
@@ -1062,7 +1070,7 @@ static int nv_save(void) {
     N.dirty = 0;
     N.save_failed = 0;
     nxrelay_invalidate(N.doc_dir);
-    nv_log("saved", dst);
+    nv_log_path("saved", dst);
     if (nv_streq(N.doc_dir, N.folder)) {
         int row = renamed ? -1 : nv_current_row();
         if (row >= 0) nv_preview_of(N.text, N.len, N.previews[row], NV_PREVIEW_MAX);
@@ -1143,7 +1151,7 @@ static void nv_trash(void) {
         nv_set_status(msg, 1);
         return;
     }
-    nv_log("moved to Recently Deleted:", dst);
+    nv_log_path("moved to Recently Deleted:", dst);
     char msg[128];
     nv_strcpy(msg, "Moved \"", (int)sizeof(msg));
     nv_strcat(msg, stem, (int)sizeof(msg));
@@ -1797,17 +1805,17 @@ int notes_view_open(uint32_t win_id) {
     N.layout_dirty = 1;
     nv_register_menus();
     if (g_pending_open[0]) {
-        if (nv_open_path(g_pending_open) != 0) nv_log("could not open", g_pending_open);
+        if (nv_open_path(g_pending_open) != 0) nv_log_path("could not open", g_pending_open);
         g_pending_open[0] = '\0';
     }
-    nv_log("opened window; notes folder", N.folder);
+    nv_log_path("opened window; notes folder", N.folder);
     return 0;
 }
 
 int notes_view_open_file(const char *path) {
     char canon[NXRELAY_PATH_MAX];
     if (!path || nxrelay_normalize(path, canon, (int)sizeof(canon)) != NXRELAY_OK) {
-        nv_log("open_file: rejected", path ? path : "(null)");
+        nv_log_path("open_file: rejected", path);
         return -1;
     }
     if (N.magic == NV_MAGIC && nv_window_open()) {
@@ -1835,13 +1843,12 @@ int notes_view_close(void) {
     if (!N.dirty || N.readonly) return 0;
     N.save_failed = 0;
     if (nv_save() == 0) {
-        nv_log("saved before closing", N.doc_name[0] ? N.doc_name : "(new note)");
+        nv_log_path("saved before closing", N.doc_name);
         return 0;
     }
     uint64_t now = nx_gettime();
     if (g_close_refused_ms && now >= g_close_refused_ms && now - g_close_refused_ms < NV_CLOSE_CONFIRM_MS) {
-        nv_log("WARNING: closing with unsaved changes (the user closed again)",
-               N.doc_name[0] ? N.doc_name : "(new note)");
+        nv_log_path("WARNING: closing with unsaved changes (the user closed again)", N.doc_name);
         return 0;
     }
     g_close_refused_ms = now;

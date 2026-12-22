@@ -9,6 +9,7 @@
  */
 
 #include "fs/fat.h"
+#include "fs/fs_log.h"
 #include "fs/nxfs.h"  /* For block_ops */
 #include "mm/kheap.h"
 
@@ -157,6 +158,48 @@ uint32_t fat_get_next_cluster(fat_mount_t *fat, uint32_t cluster) {
     uint32_t next = 0;
     if (fat_next_cluster(fat, cluster, &next) != VFS_OK) return 0;
     return next;
+}
+
+/*
+ * Remembered chain places (fat_mount_t.chain_pos). They only save reads: with
+ * none, a walk starts at the first cluster.
+ */
+static void fat_chain_forget(fat_mount_t *fat) {
+    fat_memset(fat->chain_pos, 0, sizeof(fat->chain_pos));
+}
+
+/* Remember that cluster number @index of the chain from @first is @cluster. */
+static void fat_chain_remember(fat_mount_t *fat, uint32_t first, uint32_t index, uint32_t cluster) {
+    if (first < 2 || cluster < 2) return;
+    fat_chain_pos_t *slot = NULL;
+    for (uint32_t i = 0; i < FAT_CHAIN_SLOTS; i++) {
+        if (fat->chain_pos[i].first == first) { slot = &fat->chain_pos[i]; break; }
+    }
+    if (!slot) {
+        slot = &fat->chain_pos[fat->chain_next_slot % FAT_CHAIN_SLOTS];
+        fat->chain_next_slot = (fat->chain_next_slot + 1) % FAT_CHAIN_SLOTS;
+    }
+    slot->first = first;
+    slot->index = index;
+    slot->cluster = cluster;
+}
+
+/*
+ * Where to start walking to cluster number @index of the chain from @first:
+ * the remembered place when it is not past @index, else the first cluster.
+ * Sets *cluster and returns its number in the chain.
+ */
+static uint32_t fat_chain_start(const fat_mount_t *fat, uint32_t first, uint32_t index, uint32_t *cluster) {
+    *cluster = first;
+    if (first < 2) return 0;
+    for (uint32_t i = 0; i < FAT_CHAIN_SLOTS; i++) {
+        const fat_chain_pos_t *p = &fat->chain_pos[i];
+        if (p->first == first && p->index <= index) {
+            *cluster = p->cluster;
+            return p->index;
+        }
+    }
+    return 0;
 }
 
 /*
@@ -369,6 +412,14 @@ static int fat_set_entry(fat_mount_t *fat, uint32_t cluster, uint32_t value) {
         uint32_t old = *(uint32_t *)(buf + off_in_sector);
         /* The top 4 bits of a FAT32 entry are reserved and must be kept */
         *(uint32_t *)(buf + off_in_sector) = (old & 0xF0000000) | (value & 0x0FFFFFFF);
+        /* Taking a free cluster or adding to the end of a chain moves nothing.
+         * Any other change can cut a chain: forget places before it, so that a
+         * failed write cannot leave one behind. */
+        if (c == 0) {
+            uint32_t was = old & 0x0FFFFFFF, now = value & 0x0FFFFFFF;
+            int keeps = was == FAT32_FREE || (was >= FAT32_EOC && now != FAT32_FREE);
+            if (!keeps) fat_chain_forget(fat);
+        }
         if (fat_write_sector(fat->device, sector, buf) != 0) return -1;
         
         /* Free-space bookkeeping follows the first copy, the one read back */
@@ -658,13 +709,14 @@ static int64_t fat_vfs_read(vfs_node_t *node, void *buffer, uint64_t offset, uin
     
     uint64_t bytes_read = 0;
     uint8_t *dst = (uint8_t *)buffer;
-    uint32_t cluster = first_cluster;
+    uint32_t cluster = 0;
     
     int io_error = 0;
     
-    /* Skip to starting cluster */
+    /* Skip to starting cluster, from where the last call ended if possible */
     uint32_t skip_clusters = offset / fat->bytes_per_cluster;
-    for (uint32_t i = 0; i < skip_clusters && cluster >= 2; i++) {
+    uint32_t index = fat_chain_start(fat, first_cluster, skip_clusters, &cluster);
+    for (; index < skip_clusters && cluster >= 2; index++) {
         if (fat_next_cluster(fat, cluster, &cluster) != VFS_OK) { io_error = 1; break; }
     }
     
@@ -684,11 +736,14 @@ static int64_t fat_vfs_read(vfs_node_t *node, void *buffer, uint64_t offset, uin
         bytes_read += to_copy;
         cluster_offset = 0;
         
-        if (bytes_read < size && fat_next_cluster(fat, cluster, &cluster) != VFS_OK) {
-            io_error = 1;
+        if (bytes_read < size) {
+            if (fat_next_cluster(fat, cluster, &cluster) != VFS_OK) io_error = 1;
+            index++;
         }
     }
     
+    /* cluster is 0 when the chain ended early or could not be followed */
+    fat_chain_remember(fat, first_cluster, index, cluster);
     kfree(cluster_buffer);
     if (io_error) {
         serial_puts("[FAT] ERROR: read failed (disk I/O error)\n");
@@ -724,13 +779,15 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
     }
     
     uint64_t bytes_written = 0;
-    uint32_t current_cluster = first_cluster;
+    uint32_t current_cluster = 0;
     uint64_t cluster_offset = offset % fat->bytes_per_cluster;
     int64_t result = 0;
     
-    /* Skip to starting cluster, extending the chain with zeroed clusters */
+    /* Skip to starting cluster, from where the last call ended if possible,
+     * extending the chain with zeroed clusters */
     uint32_t skip_clusters = (uint32_t)(offset / fat->bytes_per_cluster);
-    for (uint32_t i = 0; i < skip_clusters; i++) {
+    uint32_t index = fat_chain_start(fat, first_cluster, skip_clusters, &current_cluster);
+    for (; index < skip_clusters; index++) {
         uint32_t next = 0;
         if (fat_next_cluster(fat, current_cluster, &next) != VFS_OK) { result = VFS_ERR_IO; goto out; }
         if (next < 2) result = fat_alloc_linked(fat, current_cluster, cluster_buffer, &next);
@@ -764,6 +821,7 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
             if (next < 2) result = fat_alloc_linked(fat, current_cluster, cluster_buffer, &next);
             if (result != VFS_OK) break;
             current_cluster = next;
+            index++;
         }
     }
     
@@ -775,6 +833,9 @@ out:
         serial_puts("[FAT] Write error: directory entry update failed\n");
         if (result == 0) result = VFS_ERR_IO;
     }
+    /* Only once the file and its entry are complete: current_cluster is then
+     * cluster number index of the file's own chain */
+    if (result == 0) fat_chain_remember(fat, first_cluster, index, current_cluster);
     kfree(cluster_buffer);
     if (result != 0) {
         serial_puts("[FAT] ERROR: write stopped early (");
@@ -1303,14 +1364,14 @@ static int fat_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type,
         if (data_cluster >= 2) fat_free_chain(fat, data_cluster);
         kfree(buf);
         serial_puts("[FAT] Create failed: ");
-        serial_puts(name);
+        fs_log_name(name);
         serial_puts("\n");
         return rc;
     }
     
     kfree(buf);
     serial_puts(type == VFS_DIRECTORY ? "[FAT] Created directory: " : "[FAT] Created file: ");
-    serial_puts(name);
+    fs_log_name(name);
     serial_puts("\n");
     return VFS_OK;
 }
@@ -1422,13 +1483,13 @@ static int fat_vfs_unlink(vfs_node_t *parent, const char *name) {
     rc = fat_dir_erase(fat, &item.slots);
     if (rc != VFS_OK) {
         serial_puts("[FAT] Delete failed while erasing entry: ");
-        serial_puts(name);
+        fs_log_name(name);
         serial_puts("\n");
         return rc;
     }
     if (twin) {
         serial_puts("[FAT] Removed the second name an interrupted rename left: ");
-        serial_puts(name);
+        fs_log_name(name);
         serial_puts("\n");
         return VFS_OK;
     }
@@ -1444,7 +1505,7 @@ static int fat_vfs_unlink(vfs_node_t *parent, const char *name) {
         }
     }
     serial_puts("[FAT] Deleted: ");
-    serial_puts(name);
+    fs_log_name(name);
     serial_puts("\n");
     return VFS_OK;
 }
@@ -1511,7 +1572,7 @@ static int fat_vfs_rename(vfs_node_t *old_parent, const char *old_name,
             fat_dir_erase(fat, &new_slots);
             kfree(buf);
             serial_puts("[FAT] Rename failed updating '..' of: ");
-            serial_puts(old_name);
+            fs_log_name(old_name);
             serial_puts("\n");
             return rc;
         }
@@ -1526,16 +1587,16 @@ static int fat_vfs_rename(vfs_node_t *old_parent, const char *old_name,
         if (parent_moved) fat_dir_set_parent(fat, first, src_dir, buf);
         kfree(buf);
         serial_puts("[FAT] Rename failed erasing old entry: ");
-        serial_puts(old_name);
+        fs_log_name(old_name);
         serial_puts("\n");
         return rc;
     }
     
     kfree(buf);
     serial_puts("[FAT] Renamed: ");
-    serial_puts(old_name);
+    fs_log_name(old_name);
     serial_puts(" -> ");
-    serial_puts(new_name);
+    fs_log_name(new_name);
     serial_puts("\n");
     return VFS_OK;
 }
@@ -1698,6 +1759,8 @@ int fat_mount(vfs_mount_t *mount) {
     } else {
         fat->fat_type = FAT_TYPE_FAT32;
         fat->root_cluster = bpb->root_cluster;
+        /* 0 and 0xFFFF mean no FSInfo sector; it is in the reserved area */
+        if (bpb->fs_info != 0 && bpb->fs_info < bpb->bpb.reserved_sectors) fat->fsinfo_sector = bpb->fs_info;
     }
     
     /* Copy volume label */
@@ -1749,12 +1812,42 @@ int fat_unmount(vfs_mount_t *mount) {
 }
 
 /*
+ * fat_store_free_count - Write the number of free clusters to the FSInfo
+ * sector when it changed. Other systems show it as free space, and disk
+ * checkers report a wrong one. A sector without the FSInfo signatures is left
+ * alone. Returns VFS_OK, or an error (logged).
+ */
+static int fat_store_free_count(fat_mount_t *fat) {
+    if (!fat || fat->fsinfo_sector == 0 || fat->bytes_per_sector != FAT_SECTOR_SIZE) return VFS_OK;
+    
+    uint32_t info[FAT_SECTOR_SIZE / 4];
+    uint32_t free_clusters = 0;
+    int rc = fat_count_free(fat, &free_clusters);
+    if (rc == VFS_OK && fat_read_sector(fat->device, fat->fsinfo_sector, info) != 0) rc = VFS_ERR_IO;
+    if (rc == VFS_OK) {
+        /* Signatures at bytes 0, 484 and 508, the free count at 488 */
+        if (info[0] != 0x41615252 || info[121] != 0x61417272 || info[127] != 0xAA550000) {
+            serial_puts("[FAT] no valid FSInfo sector, free count not stored\n");
+            fat->fsinfo_sector = 0;
+            return VFS_OK;
+        }
+        if (info[122] == free_clusters) return VFS_OK;
+        info[122] = free_clusters;
+        if (fat_write_sector(fat->device, fat->fsinfo_sector, info) != 0) rc = VFS_ERR_IO;
+    }
+    if (rc != VFS_OK) serial_puts("[FAT] ERROR: cannot store the free cluster count\n");
+    return rc;
+}
+
+/*
  * fat_sync - Put everything written to this volume on the media.
  *
- * The FAT driver writes every sector through to the disk at once (no
- * cached FAT, directory or FSInfo sectors), so the only thing left is the
- * drive's own volatile write cache: flush it. Returns VFS_ERR_IO when the
- * flush fails, so fsync and shutdown can report it.
+ * The FAT driver writes every file, FAT and directory sector through to the
+ * disk at once. What is left is the free count and the drive's own volatile
+ * write cache: store the one, flush the other. Returns VFS_ERR_IO when the
+ * flush fails, so fsync and shutdown can report it. The free count is only
+ * advice to other systems: a failure to store it is logged and does not fail
+ * the sync of files that are safe.
  */
 int fat_sync(vfs_mount_t *mount) {
     if (!mount || !mount->device) {
@@ -1762,6 +1855,7 @@ int fat_sync(vfs_mount_t *mount) {
         return VFS_ERR_INVALID;
     }
     fat_ahci_dev_t *dev = (fat_ahci_dev_t *)mount->device;
+    (void)fat_store_free_count((fat_mount_t *)mount->private_data);     /* logged */
     if (ahci_flush(dev->port) != 0) {
         serial_puts("[FAT] sync: disk cache flush FAILED for ");
         serial_puts(mount->path);

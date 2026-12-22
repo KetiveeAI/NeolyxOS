@@ -9,6 +9,7 @@
 
 #include "fs/vfs.h"
 #include "fs/sip.h"
+#include "fs/fs_log.h"
 #include "mm/kheap.h"
 #include "core/panic.h"
 
@@ -268,21 +269,9 @@ int vfs_sync_node(vfs_node_t *node) {
 
 /* Find mount point for a path */
 static vfs_mount_t *vfs_find_mount(const char *path) {
-    serial_puts("[VFS_FIND_MOUNT] Looking for: ");
-    serial_puts(path);
-    serial_puts("\n");
-    
-    serial_puts("[VFS_FIND_MOUNT] Available mounts:\n");
-    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (mounts[i].root != NULL) {
-            serial_puts("  Mount ");
-            char num = '0' + i;
-            serial_putc(num);
-            serial_puts(": ");
-            serial_puts(mounts[i].path);
-            serial_puts("\n");
-        }
-    }
+    FS_DBG("[VFS_FIND_MOUNT] Looking for: ");
+    FS_DBG(path);
+    FS_DBG("\n");
     
     vfs_mount_t *best = root_mount;
     int best_len = 1;
@@ -300,9 +289,9 @@ static vfs_mount_t *vfs_find_mount(const char *path) {
     }
     
     if (best) {
-        serial_puts("[VFS_FIND_MOUNT] Best match: ");
-        serial_puts(best->path);
-        serial_puts("\n");
+        FS_DBG("[VFS_FIND_MOUNT] Best match: ");
+        FS_DBG(best->path);
+        FS_DBG("\n");
     } else {
         serial_puts("[VFS_FIND_MOUNT] No mount found!\n");
     }
@@ -323,13 +312,13 @@ vfs_node_t *vfs_resolve(const char *path) {
     const char *rel_path = path + vfs_strlen(mount->path);
     while (*rel_path == '/') rel_path++;
     
-    serial_puts("[VFS_RESOLVE] Relative path: '");
-    serial_puts(rel_path);
-    serial_puts("'\n");
+    FS_DBG("[VFS_RESOLVE] Relative path: '");
+    FS_DBG(rel_path);
+    FS_DBG("'\n");
     
     /* If empty path, return root */
     if (*rel_path == '\0') {
-        serial_puts("[VFS_RESOLVE] Empty rel_path, returning root\n");
+        FS_DBG("[VFS_RESOLVE] Empty rel_path, returning root\n");
         return mount->root;
     }
     
@@ -350,13 +339,13 @@ vfs_node_t *vfs_resolve(const char *path) {
         
         if (i == 0) continue;
         
-        serial_puts("[VFS_RESOLVE] Looking up: '");
-        serial_puts(component);
-        serial_puts("'\n");
+        FS_DBG("[VFS_RESOLVE] Looking up: '");
+        FS_DBG(component);
+        FS_DBG("'\n");
         
         /* Look up component */
         if (node->type != VFS_DIRECTORY) {
-            serial_puts("[VFS_RESOLVE] Node is not a directory!\n");
+            FS_DBG("[VFS_RESOLVE] Node is not a directory!\n");
             return NULL;
         }
         
@@ -371,10 +360,10 @@ vfs_node_t *vfs_resolve(const char *path) {
         
         node = node->ops->finddir(node, component);
         if (!node) {
-            serial_puts("[VFS_RESOLVE] finddir returned NULL!\n");
+            FS_DBG("[VFS_RESOLVE] finddir returned NULL!\n");
             return NULL;
         }
-        serial_puts("[VFS_RESOLVE] Found component\n");
+        FS_DBG("[VFS_RESOLVE] Found component\n");
     }
     
     return node;
@@ -403,16 +392,12 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
         return NULL;
     }
 
-    serial_puts("[VFS_OPEN] Opening: ");
-    serial_puts(path);
-    serial_puts("\n");
-    
     /* SIP check for write modes. VFS_O_RDWR is RDONLY|WRONLY, so the
      * WRONLY bit alone says whether the handle can write. */
     if ((mode & VFS_O_WRONLY) || (mode & (VFS_O_CREATE | VFS_O_TRUNC | VFS_O_APPEND))) {
         if (sip_check_path(path, SIP_OP_WRITE) != 0) {
             serial_puts("[VFS] SIP: Write denied to ");
-            serial_puts(path);
+            fs_log_path(path);
             serial_puts("\n");
             *err = VFS_ERR_PERM;
             return NULL;
@@ -421,13 +406,12 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
         /* SIP SECRET paths (the account store) are not readable by
          * ordinary user processes */
         serial_puts("[VFS] SIP: Read denied to ");
-        serial_puts(path);
+        fs_log_path(path);
         serial_puts("\n");
         *err = VFS_ERR_PERM;
         return NULL;
     }
     
-    serial_puts("[VFS_OPEN] Calling vfs_resolve...\n");
     vfs_node_t *node = vfs_resolve(path);
     if (node && (mode & VFS_O_CREATE) && (mode & VFS_O_EXCL)) {
         *err = VFS_ERR_EXIST;
@@ -438,7 +422,7 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
         int rc = vfs_create(path, VFS_FILE, 0644);
         if (rc != VFS_OK && rc != VFS_ERR_EXIST) {
             serial_puts("[VFS_OPEN] create failed for ");
-            serial_puts(path);
+            fs_log_path(path);
             serial_puts("\n");
             *err = rc;
             return NULL;
@@ -446,15 +430,18 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
         node = vfs_resolve(path);
     }
     if (!node) {
-        serial_puts("[VFS_OPEN] vfs_resolve returned NULL!\n");
+        serial_puts("[VFS] Open failed, not found: ");
+        fs_log_path(path);
+        serial_puts("\n");
         *err = VFS_ERR_NOT_FOUND;
         return NULL;
     }
-    serial_puts("[VFS_OPEN] vfs_resolve found node\n");
     
     int writing = (mode & VFS_O_WRONLY) != 0;   /* VFS_O_RDWR includes this bit */
     if (writing && node->type == VFS_DIRECTORY) {
-        serial_puts("[VFS_OPEN] cannot open a directory for writing\n");
+        serial_puts("[VFS_OPEN] cannot open a directory for writing: ");
+        fs_log_path(path);
+        serial_puts("\n");
         *err = VFS_ERR_IS_DIR;
         return NULL;
     }
@@ -469,7 +456,9 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
     }
     
     if (!file) {
-        serial_puts("[VFS_OPEN] No free file handles!\n");
+        serial_puts("[VFS_OPEN] No free file handles: ");
+        fs_log_path(path);
+        serial_puts("\n");
         *err = VFS_ERR_NFILE;
         return NULL;
     }
@@ -477,7 +466,9 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
     /* Call filesystem open */
     if (node->ops && node->ops->open) {
         if (node->ops->open(node, mode) != VFS_OK) {
-            serial_puts("[VFS_OPEN] Filesystem open() failed!\n");
+            serial_puts("[VFS_OPEN] Filesystem open() failed: ");
+            fs_log_path(path);
+            serial_puts("\n");
             *err = VFS_ERR_IO;
             return NULL;
         }
@@ -487,7 +478,7 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
     if (writing && (mode & VFS_O_TRUNC) && node->size > 0) {
         if (!node->ops || !node->ops->truncate || node->ops->truncate(node, 0) != VFS_OK) {
             serial_puts("[VFS_OPEN] truncate failed for ");
-            serial_puts(path);
+            fs_log_path(path);
             serial_puts("\n");
             if (node->ops && node->ops->close) node->ops->close(node);
             vfs_refresh_open(node);
@@ -503,7 +494,13 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
     file->flags = 0;
     node->ref_count++;
     
-    serial_puts("[VFS_OPEN] Success!\n");
+    /* File-access audit: one line per open. The inode tells files apart
+     * whose names are hidden. */
+    serial_puts(writing ? "[VFS] Opened for writing: " : "[VFS] Opened: ");
+    fs_log_path(path);
+    serial_puts(" inode ");
+    fs_log_u64(node->inode);
+    serial_puts("\n");
     return file;
 }
 
@@ -579,7 +576,7 @@ int vfs_truncate(vfs_file_t *file, uint64_t size) {
     vfs_refresh_open(node);
     if (rc != VFS_OK) {
         serial_puts("[VFS] Truncate failed: ");
-        serial_puts(node->name);
+        fs_log_name(node->name);
         serial_puts("\n");
     }
     return rc;
@@ -689,7 +686,7 @@ int vfs_create(const char *path, vfs_type_t type, uint32_t perms) {
     /* SIP check before creating */
     if (sip_check_path(path, type == VFS_DIRECTORY ? SIP_OP_MKDIR : SIP_OP_CREATE) != 0) {
         serial_puts("[VFS] SIP: Create denied at ");
-        serial_puts(path);
+        fs_log_path(path);
         serial_puts("\n");
         return VFS_ERR_PERM;
     }
@@ -705,7 +702,11 @@ int vfs_create(const char *path, vfs_type_t type, uint32_t perms) {
         return VFS_ERR_IO;
     }
     
-    return parent->ops->create(parent, name, type, perms);
+    int rc = parent->ops->create(parent, name, type, perms);
+    serial_puts(rc == VFS_OK ? "[VFS] Created: " : "[VFS] Create failed: ");
+    fs_log_path(path);
+    serial_puts("\n");
+    return rc;
 }
 
 int vfs_unlink(const char *path) {
@@ -718,7 +719,7 @@ int vfs_unlink(const char *path) {
     /* SIP check before deleting */
     if (sip_check_path(path, SIP_OP_DELETE) != 0) {
         serial_puts("[VFS] SIP: Delete denied for ");
-        serial_puts(path);
+        fs_log_path(path);
         serial_puts("\n");
         return VFS_ERR_PERM;
     }
@@ -728,7 +729,7 @@ int vfs_unlink(const char *path) {
     if (node->mount && node == node->mount->root) return VFS_ERR_BUSY;   /* a mount point */
     if (vfs_node_busy(node)) {
         serial_puts("[VFS] Delete refused, file is open: ");
-        serial_puts(path);
+        fs_log_path(path);
         serial_puts("\n");
         return VFS_ERR_BUSY;
     }
@@ -745,7 +746,7 @@ int vfs_unlink(const char *path) {
     
     int rc = parent->ops->unlink(parent, name);
     serial_puts(rc == VFS_OK ? "[VFS] Deleted: " : "[VFS] Delete failed: ");
-    serial_puts(path);
+    fs_log_path(path);
     serial_puts("\n");
     return rc;
 }
@@ -770,9 +771,9 @@ int vfs_rename(const char *old_path, const char *new_path) {
     if (sip_check_path(old_path, SIP_OP_RENAME) != 0 ||
         sip_check_path(new_path, SIP_OP_RENAME) != 0) {
         serial_puts("[VFS] SIP: Rename denied: ");
-        serial_puts(old_path);
+        fs_log_path(old_path);
         serial_puts(" -> ");
-        serial_puts(new_path);
+        fs_log_path(new_path);
         serial_puts("\n");
         return VFS_ERR_PERM;
     }
@@ -782,7 +783,7 @@ int vfs_rename(const char *old_path, const char *new_path) {
     if (node->mount && node == node->mount->root) return VFS_ERR_BUSY;
     if (vfs_node_busy(node)) {
         serial_puts("[VFS] Rename refused, file is open: ");
-        serial_puts(old_path);
+        fs_log_path(old_path);
         serial_puts("\n");
         return VFS_ERR_BUSY;
     }
@@ -806,9 +807,9 @@ int vfs_rename(const char *old_path, const char *new_path) {
     
     int rc = old_parent->ops->rename(old_parent, old_name, new_parent, new_name);
     serial_puts(rc == VFS_OK ? "[VFS] Renamed: " : "[VFS] Rename failed: ");
-    serial_puts(old_path);
+    fs_log_path(old_path);
     serial_puts(" -> ");
-    serial_puts(new_path);
+    fs_log_path(new_path);
     serial_puts("\n");
     return rc;
 }
@@ -847,7 +848,7 @@ int vfs_makedirs(const char *path, uint32_t perms) {
             /* An existing directory is fine */
             /* Log the failure but continue anyway */
             serial_puts("[VFS] makedirs: failed at ");
-            serial_puts(partial);
+            fs_log_path(partial);
             serial_puts("\n");
         }
     }
