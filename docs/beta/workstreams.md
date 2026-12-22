@@ -22,7 +22,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S3 | Kernel process, file and terminal syscalls | In progress | #49, #86 | #58, #88 | mmap/munmap (11, 12) merged in #86; pipe, spawn_ex, wait_ex and PTY 60 to 65 in #88; still to do: ftruncate, fsync, statfs, then the FILEIO flag |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | #86 | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
 | S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY; next: file commands (`ls`, `cat`, `cp`), history and arrow keys |
-| S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66 | nxhttp (`lib/nxhttp`) | Root store on the image: owner decision D5 (nxhttp takes the roots from the caller) |
+| S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66, #93 (nxhttp) | root store on the image (D5) | Update channel for the shipped roots; revocation checks |
 | S7 | Signed packages and app store | In progress | | packages: signing, install, Installer | Store client; flush installs with `nx_fsync` (merged in #87) |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository |
 | S9 | Platform and boot | In progress | #50 | #87 | RAM above 4 GB, from-scratch loader; shutdown and flush in review |
@@ -36,7 +36,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | C library (stdio, stdlib, string, time) | S4 | In progress (2026-12-07) |
 | mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress (pipe and spawn_ex in review with the shell) |
 | Userspace shell in Terminal (PTY) | S3, S5 | In progress (pipe, spawn_ex, wait_ex, PTY 60 to 65, `/bin/nxsh` and Terminal in review) |
-| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` in review (host test, `tlstest` in QEMU 2026-12-07); no root store on the image (D5) |
+| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` merged (#93); the Mozilla root list ships on the image (D5 decided 2026-12-22, `config/root-store/`) |
 | Signed packages, real store client, Store app | S7 | In progress (signed packages and installing; no store yet) |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files, Text Editor, Task Manager; Settings left) |
 | Only the window server may touch the screen and global input | S1 | Done in review (2026-12-22): framebuffer mapped for the kernel only, `fb.*`, `cursor.set`, `input.*` and `nxgame.*` refused for apps; `sectest` in QEMU on GOP and virtio-gpu |

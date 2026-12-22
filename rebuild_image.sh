@@ -111,6 +111,16 @@ for key in config/package-keys/*.pub; do
         || { echo "[ERROR] cannot copy $key"; rm -f neolyx_new.img; exit 1; }
     echo "  ✓ trusted key $(basename "$key")"
 done
+echo "[IMG] Installing the root certificates (config/root-store)..."
+# HTTPS trust store (owner decision D5). Without it no program can check a
+# server, so a missing or changed file stops the build.
+(cd config/root-store && sha256sum --check --status mozilla-roots.pem.sha256) \
+    || { echo "[ERROR] config/root-store/mozilla-roots.pem is missing or does not match its SHA-256"; rm -f neolyx_new.img; exit 1; }
+mmd -i neolyx_new.img ::/System/Library/Keys/roots \
+    && mcopy -i neolyx_new.img config/root-store/mozilla-roots.pem ::/System/Library/Keys/roots/mozilla-roots.pem \
+    || { echo "[ERROR] cannot install the root certificates"; rm -f neolyx_new.img; exit 1; }
+echo "  ✓ /System/Library/Keys/roots/mozilla-roots.pem"
+
 if [ -n "${NEOLYX_TEST_PACKAGES:-}" ]; then
     [ -d "$NEOLYX_TEST_PACKAGES" ] || { echo "[ERROR] NEOLYX_TEST_PACKAGES=$NEOLYX_TEST_PACKAGES is not a folder"; rm -f neolyx_new.img; exit 1; }
     echo "  ! TEST IMAGE: trusting the test keys in $NEOLYX_TEST_PACKAGES"

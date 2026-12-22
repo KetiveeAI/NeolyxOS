@@ -45,6 +45,7 @@ typedef struct {
     uint32_t        frame;
     int             motion;         /* an approach/spring has not settled */
     int             rects_failed;   /* fb.flip_rects refused: full flips only */
+    int             hw_cursor;      /* the kernel's hardware cursor shows g_ui.cursor */
 } nxui_state_t;
 
 static nxui_state_t g_ui;
@@ -884,6 +885,40 @@ static nxc_status_t cursor_build(void) {
     return nxc_stroke_path(&c, &p, &s, NXC_RGB(0x08, 0x08, 0x0C));
 }
 
+/*
+ * Hand the cursor to the kernel's hardware cursor (NXGPU G3.3), so moving
+ * the pointer redraws and presents nothing. Any refusal (no hardware
+ * cursor, an older kernel) keeps the cursor drawn into frames, as before.
+ * It stays hidden until the first nxui_cursor_update shows it.
+ */
+static void cursor_try_hardware(void) {
+    g_ui.hw_cursor = 0;
+    if (!g_ui.cursor.pixels || g_ui.cursor.stride != CURSOR_SIZE) return;
+    int r = nx_cursor_image(g_ui.cursor.pixels, CURSOR_SIZE, CURSOR_SIZE,
+                            (uint32_t)CURSOR_HOT_X, (uint32_t)CURSOR_HOT_Y);
+    if (r == 0) {
+        g_ui.hw_cursor = 1;
+        ui_log("[NXUI] cursor: hardware cursor\n");
+    } else {
+        ui_log("[NXUI] cursor: drawn into frames (no hardware cursor)\n");
+    }
+}
+
+int nxui_hw_cursor(void) {
+    return g_ui.ready && g_ui.hw_cursor;
+}
+
+int nxui_cursor_update(int32_t cursor_x, int32_t cursor_y) {
+    if (!g_ui.ready || !g_ui.hw_cursor) return 0;
+    if (nx_cursor_set(cursor_x, cursor_y, 1) != NX_CURSOR_SOFTWARE) return 0;
+    /* The hardware cursor is gone (the display fell back): hide the
+     * kernel's arrow again and draw our own from the next frame */
+    g_ui.hw_cursor = 0;
+    nx_cursor_set(0, 0, 0);
+    ui_log("[NXUI] cursor: hardware cursor gone; drawing it into frames again\n");
+    return 1;
+}
+
 /* ============ Motion ============ */
 
 float nxui_time(void) {
@@ -1134,6 +1169,7 @@ nxc_status_t nxui_init(void) {
     /* The kernel draws its own fallback cursor after every flip; hide it
      * since the shell now draws an anti-aliased one into the frame. */
     nx_cursor_set(0, 0, 0);
+    cursor_try_hardware();
 
     g_ui.t0_ms = nx_gettime();
     g_ui.last_frame_ms = g_ui.t0_ms;
@@ -1241,7 +1277,7 @@ void nxui_draw_cursor(int32_t x, int32_t y, int32_t w, int32_t h, int32_t cursor
     nxc_irect_t r;
     if (!clamp_to_back(x, y, w, h, &r)) return;
     nxc_clip_rect(&g_ui.canvas, r);
-    if (!g_ui.cursor.pixels) return;
+    if (!g_ui.cursor.pixels || g_ui.hw_cursor) return;
     nxc_irect_t cb = nxui_cursor_bounds(cursor_x, cursor_y);
     if (cb.x >= r.x + r.w || cb.y >= r.y + r.h || cb.x + cb.w <= r.x || cb.y + cb.h <= r.y) return;
     nxc_draw_surface(&g_ui.canvas, &g_ui.cursor, nxc_irect(0, 0, CURSOR_SIZE, CURSOR_SIZE),
@@ -1277,6 +1313,7 @@ uint32_t *nxui_retarget(uint32_t *pixels) {
 
 nxc_status_t nxui_frame_end(int32_t cursor_x, int32_t cursor_y) {
     if (!g_ui.ready) return NXC_ERR_STATE;
+    (void)nxui_cursor_update(cursor_x, cursor_y);   /* this whole frame is drawn either way */
     nxui_draw_cursor(0, 0, g_ui.back.width, g_ui.back.height, cursor_x, cursor_y);
     return nxui_present(0, 0);
 }

@@ -7,6 +7,7 @@
  *
  * Spec: docs/desktop/proposals/display-security-and-protocol-1.1.md, Part A
  * (approved by the owner 2026-12-22). Handlers: core/nx_fb.c,
+ * core/nx_cursor.c (cursor.image makes the same check itself),
  * core/nx_input.c, and nxgame.* in core/syscall.c.
  *
  * Copyright (c) 2025 KetiveeAI

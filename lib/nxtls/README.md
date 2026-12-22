@@ -233,13 +233,13 @@ The trust store is passed in by the caller as parsed certificates.
 `nxtls/roots.h` turns a root CA file into them: `nxt_roots_load()` reads
 PEM blocks (the Mozilla/CCADB bundle format) or concatenated DER, decodes
 PEM in place without allocating, skips and counts certificates nxtls
-refuses, and fails on damaged armour or base64. Which root list NeolyxOS
-ships, and where the file lives, is owner decision D5.
+refuses, and fails on damaged armour or base64. NeolyxOS ships the
+Mozilla/CCADB list (owner decision D5): see `config/root-store/README.md`.
 
 | Test | What it runs | Result |
 | --- | --- | --- |
-| `tests/host/crypto_roots_test.c` | Generated CA certificates as PEM (CRLF, other blocks and text around them) and as DER, cap overflow, a refused block, five kinds of damaged input, and the host's Mozilla bundle when present | 21 checks pass; 116 of the 120 roots in Ubuntu's bundle load (3 SHA-1 and 1 ECDSA-SHA512 self-signed roots are refused) |
-| `tlstest` in QEMU | The test root plus the build host's bundle loaded inside NeolyxOS, a local TLS 1.3 server (accepted, wrong host, untrusted root), and HTTPS GETs to example.com, www.google.com, www.cloudflare.com and letsencrypt.org over the kernel's TCP and `random.get` | `RESULT: PASS`; handshakes of 8 to 93 ms with KVM |
+| `tests/host/crypto_roots_test.c` | Generated CA certificates as PEM (CRLF, other blocks and text around them) and as DER, cap overflow, a refused block, five kinds of damaged input, the host's Mozilla bundle when present, and the shipped roots (`config/root-store/`) | 26 checks pass; 108 of the 112 shipped roots load, 4 are refused |
+| `tlstest` in QEMU | The test root (embedded) and the shipped roots (read from the image) loaded inside NeolyxOS, a local TLS 1.3 server (accepted, wrong host, untrusted root), and HTTPS GETs to example.com, www.google.com, www.cloudflare.com and letsencrypt.org over the kernel's TCP and `random.get` | `RESULT: PASS`; handshakes of 8 to 93 ms with KVM |
 
 How an application puts this together with the socket calls is in
 `docs/network/sockets-and-tls.md`.

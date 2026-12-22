@@ -786,7 +786,8 @@ int64_t sys_closesock_impl(uint64_t fd, uint64_t a2, uint64_t a3, uint64_t a4, u
     return socket_close((int)fd);
 }
 
-/* fb.* and cursor.set (120-122, 128, 148): core/nx_fb.c
+/* fb.* (120-122, 148): core/nx_fb.c
+ * cursor.* (128, 168): core/nx_cursor.c
  * input.* (123-124): core/nx_input.c */
 
 /* ============ Debug Syscalls ============ */
