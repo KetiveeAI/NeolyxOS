@@ -67,6 +67,7 @@ typedef enum {
 #define VFS_ERR_NO_SPACE    (-11)
 #define VFS_ERR_READ_ONLY   (-12)
 #define VFS_ERR_NFILE       (-13)   /* system open-file table full */
+#define VFS_ERR_FBIG        (-14)   /* larger than the filesystem can store */
 
 /* ============ VFS Structures ============ */
 
@@ -137,7 +138,24 @@ typedef struct vfs_operations {
     int (*stat)(vfs_node_t *node);
     int (*chmod)(vfs_node_t *node, uint32_t mode);
     int (*chown)(vfs_node_t *node, uint32_t uid, uint32_t gid);
+    
+    /* Optional. Drivers that create a node per lookup cache the size and
+     * the block map in it, so two opens of one file have separate copies.
+     * Copy that state from @src, which was just written or resized, into
+     * @dst, another node of the same file (same mount and inode). */
+    void (*refresh)(vfs_node_t *dst, const vfs_node_t *src);
 } vfs_operations_t;
+
+/* Volume information (statfs) */
+#define VFS_FREE_UNKNOWN    0xFFFFFFFFFFFFFFFFULL
+typedef struct {
+    char     fs_type[16];           /* "fat32", "nxfs", "ramfs", ... */
+    uint32_t block_size;            /* bytes; 0 when the volume has no blocks */
+    int      read_only;             /* nothing on the volume can be changed */
+    uint64_t total_blocks;
+    uint64_t free_blocks;           /* VFS_FREE_UNKNOWN when it cannot tell */
+    char     mount_path[VFS_PATH_MAX];
+} vfs_statfs_t;
 
 /* Filesystem type */
 typedef struct {
@@ -145,6 +163,9 @@ typedef struct {
     int (*mount)(struct vfs_mount *mount);
     int (*unmount)(struct vfs_mount *mount);
     int (*sync)(struct vfs_mount *mount);
+    /* Optional: fill block_size, read_only and the block counts. fs_type
+     * holds the type name on entry and may be made more precise. */
+    int (*statfs)(struct vfs_mount *mount, vfs_statfs_t *out);
 } vfs_fs_type_t;
 
 /* Mount point */
@@ -257,6 +278,28 @@ int64_t vfs_read(vfs_file_t *file, void *buffer, uint64_t size);
  * @return Number of bytes written, or negative error
  */
 int64_t vfs_write(vfs_file_t *file, const void *buffer, uint64_t size);
+
+/**
+ * Set the length of an open regular file. Growing adds zeros, shrinking
+ * gives the space back. The offset does not move. Every other open handle
+ * of the same file sees the new length.
+ *
+ * @param file File handle, open for writing
+ * @param size New length in bytes
+ * @return VFS_OK, VFS_ERR_PERM (not open for writing), VFS_ERR_INVALID (not
+ *         a regular file), VFS_ERR_FBIG, VFS_ERR_NO_SPACE, VFS_ERR_IO, or
+ *         VFS_ERR_READ_ONLY when the filesystem cannot change files
+ */
+int vfs_truncate(vfs_file_t *file, uint64_t size);
+
+/**
+ * Describe the volume that holds a path.
+ *
+ * @param path Existing path (absolute)
+ * @param out  Filled in on success
+ * @return VFS_OK, VFS_ERR_NOT_FOUND, VFS_ERR_INVALID or VFS_ERR_IO
+ */
+int vfs_statfs(const char *path, vfs_statfs_t *out);
 
 /**
  * Seek in a file.

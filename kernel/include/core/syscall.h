@@ -73,6 +73,7 @@
 /* --- S3: Kernel process, file and terminal (26-29: fstat, unlink, ftruncate) --- */
 #define SYS_FSTAT       26  /* int sys_fstat(int32_t fd, stat_t* st) */
 #define SYS_UNLINK      27  /* int sys_unlink(const char* path) - files only */
+#define SYS_FTRUNCATE   28  /* int sys_ftruncate(int32_t fd, uint64_t length) */
 
 /* Directory Operations */
 #define SYS_READDIR     30  /* int sys_readdir(int fd, struct dirent* entry) */
@@ -84,6 +85,7 @@
 
 /* --- S3: Kernel process, file and terminal (36-39: fsync, statfs) --- */
 #define SYS_FSYNC       36  /* int sys_fsync(int32_t fd) - data and directory entry on the device */
+#define SYS_STATFS      37  /* int sys_statfs(const char *path, nx_statfs_t *buf), core/nx_file.h */
 
 /* Networking / Sockets */
 #define SYS_SOCKET      40  /* int sys_socket(int type, int protocol) */
@@ -103,7 +105,13 @@
 /* System Information */
 #define SYS_INFO        50  /* int sys_info(struct sysinfo* info) */
 /* --- S3: Kernel process, file and terminal (51-56: uname, proc.list, sys.stats, proc.kill, proc.setprio) --- */
-#define SYS_UNAME       51  /* int sys_uname(struct utsname* buf) */
+/* Types: core/nx_proc.h */
+#define SYS_UNAME        51 /* int sys_uname(nx_uname_t *buf) */
+#define SYS_SYS_STATS    52 /* int sys_sys_stats(nx_sys_stats_t *buf, uint32_t size) */
+#define SYS_PROC_LIST    53 /* int32_t sys_proc_list(nx_proc_entry_t *buf, uint32_t max, uint32_t entry_size) */
+#define SYS_PROC_INFO    54 /* int sys_proc_info(uint32_t pid, nx_proc_entry_t *buf, uint32_t entry_size) */
+#define SYS_PROC_KILL    55 /* int sys_proc_kill(uint32_t pid, uint32_t mode, uint32_t grace_ms) */
+#define SYS_PROC_SETPRIO 56 /* int sys_proc_setprio(uint32_t pid, uint32_t level) */
 
 /* --- S6: Crypto, TLS and HTTP (57: random.get) --- */
 /* Beta ABI batch, awaiting owner sign-off. Spec: docs/kernel/proposals/random.md */
@@ -285,15 +293,6 @@ typedef struct {
     uint64_t st_mtime;
     uint64_t st_ctime;
 } stat_t;
-
-/* utsname structure */
-typedef struct {
-    char sysname[65];
-    char nodename[65];
-    char release[65];
-    char version[65];
-    char machine[65];
-} utsname_t;
 
 /* Framebuffer info structure (for userspace desktop) */
 typedef struct {

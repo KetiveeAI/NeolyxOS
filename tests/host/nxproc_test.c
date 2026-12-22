@@ -4,7 +4,8 @@
  *
  * Built with the real-kernel backend (NX_HOST_PREVIEW for the syscall
  * dispatcher, NXPROC_NO_DEMO so the demo data is compiled out); the fake
- * kernel below answers info (50), mem.stats (156), getpid and getppid.
+ * kernel below answers info (50), mem.stats (156), getpid and getppid, and
+ * sys.stats and proc.* (52-56) when g_has_proc is set.
  *
  *   gcc -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -DNXPROC_NO_DEMO \
  *       -Idesktop/include -Ikernel/include -Ikernel/include/core -Ikernel/include/drivers \
@@ -17,9 +18,13 @@
  *   - nxproc_sys_stats reports memory, uptime and the breakdown, still
  *     reports memory when mem.stats is missing or inconsistent, and fails
  *     cleanly when info fails;
- *   - the process list and End Process say "unsupported" (this kernel has
- *     no proc.list / proc.kill), and End Process refuses pid 0 and the
- *     caller before any syscall.
+ *   - on a kernel without proc.* the process list and End Process say
+ *     "unsupported", and End Process refuses pid 0 and the caller before
+ *     any syscall;
+ *   - with proc.*: the list leaves out the idle process and maps states,
+ *     owners and priorities; CPU load comes from two samples; End Process
+ *     passes the right mode and grace, turns each kernel refusal into its
+ *     own status, and never ends a process that reused a listed pid.
  *
  * Copyright (c) 2025 KetiveeAI
  */
@@ -30,6 +35,7 @@
 
 #include "nxproc.h"
 #include "nxsyscall.h"
+#include "nx_proc.h"
 
 static int g_checks, g_failed;
 
@@ -60,6 +66,14 @@ static int64_t         g_mem_rc;
 static fake_memstats_t g_mem;
 static int             g_calls[200];
 
+/* proc.* (52-56), section 9 of beta-process-abi.md */
+static int             g_has_proc;
+static nx_sys_stats_t  g_stats;
+static nx_proc_entry_t g_table[8];
+static int             g_table_n;
+static int64_t         g_kill_rc;
+static int64_t         g_kill_args[3], g_prio_args[2];
+
 int64_t nx_host_syscall(int64_t num, int64_t a1, int64_t a2, int64_t a3) {
     (void)a3;
     if (num >= 0 && num < 200) g_calls[num]++;
@@ -74,6 +88,43 @@ int64_t nx_host_syscall(int64_t num, int64_t a1, int64_t a2, int64_t a3) {
         if (g_mem_rc == 0) memcpy((void *)(uintptr_t)a1, &g_mem, sizeof(g_mem));
         return g_mem_rc;
     case 127: return 0;          /* debug.print */
+    case 3: return 5000;         /* time */
+    case 0:
+        if (g_has_proc) {
+            nx_abi_info_t info;
+            memset(&info, 0, sizeof(info));
+            info.flags = NX_ABI_FLAG_PROC;
+            memcpy((void *)(uintptr_t)a1, &info, sizeof(info));
+            return 0;
+        }
+        return -38;
+    case 52:
+        if (!g_has_proc) return -38;
+        if (a2 < (int64_t)sizeof(g_stats)) return -22;
+        memcpy((void *)(uintptr_t)a1, &g_stats, sizeof(g_stats));
+        return 0;
+    case 53:
+        if (!g_has_proc) return -38;
+        if (a2 > 256 || a3 != 120) return -22;
+        for (int i = 0; i < g_table_n && i < a2; i++)
+            memcpy((void *)(uintptr_t)(a1 + i * a3), &g_table[i], sizeof(g_table[i]));
+        return g_table_n;
+    case 54:
+        if (!g_has_proc) return -38;
+        for (int i = 0; i < g_table_n; i++) {
+            if (g_table[i].pid != (uint32_t)a1) continue;
+            memcpy((void *)(uintptr_t)a2, &g_table[i], sizeof(g_table[i]));
+            return 0;
+        }
+        return -3;
+    case 55:
+        if (!g_has_proc) return -38;
+        g_kill_args[0] = a1; g_kill_args[1] = a2; g_kill_args[2] = a3;
+        return g_kill_rc;
+    case 56:
+        if (!g_has_proc) return -38;
+        g_prio_args[0] = a1; g_prio_args[1] = a2;
+        return g_kill_rc;
     default: return -38;         /* ENOSYS */
     }
 }
@@ -103,6 +154,31 @@ static void kernel_reset(void) {
     g_mem.kheap_bytes = 40 * MB;
     g_mem.self_bytes = 3 * MB;
     memset(g_calls, 0, sizeof(g_calls));
+    g_has_proc = 0;
+}
+
+static void add_proc(uint32_t pid, const char *name, uint32_t state, uint32_t flags, uint32_t prio, uint64_t start) {
+    nx_proc_entry_t *e = &g_table[g_table_n++];
+    memset(e, 0, sizeof(*e));
+    e->pid = pid; e->ppid = 1; e->state = state; e->flags = flags; e->priority = prio;
+    e->threads = 1; e->start_ms = start; e->resident_bytes = 4 * MB; e->cpu_time_ms = 100;
+    strncpy(e->name, name, sizeof(e->name) - 1);
+}
+
+static void kernel_with_proc(void) {
+    kernel_reset();
+    g_has_proc = 1;
+    g_kill_rc = 0;
+    g_table_n = 0;
+    add_proc(0, "idle", NX_PROC_STATE_READY, NX_PROC_F_KERNEL | NX_PROC_F_SYSTEM, 255, 0);
+    add_proc(2, "desktop", NX_PROC_STATE_SLEEPING, NX_PROC_F_USER | NX_PROC_F_SYSTEM, 64, 10);
+    add_proc(7, "/apps/Notes", NX_PROC_STATE_BLOCKED, NX_PROC_F_USER | NX_PROC_F_DETACHED, 144, 700);
+    add_proc(8, "gone", NX_PROC_STATE_ZOMBIE, NX_PROC_F_USER, 112, 800);
+    add_proc(42, "/apps/TaskManager", NX_PROC_STATE_RUNNING, NX_PROC_F_USER, 112, 900);
+    memset(&g_stats, 0, sizeof(g_stats));
+    g_stats.size = sizeof(g_stats); g_stats.version = 1; g_stats.cpu_count = 1;
+    g_stats.proc_count = 5; g_stats.thread_count = 5;
+    g_stats.uptime_ms = 10000; g_stats.busy_ms = 4000; g_stats.idle_ms = 6000; g_stats.core_busy_ms[0] = 4000;
 }
 
 /* ---- tests ---- */
@@ -227,10 +303,63 @@ static void test_processes(void) {
     CHECK(!(caps & NXPROC_CAP_LIST) && !(caps & NXPROC_CAP_END) && (caps & NXPROC_CAP_SYS_MEM));
 }
 
+static void test_proc_calls(void) {
+    printf("process list, CPU load and End Process on a kernel with proc.*\n");
+    nxproc_sampler_t smp;
+    static nxproc_snapshot_t snap;
+    nxproc_sys_stats_t s;
+    kernel_with_proc();
+    CHECK(nxproc_sampler_init(&smp) == NXPROC_OK);
+    uint32_t caps = nxproc_capabilities();
+    CHECK((caps & NXPROC_CAP_LIST) && (caps & NXPROC_CAP_END) && (caps & NXPROC_CAP_PRIORITY) && (caps & NXPROC_CAP_SYS_CPU));
+
+    CHECK(nxproc_snapshot(&smp, &snap) == NXPROC_OK);
+    CHECK(snap.count == 4 && snap.kernel_count == 4);           /* no idle process */
+    CHECK(snap.procs[0].pid == 2 && (snap.procs[0].flags & NXPROC_F_SYSTEM) && strcmp(snap.procs[0].owner, "system") == 0);
+    CHECK(snap.procs[1].state == NXPROC_STATE_BLOCKED && strcmp(snap.procs[1].name, "/apps/Notes") == 0);
+    CHECK(strcmp(snap.procs[1].owner, "user") == 0 && snap.procs[1].resident_bytes == 4 * MB);
+    CHECK(snap.procs[2].state == NXPROC_STATE_ZOMBIE);
+    CHECK((snap.procs[3].flags & NXPROC_F_SELF) && strcmp(nxproc_priority_name(snap.procs[3].priority), "Normal") == 0);
+
+    CHECK(nxproc_sys_stats(&smp, &s) == NXPROC_OK);
+    CHECK((s.valid & NXPROC_SYS_PROCS) && s.proc_count == 4 && !(s.valid & NXPROC_SYS_CPU));   /* one sample */
+    g_stats.uptime_ms += 1000; g_stats.busy_ms += 250; g_stats.idle_ms += 750; g_stats.core_busy_ms[0] += 250;
+    CHECK(nxproc_sys_stats(&smp, &s) == NXPROC_OK);
+    CHECK((s.valid & NXPROC_SYS_CPU) && s.cpu_pct_x10 == 250 && s.core_pct_x10[0] == 250);
+    g_stats.cpu_count = 99;                                     /* impossible: no CPU load, memory stays */
+    CHECK(nxproc_sys_stats(&smp, &s) == NXPROC_OK);
+    CHECK(!(s.valid & NXPROC_SYS_CPU) && (s.valid & NXPROC_SYS_MEMORY));
+
+    CHECK(nxproc_end(7, NXPROC_END_GRACEFUL, 3000) == NXPROC_OK);
+    CHECK(g_kill_args[0] == 7 && g_kill_args[1] == NX_PROC_KILL_TERM && g_kill_args[2] == 3000);
+    CHECK(nxproc_end(7, NXPROC_END_FORCE, 500) == NXPROC_OK);
+    CHECK(g_kill_args[1] == NX_PROC_KILL_KILL && g_kill_args[2] == 0);
+    CHECK(nxproc_set_priority(7, NXPROC_PRIO_LOW) == NXPROC_OK && g_prio_args[0] == 7 && g_prio_args[1] == NX_PRIO_LOW);
+    CHECK(nxproc_set_priority(7, NXPROC_PRIO_NORMAL) == NXPROC_OK && g_prio_args[1] == NX_PRIO_NORMAL);
+    CHECK(nxproc_set_priority(7, NXPROC_PRIO_HIGH) == NXPROC_ERR_INVALID_ARG);
+
+    g_kill_rc = -1;  CHECK(nxproc_end(7, NXPROC_END_FORCE, 0) == NXPROC_ERR_PERMISSION);
+    g_kill_rc = -13; CHECK(nxproc_end(7, NXPROC_END_FORCE, 0) == NXPROC_ERR_PROTECTED);
+    g_kill_rc = -3;  CHECK(nxproc_end(7, NXPROC_END_FORCE, 0) == NXPROC_ERR_NOT_FOUND);
+    g_kill_rc = -22; CHECK(nxproc_end(7, NXPROC_END_FORCE, 0) == NXPROC_ERR_KERNEL);
+    g_kill_rc = 0;
+
+    int kills = g_calls[55];
+    CHECK(nxproc_end(2, NXPROC_END_FORCE, 0) == NXPROC_ERR_PROTECTED);      /* system: not even asked */
+    CHECK(nxproc_end(42, NXPROC_END_FORCE, 0) == NXPROC_ERR_PROTECTED);     /* the caller */
+    CHECK(nxproc_end(8, NXPROC_END_FORCE, 0) == NXPROC_ERR_NOT_FOUND);      /* ended already */
+    CHECK(nxproc_end(99, NXPROC_END_FORCE, 0) == NXPROC_ERR_NOT_FOUND);
+    g_table[2].start_ms = 9000;                                             /* pid 7 is another process now */
+    CHECK(nxproc_end(7, NXPROC_END_FORCE, 0) == NXPROC_ERR_NOT_FOUND);
+    CHECK(nxproc_set_priority(7, NXPROC_PRIO_LOW) == NXPROC_ERR_NOT_FOUND);
+    CHECK(g_calls[55] == kills);
+}
+
 int main(void) {
     test_mem_detail();
     test_sys_stats();
     test_processes();
+    test_proc_calls();
     printf("%d checks, %d failed\nRESULT: %s\n", g_checks, g_failed, g_failed ? "FAIL" : "PASS");
     return g_failed ? 1 : 0;
 }

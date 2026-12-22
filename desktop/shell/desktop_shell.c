@@ -39,6 +39,7 @@
 #include "../include/menubar.h"
 #include "../include/app_view.h"
 #include "../include/nxpolicy.h"
+#include "../include/nxpty.h"        /* nx_spawn_ex */
 #include "../include/nxpassword.h"
 #include "../include/nxaccount.h"
 #include "../include/nxpath_relay.h"
@@ -3293,8 +3294,7 @@ static int      g_disk_app_launch_pid[DISK_APP_COUNT];
  * Integrity Protection, so the path names the code that runs.
  *
  * The kernel hands out PIDs round-robin and reuses them after about 255
- * starts, and it has no call yet that says whether a PID is still the same
- * process. So an entry is only trusted while it is tied to a live
+ * starts. So an entry is only trusted while it is tied to a live
  * connection: the window server and the message bus "claim" the PID when
  * that process connects and "release" it on disconnect, and the entry is
  * cleared when the last claim goes. An entry no process has claimed is
@@ -3345,6 +3345,24 @@ static int started_free_slot(void) {
     return -1;
 }
 
+/* Only the Task Manager may end other apps: it is the one program started
+ * with the process-control grant (beta-process-abi.md section 9.6). */
+static int spawn_disk_app(const char *path, char *const argv[], int disk_app) {
+    if (disk_app < 0 || disk_app >= DISK_APP_COUNT ||
+        !shell_streq_ci(g_disk_apps[disk_app].name, "Task Manager") ||
+        !shell_streq_ci(g_disk_apps[disk_app].path, path)) {
+        return nx_spawn(path, argv, 0);
+    }
+    nx_spawn_args_t a = {0};
+    a.size = sizeof(a);
+    a.flags = NX_SPAWN_GRANT_PROC_ADMIN;
+    a.path = (uint64_t)(uintptr_t)path;
+    a.argv = (uint64_t)(uintptr_t)argv;
+    int pid = nx_spawn_ex(&a);
+    if (pid <= 0) serial_puts("[DESKTOP] ERROR: Task Manager could not be started\n");
+    return pid;
+}
+
 int desktop_spawn_tracked(const char *path, char *const argv[], int disk_app) {
     int n = 0;
     if (!path) return -1;
@@ -3355,8 +3373,8 @@ int desktop_spawn_tracked(const char *path, char *const argv[], int disk_app) {
     }
     /* Every program the shell starts must be tracked: an untracked one
      * would run with no app id (the defaults for other apps), side-stepping
-     * the user's settings for it. The kernel cannot end it afterwards, so
-     * the check comes before the start. */
+     * the user's settings for it. The check comes before the start so that
+     * no program has to be ended again. */
     int slot = started_free_slot();
     if (slot < 0) {
         serial_puts("[DESKTOP] ERROR: too many programs started and still running; not starting ");
@@ -3364,7 +3382,7 @@ int desktop_spawn_tracked(const char *path, char *const argv[], int disk_app) {
         serial_puts("\n");
         return -2;
     }
-    int pid = nx_spawn(path, argv, 0);
+    int pid = spawn_disk_app(path, argv, disk_app);
     uint64_t now = nx_gettime();
     if (pid <= 0) return -1;
     /* Any older entry with this PID belongs to an ended process. */

@@ -7,7 +7,8 @@
  * Moved here from syscall.c: open (20), close (21), read (22), write (23),
  * seek (24), stat (25), readdir (30), mkdir (31), rmdir (32), chdir (33),
  * getcwd (34), rename (35). New: dup (14), dup2 (15), fd.ctl (18),
- * fstat (26), unlink (27), pipe (16), fsync (36). Pipe, PTY, log and null
+ * fstat (26), unlink (27), ftruncate (28), pipe (16), fsync (36),
+ * statfs (37). Pipe, PTY, log and null
  * files are handled by core/nx_stream.c and core/nx_pty.c.
  *
  * Rules that hold for every handler here:
@@ -78,6 +79,7 @@ int nx_errno_from_vfs(int64_t rc) {
     case VFS_ERR_NO_SPACE:   return -ENOSPC;
     case VFS_ERR_READ_ONLY:  return -EROFS;
     case VFS_ERR_NFILE:      return -ENFILE;
+    case VFS_ERR_FBIG:       return -EFBIG;
     default:                 return rc < 0 ? -EIO : 0;
     }
 }
@@ -589,6 +591,68 @@ int64_t sys_fsync_impl(uint64_t fd, uint64_t a2, uint64_t a3, uint64_t a4, uint6
         return -EIO;
     }
     return 0;
+}
+
+/*
+ * int ftruncate(int32_t fd, uint64_t length)  (28, beta-process-abi.md 6.6)
+ *
+ * Sets the length of a regular file open for writing; growing adds zeros.
+ * The offset does not move. -EBADF (closed, or not open for writing),
+ * -EINVAL (not a regular file), -EFBIG, -ENOSPC, -EIO, -EROFS.
+ */
+int64_t sys_ftruncate_impl(uint64_t fd, uint64_t length, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    nx_file_t *f = nx_fd_get(process_current(), (int64_t)fd);
+    if (!f) return -EBADF;
+    if (f->type != NX_FD_TYPE_FILE) return -EINVAL;
+    if (!(f->status & NX_O_WRONLY)) return -EBADF;
+    vfs_file_t *vf = file_vf(f);
+    if (!vf) return -EBADF;
+    return nx_errno_from_vfs(vfs_truncate(vf, length));
+}
+
+/*
+ * int statfs(const char *path, nx_statfs_t *buf)  (37, section 6.8)
+ *
+ * Describes the volume that holds an existing path. buf->size says how much
+ * the caller has; at least the v1 size.
+ */
+int64_t sys_statfs_impl(uint64_t path_ptr, uint64_t buf_ptr, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    uint32_t size = 0;
+    if (syscall_copy_from_user(&size, (const void *)buf_ptr, sizeof(size)) != 0) return -EFAULT;
+    if (size < NX_STATFS_V1_SIZE) return -EINVAL;
+    if (syscall_validate_ptr((void *)buf_ptr, NX_STATFS_V1_SIZE, 1) != 0) return -EFAULT;
+
+    char path[NX_PATH_MAX];
+    int rc = nx_path_from_user(process_current(), (const char *)path_ptr, path);
+    if (rc < 0) return rc;
+
+    vfs_statfs_t *vs = (vfs_statfs_t *)kzalloc(sizeof(vfs_statfs_t));
+    if (!vs) return -ENOMEM;
+    int64_t result = nx_errno_from_vfs(vfs_statfs(path, vs));
+    if (result == 0) {
+        nx_statfs_t out;
+        uint8_t *z = (uint8_t *)&out;
+        for (uint32_t i = 0; i < sizeof(out); i++) z[i] = 0;
+        out.size = NX_STATFS_V1_SIZE;
+        out.version = 1;
+        out.block_size = vs->block_size;
+        out.flags = vs->read_only ? NX_STATFS_READONLY : 0;
+        out.total_blocks = vs->total_blocks;
+        out.free_blocks = vs->free_blocks;
+        uint32_t n = str_len(vs->fs_type, sizeof(out.fs_type) - 1);
+        for (uint32_t i = 0; i < n; i++) out.fs_type[i] = vs->fs_type[i];
+        n = str_len(vs->mount_path, sizeof(out.mount_path));
+        if (n >= sizeof(out.mount_path)) {
+            result = -ENAMETOOLONG;         /* never a cut-off path */
+        } else {
+            for (uint32_t i = 0; i < n; i++) out.mount_path[i] = vs->mount_path[i];
+            if (syscall_copy_to_user((void *)buf_ptr, &out, sizeof(out)) != 0) result = -EFAULT;
+        }
+    }
+    kfree(vs);
+    return result;
 }
 
 int64_t sys_readdir_impl(uint64_t path_ptr, uint64_t entries_ptr, uint64_t count, uint64_t read_ptr, uint64_t a5) {

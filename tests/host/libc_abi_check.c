@@ -60,6 +60,20 @@ static const abi_syscall_t libc_syscalls[] = {
 };
 #define LIBC_SYSCALLS (sizeof libc_syscalls / sizeof libc_syscalls[0])
 
+/* Registered syscalls nxlibc has no number for yet. The kernel must still
+ * register them under this number, and an entry must go once <nx/sys.h>
+ * has the number (add it to libc_syscalls above). */
+static const abi_syscall_t libc_pending[] = {
+    { 28, "FTRUNCATE" }, { 37, "STATFS" }, { 51, "UNAME" }, { 52, "SYS_STATS" },
+    { 53, "PROC_LIST" }, { 54, "PROC_INFO" }, { 55, "PROC_KILL" }, { 56, "PROC_SETPRIO" },
+};
+#define LIBC_PENDING (sizeof libc_pending / sizeof libc_pending[0])
+#if defined(NXSYS_FTRUNCATE) || defined(NXSYS_STATFS) || defined(NXSYS_UNAME) || \
+    defined(NXSYS_SYS_STATS) || defined(NXSYS_PROC_LIST) || defined(NXSYS_PROC_INFO) || \
+    defined(NXSYS_PROC_KILL) || defined(NXSYS_PROC_SETPRIO)
+#error "nxlibc has a number listed in libc_pending: move it to libc_syscalls"
+#endif
+
 /* "nxgame.gpu_acquire" -> "NXGAME_GPU_ACQUIRE" */
 static void kernel_to_libc_name(const char *in, char *out, size_t cap) {
     size_t i = 0;
@@ -88,7 +102,7 @@ int main(void) {
     }
 
     /* every registered syscall has a wrapper number, and no extras */
-    size_t matched = 0;
+    size_t matched = 0, pending = 0;
     for (size_t k = 0; k < abi_kernel_syscall_count; k++) {
         char want[64];
         kernel_to_libc_name(abi_kernel_syscalls[k].name, want, sizeof want);
@@ -104,6 +118,15 @@ int main(void) {
             }
         }
         if (!found) {
+            for (size_t j = 0; j < LIBC_PENDING; j++) {
+                if (libc_pending[j].num == abi_kernel_syscalls[k].num && strcmp(libc_pending[j].name, want) == 0) {
+                    found = 1;
+                    pending++;
+                }
+            }
+            matched -= (size_t)found;           /* counted in pending instead */
+        }
+        if (!found) {
             printf("  FAIL: kernel syscall %d \"%s\" has no NXSYS_%s\n", abi_kernel_syscalls[k].num,
                    abi_kernel_syscalls[k].name, want);
             fail++;
@@ -115,6 +138,12 @@ int main(void) {
                (size_t)LIBC_SYSCALLS, abi_kernel_syscall_count);
         fail++;
     }
+
+    if (pending != LIBC_PENDING) {
+        printf("  FAIL: %zu of %zu pending syscalls are registered under their number\n", pending, (size_t)LIBC_PENDING);
+        fail++;
+    }
+    if (pending) printf("[libc_abi_check] %zu kernel syscalls have no nxlibc number yet\n", pending);
 
     printf("[libc_abi_check] %zu values, %zu syscalls: %s\n", n, abi_kernel_syscall_count,
            fail ? "FAIL" : "PASS");

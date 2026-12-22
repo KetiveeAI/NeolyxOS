@@ -61,6 +61,7 @@ NX_SYSCALL(25, "stat",    sys_stat_impl,    2, PRIV_USER, 0)
 /* --- S3: Kernel process, file and terminal (26-29: fstat, unlink, ftruncate) --- */
 NX_SYSCALL(26, "fstat",   sys_fstat_impl,   2, PRIV_USER, 0)
 NX_SYSCALL(27, "unlink",  sys_unlink_impl,  1, PRIV_USER, NX_FLAG_AUDIT)
+NX_SYSCALL(28, "ftruncate", sys_ftruncate_impl, 2, PRIV_USER, 0)
 
 /* Directory Operations (30-35): core/nx_file.c */
 NX_SYSCALL(30, "readdir", sys_readdir_impl, 4, PRIV_USER, 0)
@@ -73,6 +74,7 @@ NX_SYSCALL(35, "rename",  sys_rename_impl,  2, PRIV_USER, NX_FLAG_AUDIT)
 /* --- S3: Kernel process, file and terminal (36-39: fsync, statfs) --- */
 /* 36 fsync: beta-process-abi.md 6.7 (approved 2026-11-01); landed with S9 shutdown */
 NX_SYSCALL(36, "fsync",   sys_fsync_impl,   1, PRIV_USER, 0)
+NX_SYSCALL(37, "statfs",  sys_statfs_impl,  2, PRIV_USER, 0)
 
 /* Sockets (40-47) */
 NX_SYSCALL(40, "socket",   sys_socket_impl,   2, PRIV_USER, 0)
@@ -93,6 +95,14 @@ NX_SYSCALL(49, "sock.poll",   sys_sock_poll_impl,   3, PRIV_USER, 0)
 NX_SYSCALL(50, "info",    sys_info_impl,    1, PRIV_USER, 0)
 
 /* --- S3: Kernel process, file and terminal (51-56: uname, proc.list, sys.stats, proc.kill, proc.setprio) --- */
+/* Spec: beta-process-abi.md section 9. core/nx_procinfo.c, core/nx_proc.h.
+ * Who may end or lower whom is checked in the handlers (section 9.6). */
+NX_SYSCALL(51, "uname",        sys_uname_impl,        1, PRIV_USER, 0)
+NX_SYSCALL(52, "sys.stats",    sys_sys_stats_impl,    2, PRIV_USER, 0)
+NX_SYSCALL(53, "proc.list",    sys_proc_list_impl,    3, PRIV_USER, 0)
+NX_SYSCALL(54, "proc.info",    sys_proc_info_impl,    3, PRIV_USER, 0)
+NX_SYSCALL(55, "proc.kill",    sys_proc_kill_impl,    3, PRIV_USER, NX_FLAG_AUDIT)
+NX_SYSCALL(56, "proc.setprio", sys_proc_setprio_impl, 2, PRIV_USER, NX_FLAG_AUDIT)
 
 /* --- S6: Crypto, TLS and HTTP (57: random.get) --- */
 /* Beta ABI batch (awaiting owner sign-off), security/random.c, core/nx_random.h */

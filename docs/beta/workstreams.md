@@ -18,8 +18,8 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Stream | Area | State | Merged PRs | Open PRs | Next step |
 |--------|------|-------|------------|----------|-----------|
 | S1 | Window server, input and display security | Waiting on owner | #44, #48, #55 | | Sign-off on `docs/desktop/proposals/display-security-and-protocol-1.1.md`; then limit `fb.map`, `fb.flip`, `cursor.set` and `input.poll` to system processes (all four are still `PRIV_USER` in `syscall_table.def`) |
-| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open), #83 (Settings expanded, still in the desktop) | #92 (Text Editor and Task Manager) | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and needs proc.list/info/kill (S3 PR 5) to list and end processes; 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
-| S3 | Kernel process, file and terminal syscalls | In progress | #49, #86 | #58, #88 | mmap/munmap (11, 12) merged in #86; pipe, spawn_ex, wait_ex and PTY 60 to 65 in #88; still to do: ftruncate, fsync, statfs, then the FILEIO flag |
+| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open), #83 (Settings expanded, still in the desktop) | #92 (Text Editor and Task Manager) | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and lists and ends processes through proc.list/info/kill (S3); 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
+| S3 | Kernel process, file and terminal syscalls | In progress | #49, #58, #86, #88 | ftruncate, statfs, uname, sys.stats, proc.* (PRNUM) | Every S3 number is registered and Task Manager uses proc.*; still to do before the FILEIO flag: `exec` environment and argument limits (section 4.4) and `obj.wait` on fds (4.5); nxlibc wrappers for 28, 37 and 51 to 56 |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | #86 | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
 | S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY; next: file commands (`ls`, `cat`, `cp`), history and arrow keys |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66 | nxhttp (`lib/nxhttp`) | Root store on the image: owner decision D5 (nxhttp takes the roots from the caller) |
@@ -34,7 +34,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Gap | Stream | State |
 |-----|--------|-------|
 | C library (stdio, stdlib, string, time) | S4 | In progress (2026-12-07) |
-| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress (pipe and spawn_ex in review with the shell) |
+| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress: all calls are registered; `exec` environment and `obj.wait` on fds left |
 | Userspace shell in Terminal (PTY) | S3, S5 | In progress (pipe, spawn_ex, wait_ex, PTY 60 to 65, `/bin/nxsh` and Terminal in review) |
 | HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` in review (host test, `tlstest` in QEMU 2026-12-07); no root store on the image (D5) |
 | Signed packages, real store client, Store app | S7 | In progress (signed packages and installing; no store yet) |
