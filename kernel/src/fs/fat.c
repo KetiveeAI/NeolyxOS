@@ -1757,6 +1757,8 @@ int fat_mount(vfs_mount_t *mount) {
     } else {
         fat->fat_type = FAT_TYPE_FAT32;
         fat->root_cluster = bpb->root_cluster;
+        /* 0 and 0xFFFF mean no FSInfo sector; it is in the reserved area */
+        if (bpb->fs_info != 0 && bpb->fs_info < bpb->bpb.reserved_sectors) fat->fsinfo_sector = bpb->fs_info;
     }
     
     /* Copy volume label */
@@ -1808,12 +1810,42 @@ int fat_unmount(vfs_mount_t *mount) {
 }
 
 /*
+ * fat_store_free_count - Write the number of free clusters to the FSInfo
+ * sector when it changed. Other systems show it as free space, and disk
+ * checkers report a wrong one. A sector without the FSInfo signatures is left
+ * alone. Returns VFS_OK, or an error (logged).
+ */
+static int fat_store_free_count(fat_mount_t *fat) {
+    if (!fat || fat->fsinfo_sector == 0 || fat->bytes_per_sector != FAT_SECTOR_SIZE) return VFS_OK;
+    
+    uint32_t info[FAT_SECTOR_SIZE / 4];
+    uint32_t free_clusters = 0;
+    int rc = fat_count_free(fat, &free_clusters);
+    if (rc == VFS_OK && fat_read_sector(fat->device, fat->fsinfo_sector, info) != 0) rc = VFS_ERR_IO;
+    if (rc == VFS_OK) {
+        /* Signatures at bytes 0, 484 and 508, the free count at 488 */
+        if (info[0] != 0x41615252 || info[121] != 0x61417272 || info[127] != 0xAA550000) {
+            serial_puts("[FAT] no valid FSInfo sector, free count not stored\n");
+            fat->fsinfo_sector = 0;
+            return VFS_OK;
+        }
+        if (info[122] == free_clusters) return VFS_OK;
+        info[122] = free_clusters;
+        if (fat_write_sector(fat->device, fat->fsinfo_sector, info) != 0) rc = VFS_ERR_IO;
+    }
+    if (rc != VFS_OK) serial_puts("[FAT] ERROR: cannot store the free cluster count\n");
+    return rc;
+}
+
+/*
  * fat_sync - Put everything written to this volume on the media.
  *
- * The FAT driver writes every sector through to the disk at once (no
- * cached FAT, directory or FSInfo sectors), so the only thing left is the
- * drive's own volatile write cache: flush it. Returns VFS_ERR_IO when the
- * flush fails, so fsync and shutdown can report it.
+ * The FAT driver writes every file, FAT and directory sector through to the
+ * disk at once. What is left is the free count and the drive's own volatile
+ * write cache: store the one, flush the other. Returns VFS_ERR_IO when the
+ * flush fails, so fsync and shutdown can report it. The free count is only
+ * advice to other systems: a failure to store it is logged and does not fail
+ * the sync of files that are safe.
  */
 int fat_sync(vfs_mount_t *mount) {
     if (!mount || !mount->device) {
@@ -1821,6 +1853,7 @@ int fat_sync(vfs_mount_t *mount) {
         return VFS_ERR_INVALID;
     }
     fat_ahci_dev_t *dev = (fat_ahci_dev_t *)mount->device;
+    (void)fat_store_free_count((fat_mount_t *)mount->private_data);     /* logged */
     if (ahci_flush(dev->port) != 0) {
         serial_puts("[FAT] sync: disk cache flush FAILED for ");
         serial_puts(mount->path);

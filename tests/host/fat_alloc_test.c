@@ -59,9 +59,9 @@ static uint32_t bad_read = NONE, bad_write = NONE;
 
 int ahci_read(int port, uint64_t sector, uint32_t count, void *buffer) {
     (void)port;
-    if (count != 1 || sector >= SECTORS || sector == bad_read) return -1;
-    if (sector >= RESERVED && sector < RESERVED + FAT_SIZE) fat_reads++;
-    memcpy(buffer, disk[sector], 512);
+    if (count == 0 || sector + count > SECTORS || (bad_read >= sector && bad_read < sector + count)) return -1;
+    for (uint64_t s = sector; s < sector + count; s++) if (s >= RESERVED && s < RESERVED + FAT_SIZE) fat_reads++;
+    memcpy(buffer, disk[sector], count * 512u);
     return 0;
 }
 int ahci_write(int port, uint64_t sector, uint32_t count, const void *buffer) {
@@ -96,6 +96,9 @@ static void volume(uint32_t used_to) {
     bpb->bpb.total_sectors_32 = SECTORS;
     bpb->fat_size_32 = FAT_SIZE;
     bpb->root_cluster = 2;
+    bpb->fs_info = 1;
+    disk[1][0] = 0x41615252; disk[1][121] = 0x61417272; disk[1][127] = 0xAA550000;
+    disk[1][122] = 12345;               /* wrong until the first sync */
     memcpy(b + 82, "FAT32   ", 8);
     b[510] = 0x55; b[511] = 0xAA;
     put(0, 0x0FFFFFF8);
@@ -296,12 +299,32 @@ static void test_chain_place(void) {
     CHECK(d->ops->read(d, back, 60000, 10) == 10 && memcmp(back, data + 60000, 10) == 0, "no recovery after the error");
 }
 
+/* Sync stores the free cluster count where other systems look for it */
+static void test_free_count(void) {
+    static uint8_t data[50 * 512];
+    volume(1000);
+    CHECK(fat_sync(&mnt) == VFS_OK && disk[1][122] == LAST - 1000, "free count %u after a sync", disk[1][122]);
+    vfs_node_t *f = new_file("a.bin");
+    CHECK(f->ops->write(f, data, 0, sizeof(data)) == (int64_t)sizeof(data), "write");
+    CHECK(fat_sync(&mnt) == VFS_OK && disk[1][122] == LAST - 1050, "free count %u after a write", disk[1][122]);
+    CHECK(mnt.root->ops->unlink(mnt.root, "a.bin") == VFS_OK, "delete");
+    bad_write = 1;
+    CHECK(fat_sync(&mnt) == VFS_OK, "a sync failed for the free count alone");
+    bad_write = NONE;
+    CHECK(fat_sync(&mnt) == VFS_OK && disk[1][122] == LAST - 1000, "free count %u after a delete", disk[1][122]);
+
+    volume(1000);
+    disk[1][121] = 0;                           /* not an FSInfo sector */
+    CHECK(fat_sync(&mnt) == VFS_OK && disk[1][122] == 12345, "wrote into a sector that is not FSInfo");
+}
+
 int main(void) {
     test_hint();
     test_full_reuse();
     test_errors();
     test_big_file();
     test_chain_place();
+    test_free_count();
     printf("[FATALLOC] %d checks, %d failed\n", checks, failures);
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
