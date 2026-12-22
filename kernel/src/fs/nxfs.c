@@ -673,6 +673,7 @@ static int nxfs_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type
 static int nxfs_vfs_unlink(vfs_node_t *parent, const char *name);
 static int nxfs_vfs_stat(vfs_node_t *node);
 static int nxfs_vfs_truncate(vfs_node_t *node, uint64_t size);
+static void nxfs_vfs_refresh(vfs_node_t *dst, const vfs_node_t *src);
 static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
                            vfs_node_t *new_parent, const char *new_name);
 static int nxfs_vfs_chmod(vfs_node_t *node, uint32_t mode);
@@ -692,6 +693,7 @@ static vfs_operations_t nxfs_ops = {
     .stat = nxfs_vfs_stat,
     .chmod = nxfs_vfs_chmod,
     .chown = nxfs_vfs_chown,
+    .refresh = nxfs_vfs_refresh,
 };
 
 /* ============ Directory Operations ============ */
@@ -1055,56 +1057,115 @@ static int nxfs_vfs_stat(vfs_node_t *node) {
     return VFS_OK;
 }
 
-/**
- * nxfs_vfs_truncate - Resize a file
+/*
+ * Write zeros from @from up to @to through the normal write path, which
+ * allocates the blocks that are missing.
  */
-static int nxfs_vfs_truncate(vfs_node_t *node, uint64_t new_size) {
-    if (!node || !node->private_data) return VFS_ERR_INVALID;
-    if (node->type == VFS_DIRECTORY) return VFS_ERR_IS_DIR;
-    
+static int nxfs_write_zeros(vfs_node_t *node, uint64_t from, uint64_t to) {
+    if (from >= to) return VFS_OK;
+    uint8_t *zero = (uint8_t *)kzalloc(NXFS_BLOCK_SIZE);
+    if (!zero) return VFS_ERR_NO_MEM;
+    int rc = VFS_OK;
+    while (from < to) {
+        uint64_t n = NXFS_BLOCK_SIZE - from % NXFS_BLOCK_SIZE;
+        if (n > to - from) n = to - from;
+        int64_t w = nxfs_vfs_write(node, zero, from, n);
+        if (w != (int64_t)n) { rc = w < 0 ? (int)w : VFS_ERR_NO_SPACE; break; }
+        from += n;
+    }
+    kfree(zero);
+    return rc;
+}
+
+/* Free every block past @new_size and record the new length. */
+static int nxfs_cut(vfs_node_t *node, uint64_t new_size) {
     nxfs_inode_t *inode = (nxfs_inode_t *)node->private_data;
     nxfs_mount_t *nxfs = (nxfs_mount_t *)node->mount->private_data;
-    
-    uint64_t old_blocks = (inode->size + NXFS_BLOCK_SIZE - 1) / NXFS_BLOCK_SIZE;
     uint64_t new_blocks = (new_size + NXFS_BLOCK_SIZE - 1) / NXFS_BLOCK_SIZE;
     
-    if (new_size < inode->size) {
-        /* Shrinking - free excess blocks */
-        for (int i = 0; i < 12; i++) {
-            if (inode->extents[i].block_count == 0) break;
-            
-            uint64_t ext_start = inode->extents[i].logical_start;
-            uint64_t ext_end = ext_start + inode->extents[i].block_count;
-            
-            if (ext_start >= new_blocks) {
-                /* Free entire extent */
-                for (uint32_t j = 0; j < inode->extents[i].block_count; j++) {
-                    nxfs_free_block(nxfs, inode->extents[i].start_block + j);
-                }
-                inode->extents[i].block_count = 0;
-            } else if (ext_end > new_blocks) {
-                /* Partial free */
-                uint32_t keep = new_blocks - ext_start;
-                for (uint32_t j = keep; j < inode->extents[i].block_count; j++) {
-                    nxfs_free_block(nxfs, inode->extents[i].start_block + j);
-                }
-                inode->extents[i].block_count = keep;
+    for (int i = 0; i < 12; i++) {
+        if (inode->extents[i].block_count == 0) break;
+        
+        uint64_t ext_start = inode->extents[i].logical_start;
+        uint64_t ext_end = ext_start + inode->extents[i].block_count;
+        
+        if (ext_start >= new_blocks) {
+            /* Free entire extent */
+            for (uint32_t j = 0; j < inode->extents[i].block_count; j++) {
+                nxfs_free_block(nxfs, inode->extents[i].start_block + j);
             }
+            inode->extents[i].block_count = 0;
+        } else if (ext_end > new_blocks) {
+            /* Partial free */
+            uint32_t keep = new_blocks - ext_start;
+            for (uint32_t j = keep; j < inode->extents[i].block_count; j++) {
+                nxfs_free_block(nxfs, inode->extents[i].start_block + j);
+            }
+            inode->extents[i].block_count = keep;
         }
     }
-    /* Growing is handled by write() when data is written */
     
     inode->size = new_size;
     inode->blocks = new_blocks;
     node->size = new_size;
-    
-    (void)old_blocks;
     if (nxfs_write_inode(nxfs, node->inode, inode) != 0) {
         serial_puts("[NXFS] ERROR: truncate: cannot write the inode\n");
         return VFS_ERR_IO;
     }
-    
     return VFS_OK;
+}
+
+/**
+ * nxfs_vfs_truncate - Set a file's length (ftruncate, O_TRUNC)
+ *
+ * Growing writes zeros: the read path has no notion of a hole. The write
+ * path records every new block as an extent of its own and drops the ones
+ * that do not fit the inode's 12 extents, so a length that needs more is
+ * refused with VFS_ERR_FBIG instead of losing data later.
+ */
+static int nxfs_vfs_truncate(vfs_node_t *node, uint64_t new_size) {
+    if (!node || !node->private_data || !node->mount) return VFS_ERR_INVALID;
+    if (node->type == VFS_DIRECTORY) return VFS_ERR_IS_DIR;
+    
+    nxfs_inode_t *inode = (nxfs_inode_t *)node->private_data;
+    nxfs_mount_t *nxfs = (nxfs_mount_t *)node->mount->private_data;
+    if (!nxfs) return VFS_ERR_INVALID;
+    if (nxfs->flags & NXFS_MOUNT_RDONLY) return VFS_ERR_READ_ONLY;
+    
+    uint64_t old_size = inode->size;
+    if (new_size == old_size) return VFS_OK;
+    
+    if (new_size < old_size) {
+        /* What was cut off must not come back when the file grows again */
+        uint64_t end = (new_size + NXFS_BLOCK_SIZE - 1) / NXFS_BLOCK_SIZE * NXFS_BLOCK_SIZE;
+        if (end > old_size) end = old_size;
+        int rc = nxfs_write_zeros(node, new_size, end);
+        if (rc != VFS_OK) return rc;
+        return nxfs_cut(node, new_size);
+    }
+    
+    uint64_t covered = 0;
+    uint64_t slots = 0;
+    for (int i = 0; i < 12; i++) {
+        if (inode->extents[i].block_count == 0) { slots = 12 - (uint64_t)i; break; }
+        covered += inode->extents[i].block_count;
+    }
+    uint64_t need = new_size / NXFS_BLOCK_SIZE + (new_size % NXFS_BLOCK_SIZE ? 1 : 0);
+    if (need > covered + slots) return VFS_ERR_FBIG;
+    if (need > covered && need - covered > nxfs->superblock.free_blocks) return VFS_ERR_NO_SPACE;
+    
+    int rc = nxfs_write_zeros(node, old_size, new_size);
+    if (rc != VFS_OK && nxfs_cut(node, old_size) != VFS_OK) {
+        serial_puts("[NXFS] ERROR: truncate: undo failed\n");
+    }
+    return rc;
+}
+
+/* Another open node of the same file was written or resized. */
+static void nxfs_vfs_refresh(vfs_node_t *dst, const vfs_node_t *src) {
+    if (!dst->private_data || !src->private_data || dst->private_data == src->private_data) return;
+    nxfs_memcpy(dst->private_data, src->private_data, sizeof(nxfs_inode_t));
+    dst->size = src->size;
 }
 
 /**
@@ -1363,6 +1424,16 @@ int nxfs_sync(vfs_mount_t *mount) {
     return rc;
 }
 
+static int nxfs_statfs(vfs_mount_t *mount, vfs_statfs_t *out) {
+    if (!mount || !mount->private_data || !out) return VFS_ERR_INVALID;
+    nxfs_mount_t *nxfs = (nxfs_mount_t *)mount->private_data;
+    out->block_size = NXFS_BLOCK_SIZE;
+    out->total_blocks = nxfs->superblock.total_blocks;
+    out->free_blocks = nxfs->superblock.free_blocks;
+    out->read_only = (nxfs->flags & NXFS_MOUNT_RDONLY) != 0;
+    return VFS_OK;
+}
+
 /* ============ NXFS Filesystem Type ============ */
 
 static vfs_fs_type_t nxfs_fs_type = {
@@ -1370,6 +1441,7 @@ static vfs_fs_type_t nxfs_fs_type = {
     .mount = nxfs_mount,
     .unmount = nxfs_unmount,
     .sync = nxfs_sync,
+    .statfs = nxfs_statfs,
 };
 
 static vfs_fs_type_t nxfs_enc_fs_type = {
@@ -1377,6 +1449,7 @@ static vfs_fs_type_t nxfs_enc_fs_type = {
     .mount = nxfs_mount,  /* Same mount, but encrypted flag set */
     .unmount = nxfs_unmount,
     .sync = nxfs_sync,
+    .statfs = nxfs_statfs,
 };
 
 void nxfs_init(void) {

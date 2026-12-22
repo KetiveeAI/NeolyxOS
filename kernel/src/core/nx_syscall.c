@@ -33,6 +33,8 @@ static void serial_dec(int64_t val) {
     serial_puts(&buf[i + 1]);
 }
 
+#include "core/nx_proc.h"
+
 extern uint64_t g_framebuffer_addr;     /* video/framebuffer.c */
 
 /* Forward declare all syscall handlers */
@@ -78,6 +80,7 @@ int64_t sys_abi_query_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3,
     info.flags |= NX_ABI_FLAG_NET;        /* net.if_list (133); with the Beta ABI batch
                                            * also sock.setopt, sock.poll, net.resolve */
     info.flags |= NX_ABI_FLAG_RANDOM;     /* random.get (57), Beta ABI batch */
+    info.flags |= NX_ABI_FLAG_PROC;       /* uname, sys.stats, proc.* (51-56), section 9 */
     info.flags |= NX_ABI_FLAG_PTY;        /* pty.* (60-65), beta-process-abi.md section 8 */
     info.syscall_count = nx_syscall_count;
     info.reserved[0] = 0;

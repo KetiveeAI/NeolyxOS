@@ -38,6 +38,8 @@
 #include "core/panic.h"
 #include "core/nx_handle.h"
 #include "core/nx_mmap.h"
+#include "core/nx_proc.h"
+#include "drivers/pit.h"
 
 /* ============ External Dependencies ============ */
 
@@ -86,6 +88,9 @@ static volatile int preempt_for_urgent = 0;
 
 /* Processes in PROC_STATE_SLEEPING (lets the timer skip the scan) */
 static uint32_t sleeping_count = 0;
+
+/* Live processes with PROC_FLAG_TERM_PENDING (lets the timer skip the scan) */
+static uint32_t term_pending_count = 0;
 
 /* Zombies whose kernel stacks still need freeing */
 static uint32_t dead_pending = 0;
@@ -270,13 +275,17 @@ static uint32_t reserve_class_for(uint32_t proc_flags, uint32_t sched_class) {
     return (sched_class == NX_CLASS_BACKGROUND) ? AS_CLASS_BACKGROUND : AS_CLASS_NORMAL;
 }
 
-uint32_t process_set_class(process_t *proc, uint32_t cls) {
-    if (!proc) return 0;
+/*
+ * Change what decides a process's run queue. Its queue is derived from
+ * these fields, so it leaves the queue before they change and joins the
+ * right one afterwards.
+ */
+static void set_queue_fields(process_t *proc, uint32_t cls, uint8_t low_prio) {
     uint64_t flags = irq_save();
-    uint32_t old = proc->sched_class;
     int queued = sq_contains(&run_queues, proc);
     if (queued) sq_remove(&run_queues, proc);
     proc->sched_class = cls;
+    proc->low_prio = low_prio;
     proc->priority = sq_priority_of(sq_class_of(proc));
     /* K2: the memory limit follows the class */
     if (proc->as) proc->as->reserve_class = reserve_class_for(proc->flags, cls);
@@ -289,7 +298,18 @@ uint32_t process_set_class(process_t *proc, uint32_t cls) {
         }
     }
     irq_restore(flags);
+}
+
+uint32_t process_set_class(process_t *proc, uint32_t cls) {
+    if (!proc) return 0;
+    uint32_t old = proc->sched_class;
+    set_queue_fields(proc, cls, proc->low_prio);
     return old;
+}
+
+void process_set_low_priority(process_t *proc, int low) {
+    if (!proc) return;
+    set_queue_fields(proc, proc->sched_class, low ? 1 : 0);
 }
 
 void scheduler_remove(process_t *proc) {
@@ -440,6 +460,7 @@ void process_init(void) {
     proc_memset(&run_queues, 0, sizeof(run_queues));
     preempt_for_urgent = 0;
     sleeping_count = 0;
+    term_pending_count = 0;
     dead_pending = 0;
     pid_cursor = 1;
 
@@ -662,6 +683,7 @@ static int apply_spawn_opts(process_t *proc, const process_spawn_opts_t *opts) {
 
     if (opts->new_job) proc->job = proc->pid;
     else if (opts->job) proc->job = opts->job;
+    proc->proc_admin = opts->proc_admin ? 1 : 0;
 
     int any = 0;
     for (int fd = 0; fd < PROCESS_FD_MAX; fd++) if (opts->fds[fd]) any = 1;
@@ -883,6 +905,10 @@ int32_t process_spawn_file_ex(const char *path, int argc, const char *const *arg
  */
 static void terminate(process_t *proc, int exit_code) {
     proc->exit_code = exit_code;
+    if (proc->flags & PROC_FLAG_TERM_PENDING) {
+        proc->flags &= ~(uint32_t)PROC_FLAG_TERM_PENDING;
+        if (term_pending_count) term_pending_count--;
+    }
 
     /* A process's files are its own: nothing it left open outlives it,
      * including the reference a read or write it was asleep in held */
@@ -995,6 +1021,56 @@ int process_end(process_t *proc, int exit_code) {
     terminate(proc, exit_code);
     irq_restore(flags);
     return 0;
+}
+
+int process_request_term(process_t *proc, uint32_t grace_ms) {
+    if (!proc || proc == idle_process) return -1;
+    if (proc->state == PROC_STATE_ZOMBIE || proc->state == PROC_STATE_DEAD) return -1;
+    if (proc->flags & (PROC_FLAG_SYSTEM | PROC_FLAG_KERNEL)) return -1;
+    if (!(proc->flags & PROC_FLAG_USER)) return -1;
+
+    uint64_t flags = irq_save();
+    uint64_t ticks = ((uint64_t)grace_ms * PIT_TICK_RATE + 999) / 1000;
+    uint64_t deadline = pit_get_ticks() + ticks;
+    if (!(proc->flags & PROC_FLAG_TERM_PENDING)) {
+        proc->flags |= PROC_FLAG_TERM_PENDING;
+        proc->term_deadline = deadline;
+        term_pending_count++;
+    } else if (deadline < proc->term_deadline) {
+        proc->term_deadline = deadline;
+    }
+    irq_restore(flags);
+    return 0;
+}
+
+/*
+ * End processes whose TERM deadline passed. Only called when the tick
+ * interrupted ring 3 or the idle loop, so no kernel work is cut in half.
+ * Does not return when the interrupted process itself is due.
+ */
+static void term_deadlines(void) {
+    if (term_pending_count == 0) return;
+
+    uint64_t now = pit_get_ticks();
+    int self_due = 0;
+    for (uint32_t i = 1; i < MAX_PROCESSES && term_pending_count; i++) {
+        process_t *p = process_table[i];
+        if (!p || !(p->flags & PROC_FLAG_TERM_PENDING) || now < p->term_deadline) continue;
+        serial_puts("[PROC] PID ");
+        serial_dec(p->pid);
+        serial_puts(" ('");
+        serial_puts(p->name);
+        serial_puts("') did not end in time after TERM; ending it (exit 143)\n");
+        if (p == current_process) {
+            self_due = 1;               /* last: it does not come back */
+        } else if (process_end(p, NX_STATUS_TERM) != 0) {
+            /* Cannot happen (request_term checked it); never retry every tick */
+            serial_puts("[PROC] ERROR: could not end it\n");
+            p->flags &= ~(uint32_t)PROC_FLAG_TERM_PENDING;
+            term_pending_count--;
+        }
+    }
+    if (self_due) process_exit(NX_STATUS_TERM);
 }
 
 /* ============ Blocking ============ */
@@ -1137,6 +1213,8 @@ void scheduler_tick_irq(int from_user) {
     if (from_user) nx_mem_reclaim_tick();
 
     if (current_process == idle_process) {
+        idle_process->total_time++;     /* sys.stats idle_ms */
+        term_deadlines();
         if (sq_any(&run_queues)) schedule();
         return;
     }
@@ -1145,6 +1223,7 @@ void scheduler_tick_irq(int from_user) {
 
     /* Kernel code is never preempted; only ring 3 and idle */
     if (!from_user) return;
+    term_deadlines();
 
     /* A more urgent process woke while this one runs: switch now */
     if (preempt_for_urgent && sq_class_of(current_process) != SQ_CLASS_SYSTEM) {
@@ -1257,6 +1336,7 @@ int process_exec(const char *path, char *const argv[], char *const envp[]) {
     nx_ipc_release(self);
     nx_mmap_release(self);      /* frames go with the old address space */
     nx_fd_close_on_exec(self);
+    self->proc_admin = 0;       /* granted to the program that was started, not this one */
 
     addrspace_t *old = self->as;
     self->as = as;

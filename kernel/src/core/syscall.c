@@ -17,7 +17,9 @@
 #include "core/nx_fdtab.h"
 #include "core/acpi_power.h"
 #include "core/nx_power.h"
+#include "drivers/pit.h"
 #include "core/nx_display.h"
+#include "core/nx_procinfo.h"
 
 /* ============ External Dependencies ============ */
 
@@ -417,14 +419,14 @@ int64_t sys_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, 
     sc_strcpy(info.os_name, "NeolyxOS", 32);
     sc_strcpy(info.os_version, "1.0.0", 32);
     sc_strcpy(info.arch, "x86_64", 16);
-    info.uptime_ms = pit_get_ticks();
+    info.uptime_ms = pit_get_ticks() * 1000 / PIT_TICK_RATE;
     
     pmm_stats_t stats;
     pmm_get_stats(&stats);
     info.total_memory = stats.total_memory;
     info.free_memory = stats.free_memory;
     info.num_cpus = 1;
-    info.num_processes = 1;  /* TODO: Get actual count */
+    info.num_processes = nx_proc_count();
     
     if (syscall_copy_to_user((void *)info_ptr, &info, sizeof(info)) != 0) {
         return -EFAULT;

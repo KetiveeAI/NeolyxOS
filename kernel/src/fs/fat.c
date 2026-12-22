@@ -159,27 +159,89 @@ uint32_t fat_get_next_cluster(fat_mount_t *fat, uint32_t cluster) {
     return next;
 }
 
+/*
+ * fat_alloc_cluster - Take the first free cluster and mark it end-of-chain
+ * in every FAT copy. Returns 0 when none is free or the FAT cannot be
+ * written. Reads each FAT sector once and starts at free_hint.
+ */
 uint32_t fat_alloc_cluster(fat_mount_t *fat) {
     uint8_t buffer[FAT_SECTOR_SIZE];
+    if (!fat || fat->bytes_per_sector < 4 || fat->bytes_per_sector > FAT_SECTOR_SIZE) return 0;
     
-    for (uint32_t cluster = 2; cluster < fat->total_clusters + 2; cluster++) {
-        uint32_t fat_offset = cluster * 4;
-        uint32_t fat_sector = fat->fat_start + (fat_offset / fat->bytes_per_sector);
-        uint32_t offset_in_sector = fat_offset % fat->bytes_per_sector;
-        
-        if (fat_read_sector(fat->device, fat_sector, buffer) != 0) {
-            continue;
+    uint32_t per_sector = fat->bytes_per_sector / 4;
+    uint32_t end = fat->total_clusters + 2;
+    uint32_t loaded = 0xFFFFFFFFu;
+    int all_read = 1;       /* a skipped sector may hold free clusters: keep the hint */
+    
+    uint32_t cluster = fat->free_hint < 2 ? 2 : fat->free_hint;
+    while (cluster < end) {
+        uint32_t sector = cluster / per_sector;
+        if (sector != loaded) {
+            if (fat_read_sector(fat->device, fat->fat_start + sector, buffer) != 0) {
+                all_read = 0;
+                cluster = (sector + 1) * per_sector;
+                continue;
+            }
+            loaded = sector;
         }
         
-        uint32_t entry = *(uint32_t *)(buffer + offset_in_sector) & 0x0FFFFFFF;
+        uint32_t entry = ((uint32_t *)buffer)[cluster % per_sector] & 0x0FFFFFFF;
         if (entry == FAT32_FREE) {
-            /* Mark as end of chain in every FAT copy */
             if (fat_set_entry(fat, cluster, 0x0FFFFFFF) != 0) return 0;
+            if (all_read) fat->free_hint = cluster + 1;
             return cluster;
         }
+        cluster++;
     }
     
+    if (all_read) fat->free_hint = end;
     return 0;  /* No free clusters */
+}
+
+/* FAT sectors read at once when counting free clusters */
+#define FAT_COUNT_SECTORS 64
+
+/*
+ * fat_count_free - Number of free clusters. The whole FAT is read once per
+ * mount; after that fat_set_entry() keeps the number right.
+ */
+static int fat_count_free(fat_mount_t *fat, uint32_t *out) {
+    if (fat->free_known) { *out = fat->free_count; return VFS_OK; }
+    if (fat->bytes_per_sector != FAT_SECTOR_SIZE) return VFS_ERR_INVALID;
+    
+    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)fat->device;
+    if (!dev) return VFS_ERR_INVALID;
+    uint32_t *buf = (uint32_t *)kmalloc(FAT_COUNT_SECTORS * FAT_SECTOR_SIZE);
+    if (!buf) return VFS_ERR_NO_MEM;
+    
+    const uint32_t per_sector = FAT_SECTOR_SIZE / 4;
+    uint32_t end = fat->total_clusters + 2;
+    uint32_t sectors = (uint32_t)(((uint64_t)end + per_sector - 1) / per_sector);
+    if (sectors > fat->fat_sectors) {
+        serial_puts("[FAT] ERROR: the FAT is smaller than the volume needs\n");
+        kfree(buf);
+        return VFS_ERR_IO;
+    }
+    uint32_t count = 0;
+    for (uint32_t s = 0; s < sectors; s += FAT_COUNT_SECTORS) {
+        uint32_t n = sectors - s < FAT_COUNT_SECTORS ? sectors - s : FAT_COUNT_SECTORS;
+        if (ahci_read(dev->port, dev->partition_offset + fat->fat_start + s, n, buf) != 0) {
+            serial_puts("[FAT] ERROR: cannot read the FAT to count free space\n");
+            kfree(buf);
+            return VFS_ERR_IO;
+        }
+        for (uint32_t i = 0; i < n * per_sector; i++) {
+            uint32_t cluster = s * per_sector + i;
+            if (cluster < 2) continue;
+            if (cluster >= end) break;
+            if ((buf[i] & 0x0FFFFFFF) == FAT32_FREE) count++;
+        }
+    }
+    kfree(buf);
+    fat->free_count = count;
+    fat->free_known = 1;
+    *out = count;
+    return VFS_OK;
 }
 
 int fat_free_chain(fat_mount_t *fat, uint32_t start) {
@@ -290,6 +352,15 @@ static int fat_set_entry(fat_mount_t *fat, uint32_t cluster, uint32_t value) {
         /* The top 4 bits of a FAT32 entry are reserved and must be kept */
         *(uint32_t *)(buf + off_in_sector) = (old & 0xF0000000) | (value & 0x0FFFFFFF);
         if (fat_write_sector(fat->device, sector, buf) != 0) return -1;
+        
+        /* Free-space bookkeeping follows the first copy, the one read back */
+        if (c == 0) {
+            int was_free = (old & 0x0FFFFFFF) == FAT32_FREE;
+            int is_free = (value & 0x0FFFFFFF) == FAT32_FREE;
+            if (is_free && cluster < fat->free_hint) fat->free_hint = cluster;
+            if (was_free && !is_free && fat->free_count) fat->free_count--;
+            if (!was_free && is_free) fat->free_count++;
+        }
     }
     return 0;
 }
@@ -690,29 +761,169 @@ out:
     return result;
 }
 
-/* Shrink a file to zero length. Other sizes are not supported yet. */
+/* Zero a cluster from byte @from to its end. */
+static int fat_zero_tail(fat_mount_t *fat, uint32_t cluster, uint32_t from, uint8_t *scratch) {
+    if (from >= fat->bytes_per_cluster) return VFS_OK;
+    if (from > 0 && fat_read_cluster(fat, cluster, scratch) != 0) return VFS_ERR_IO;
+    fat_memset(scratch + from, 0, fat->bytes_per_cluster - from);
+    return fat_write_cluster(fat, cluster, scratch) == 0 ? VFS_OK : VFS_ERR_IO;
+}
+
+/*
+ * Shorten a file. The entry gets the new size first and the clusters past
+ * it are freed last: a crash in between leaks clusters, never leaves the
+ * entry pointing at freed ones. Fails without a change while the chain or
+ * the entry cannot be read or written; a later I/O error is reported with
+ * the new length already in place.
+ */
+static int fat_shrink(fat_mount_t *fat, vfs_node_t *node, uint64_t size, uint8_t *scratch) {
+    uint32_t first = (uint32_t)(uintptr_t)node->private_data;
+    uint64_t old_size = node->size;
+    uint32_t last = 0;                  /* last cluster to keep, 0 = none */
+    uint32_t drop = first;              /* first cluster to free, < 2 = none */
+    
+    if (size > 0) {
+        uint32_t keep = (uint32_t)((size + fat->bytes_per_cluster - 1) / fat->bytes_per_cluster);
+        last = first;
+        for (uint32_t i = 1; i < keep && last >= 2; i++) {
+            if (fat_next_cluster(fat, last, &last) != VFS_OK) return VFS_ERR_IO;
+        }
+        if (last < 2) {
+            serial_puts("[FAT] ERROR: truncate: the cluster chain is shorter than the file\n");
+            return VFS_ERR_IO;
+        }
+        if (fat_next_cluster(fat, last, &drop) != VFS_OK) return VFS_ERR_IO;
+    }
+    
+    node->size = size;
+    if (size == 0) node->private_data = (void *)(uintptr_t)0;
+    int rc = fat_update_dirent(fat, node, scratch);
+    if (rc != VFS_OK) {
+        node->size = old_size;
+        node->private_data = (void *)(uintptr_t)first;
+        return rc;
+    }
+    
+    if (last >= 2) {
+        /* What was cut off must not come back when the file grows again */
+        uint32_t tail = (uint32_t)(size % fat->bytes_per_cluster);
+        if (tail && fat_zero_tail(fat, last, tail, scratch) != VFS_OK) {
+            serial_puts("[FAT] ERROR: truncate: cannot clear the last cluster\n");
+            rc = VFS_ERR_IO;
+        }
+        if (drop >= 2 && fat_set_entry(fat, last, 0x0FFFFFFF) != 0) {
+            serial_puts("[FAT] ERROR: truncate: cannot end the cluster chain\n");
+            return VFS_ERR_IO;          /* still linked: freeing it would corrupt the file */
+        }
+    }
+    if (drop >= 2 && fat_free_chain(fat, drop) != 0) {
+        serial_puts("[FAT] Truncate: freeing cluster chain failed (clusters leaked)\n");
+    }
+    return rc;
+}
+
+/*
+ * Lengthen a file with zeros. The new clusters are taken and zeroed as a
+ * chain of their own and linked only when all of them exist, so running
+ * out of space or a failed write leaves the file as it was.
+ */
+static int fat_grow(fat_mount_t *fat, vfs_node_t *node, uint64_t size, uint8_t *scratch) {
+    const uint32_t bpc = fat->bytes_per_cluster;
+    uint32_t first = (uint32_t)(uintptr_t)node->private_data;
+    uint64_t old_size = node->size;
+    uint32_t need = (uint32_t)((size + bpc - 1) / bpc);
+    uint32_t old_index = (uint32_t)(old_size / bpc);    /* cluster holding the old end */
+    
+    /* How much of the chain exists already, and where the old end is */
+    uint32_t have = 0, last = 0, at_end = 0;
+    for (uint32_t c = first; c >= 2 && have < need; ) {
+        if (have == old_index) at_end = c;
+        last = c;
+        have++;
+        if (fat_next_cluster(fat, c, &c) != VFS_OK) return VFS_ERR_IO;
+    }
+    if (have < old_index) {
+        serial_puts("[FAT] ERROR: truncate: the cluster chain is shorter than the file\n");
+        return VFS_ERR_IO;
+    }
+    
+    uint32_t free_clusters = 0;
+    int rc = fat_count_free(fat, &free_clusters);
+    if (rc != VFS_OK) return rc;
+    if (need - have > free_clusters) return VFS_ERR_NO_SPACE;
+    
+    uint32_t head = 0, tail = 0;
+    for (uint32_t i = have; i < need; i++) {
+        uint32_t c = fat_alloc_linked(fat, tail, scratch);
+        if (c < 2) {
+            /* There was room, so this is a disk error */
+            if (head && fat_free_chain(fat, head) != 0) {
+                serial_puts("[FAT] Truncate: undo failed (clusters leaked)\n");
+            }
+            return VFS_ERR_IO;
+        }
+        if (!head) head = c;
+        tail = c;
+    }
+    
+    /* Clear from the old end through the clusters the file already had */
+    uint32_t from = (uint32_t)(old_size % bpc);
+    for (uint32_t c = at_end, i = old_index; rc == VFS_OK && c >= 2 && i < need; i++) {
+        rc = fat_zero_tail(fat, c, from, scratch);
+        from = 0;
+        if (rc == VFS_OK) rc = fat_next_cluster(fat, c, &c);
+    }
+    
+    int linked = 0;
+    if (rc == VFS_OK && head) {
+        if (last >= 2) {
+            if (fat_set_entry(fat, last, head) != 0) rc = VFS_ERR_IO;
+            linked = 1;                 /* one FAT copy may hold the link even on failure */
+        } else {
+            node->private_data = (void *)(uintptr_t)head;
+        }
+    }
+    if (rc == VFS_OK) {
+        node->size = size;
+        rc = fat_update_dirent(fat, node, scratch);
+    }
+    if (rc == VFS_OK) return VFS_OK;
+    
+    /* Undo: the old length, the old chain, and the new clusters free again */
+    node->size = old_size;
+    node->private_data = (void *)(uintptr_t)first;
+    if (linked && fat_set_entry(fat, last, 0x0FFFFFFF) != 0) {
+        serial_puts("[FAT] Truncate: undo failed (unused clusters stay linked)\n");
+        return rc;
+    }
+    if (head && fat_free_chain(fat, head) != 0) {
+        serial_puts("[FAT] Truncate: undo failed (clusters leaked)\n");
+    }
+    return rc;
+}
+
+/* Set a file's length (ftruncate, O_TRUNC). FAT32 only, like write. */
 static int fat_vfs_truncate(vfs_node_t *node, uint64_t size) {
     if (!node || !node->mount) return VFS_ERR_INVALID;
     if (node->type == VFS_DIRECTORY) return VFS_ERR_IS_DIR;
-    if (size != 0) return VFS_ERR_INVALID;
     fat_mount_t *fat = (fat_mount_t *)node->mount->private_data;
     if (!fat) return VFS_ERR_INVALID;
     if (fat->fat_type != FAT_TYPE_FAT32) return VFS_ERR_READ_ONLY;
+    if (size > 0xFFFFFFFFULL) return VFS_ERR_FBIG;      /* the size field is 32 bits */
+    if (size == node->size && size > 0) return VFS_OK;
     
     uint8_t *scratch = (uint8_t *)kmalloc(fat->bytes_per_cluster);
     if (!scratch) return VFS_ERR_NO_MEM;
-    uint32_t first = (uint32_t)(uintptr_t)node->private_data;
-    node->private_data = (void *)(uintptr_t)0;
-    node->size = 0;
-    /* Detach the chain from the entry first: a crash then leaks clusters
-     * instead of leaving an entry that points at freed ones. */
-    int rc = fat_update_dirent(fat, node, scratch);
+    int rc = size > node->size ? fat_grow(fat, node, size, scratch)
+                               : fat_shrink(fat, node, size, scratch);
     kfree(scratch);
-    if (rc != VFS_OK) return rc;
-    if (first >= 2 && fat_free_chain(fat, first) != 0) {
-        serial_puts("[FAT] Truncate: freeing cluster chain failed (clusters leaked)\n");
-    }
-    return VFS_OK;
+    return rc;
+}
+
+/* Another open node of the same file was written or resized. */
+static void fat_vfs_refresh(vfs_node_t *dst, const vfs_node_t *src) {
+    dst->size = src->size;
+    dst->private_data = src->private_data;      /* first cluster */
 }
 
 static vfs_node_t *fat_vfs_finddir(vfs_node_t *dir, const char *name);
@@ -1317,6 +1528,7 @@ static vfs_operations_t fat_ops = {
     .stat = NULL,
     .chmod = NULL,
     .chown = NULL,
+    .refresh = fat_vfs_refresh,
 };
 
 /* ============ Directory Operations ============ */
@@ -1530,6 +1742,28 @@ int fat_sync(vfs_mount_t *mount) {
         serial_puts("\n");
         return VFS_ERR_IO;
     }
+    return VFS_OK;
+}
+
+/* statfs: blocks are clusters. FAT12/16 volumes are mounted read-only. */
+static int fat_statfs(vfs_mount_t *mount, vfs_statfs_t *out) {
+    if (!mount || !mount->private_data || !out) return VFS_ERR_INVALID;
+    fat_mount_t *fat = (fat_mount_t *)mount->private_data;
+    out->block_size = fat->bytes_per_cluster;
+    out->total_blocks = fat->total_clusters;
+    if (fat->fat_type != FAT_TYPE_FAT32) {
+        fat_strcpy(out->fs_type, fat->fat_type == FAT_TYPE_FAT12 ? "fat12" : "fat16",
+                   (int)sizeof(out->fs_type));
+        out->read_only = 1;
+        out->free_blocks = VFS_FREE_UNKNOWN;
+        return VFS_OK;
+    }
+    fat_strcpy(out->fs_type, "fat32", (int)sizeof(out->fs_type));
+    out->read_only = 0;
+    uint32_t free_clusters = 0;
+    int rc = fat_count_free(fat, &free_clusters);
+    if (rc != VFS_OK) return rc;
+    out->free_blocks = free_clusters;
     return VFS_OK;
 }
 
@@ -1952,6 +2186,7 @@ static vfs_fs_type_t fat_fs_type = {
     .mount = fat_mount,
     .unmount = fat_unmount,
     .sync = fat_sync,
+    .statfs = fat_statfs,
 };
 
 static vfs_fs_type_t fat32_fs_type = {
@@ -1959,6 +2194,7 @@ static vfs_fs_type_t fat32_fs_type = {
     .mount = fat_mount,
     .unmount = fat_unmount,
     .sync = fat_sync,
+    .statfs = fat_statfs,
 };
 
 void fat_init(void) {

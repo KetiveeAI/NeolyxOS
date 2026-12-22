@@ -3,10 +3,12 @@
  *
  * The Task Manager view (shell/views/taskmgr_view.c) run by the view host:
  * /apps/TaskManager. It reads the kernel through nxproc (lib/nxproc.c):
- * info (50) and mem.stats (156) today. It has no rights over other
- * processes: ending one needs the proc.kill call (beta-process-abi.md
- * section 9), which this kernel does not have yet, and the kernel will
- * decide who may end whom.
+ * info (50), mem.stats (156), sys.stats and proc.* (52-56). It is an
+ * ordinary user process: the only thing that lets it end or lower other
+ * apps is NX_SPAWN_GRANT_PROC_ADMIN, which the desktop sets when it starts
+ * this program and nobody else can (beta-process-abi.md section 9.6).
+ * Started any other way it still lists processes, but the kernel refuses
+ * to end them.
  *
  * The window is titled "Task Manager" so the dock, Ctrl+Shift+Esc and
  * Settings find it.
