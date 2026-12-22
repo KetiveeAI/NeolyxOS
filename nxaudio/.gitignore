@@ -1,1 +1,4 @@
 /build/
+
+# The repository root ignores out/; this directory is source (output backends).
+!src/out/
