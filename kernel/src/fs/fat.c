@@ -9,6 +9,7 @@
  */
 
 #include "fs/fat.h"
+#include "fs/fs_log.h"
 #include "fs/nxfs.h"  /* For block_ops */
 #include "mm/kheap.h"
 
@@ -1303,14 +1304,14 @@ static int fat_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type,
         if (data_cluster >= 2) fat_free_chain(fat, data_cluster);
         kfree(buf);
         serial_puts("[FAT] Create failed: ");
-        serial_puts(name);
+        fs_log_name(name);
         serial_puts("\n");
         return rc;
     }
     
     kfree(buf);
     serial_puts(type == VFS_DIRECTORY ? "[FAT] Created directory: " : "[FAT] Created file: ");
-    serial_puts(name);
+    fs_log_name(name);
     serial_puts("\n");
     return VFS_OK;
 }
@@ -1422,13 +1423,13 @@ static int fat_vfs_unlink(vfs_node_t *parent, const char *name) {
     rc = fat_dir_erase(fat, &item.slots);
     if (rc != VFS_OK) {
         serial_puts("[FAT] Delete failed while erasing entry: ");
-        serial_puts(name);
+        fs_log_name(name);
         serial_puts("\n");
         return rc;
     }
     if (twin) {
         serial_puts("[FAT] Removed the second name an interrupted rename left: ");
-        serial_puts(name);
+        fs_log_name(name);
         serial_puts("\n");
         return VFS_OK;
     }
@@ -1444,7 +1445,7 @@ static int fat_vfs_unlink(vfs_node_t *parent, const char *name) {
         }
     }
     serial_puts("[FAT] Deleted: ");
-    serial_puts(name);
+    fs_log_name(name);
     serial_puts("\n");
     return VFS_OK;
 }
@@ -1511,7 +1512,7 @@ static int fat_vfs_rename(vfs_node_t *old_parent, const char *old_name,
             fat_dir_erase(fat, &new_slots);
             kfree(buf);
             serial_puts("[FAT] Rename failed updating '..' of: ");
-            serial_puts(old_name);
+            fs_log_name(old_name);
             serial_puts("\n");
             return rc;
         }
@@ -1526,16 +1527,16 @@ static int fat_vfs_rename(vfs_node_t *old_parent, const char *old_name,
         if (parent_moved) fat_dir_set_parent(fat, first, src_dir, buf);
         kfree(buf);
         serial_puts("[FAT] Rename failed erasing old entry: ");
-        serial_puts(old_name);
+        fs_log_name(old_name);
         serial_puts("\n");
         return rc;
     }
     
     kfree(buf);
     serial_puts("[FAT] Renamed: ");
-    serial_puts(old_name);
+    fs_log_name(old_name);
     serial_puts(" -> ");
-    serial_puts(new_name);
+    fs_log_name(new_name);
     serial_puts("\n");
     return VFS_OK;
 }

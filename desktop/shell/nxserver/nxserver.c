@@ -24,6 +24,7 @@
 
 #include <stdint.h>
 #include "nxsyscall.h"
+#include "fs/log_path.h"
 #include "nxcanvas.h"
 #include "nxui.h"
 #include "desktop_shell.h"
@@ -814,7 +815,9 @@ static void req_shell_open(nxs_client_t *c, const nxw_shell_open_t *m) {
         return;
     }
     c->last_open_ms = now;
-    lg_begin(); lg_client(c); lg_str(" SHELL_OPEN "); lg_str(path); lg_end();
+    char shown[LOG_PATH_MAX];                /* no personal file names in the log */
+    lg_begin(); lg_client(c); lg_str(" SHELL_OPEN ");
+    lg_str(log_path_format(path, shown, (int)sizeof(shown))); lg_end();
     int r = desktop_shell_open_path(path);
     if (r != 0) {
         lg_begin(); lg_str("  refused by the shell: "); lg_dec(r); lg_end();

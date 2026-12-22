@@ -15,7 +15,8 @@
 #        - runs memstress (survival under memory pressure; low profile
 #          only: its 40 x 64 MiB children cannot fill a 4 GiB VM),
 #        - takes a last memory snapshot.
-#   4. writes report.md and keeps every log.
+#   4. scripts/qemu_notes_log_test.sh: note text stays out of the serial log
+#   5. writes report.md and keeps every log.
 #
 # VM profiles (owner decision 2026-11-01: VMs first, low resources matter):
 #   low     1 vCPU, 1 GiB
@@ -44,7 +45,7 @@ while [ $# -gt 0 ]; do
         --profiles)   [ $# -ge 2 ] || { echo "--profiles needs names" >&2; exit 2; }; PROFILES="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
         --skip)       [ $# -ge 2 ] || { echo "--skip needs test names" >&2; exit 2; }; SKIP_TESTS="$2"; shift 2 ;;
-        -h|--help)    sed -n '2,25p' "$0"; exit 0 ;;
+        -h|--help)    sed -n '2,/^# Copyright/p' "$0"; exit 0 ;;
         *)            echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -242,6 +243,16 @@ for p in $PROFILES; do
         echo
     } >> "$REPORT"
 done
+
+# ---- 4. Note text stays out of the serial log ----
+if scripts/qemu_notes_log_test.sh --out "$OUT/notes-log" > "$OUT/notes-log.log" 2>&1; then notes=PASS; else notes=FAIL; STATUS=1; fi
+log "note text not in the serial log: $notes"
+{
+    echo "## Note text stays out of the serial log: $notes"
+    echo
+    grep -a ' FAIL ' "$OUT/notes-log.log" | sed 's/^/- /'
+    echo
+} >> "$REPORT"
 
 {
     echo "Overall: $([ $STATUS -eq 0 ] && echo PASS || echo FAIL)."
