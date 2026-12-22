@@ -930,8 +930,9 @@ static struct {
     int moved;
     wm_tile_pos_t tile;     /* snap target under the pointer while moving */
 } g_ges;
-static uint32_t g_resize_hover = 0;          /* edges under the pointer (cursor shape) */
-static int g_pointer_in_content = 0;        /* the last pointer event got as far as window content */
+static int g_pointer_on_shell = 0;          /* a shell part above the windows (dock, menus) took the last
+                                             * pointer event (cursor shape) */
+static desktop_window_t *resize_target_at(int32_t x, int32_t y, uint32_t *edges);
 
 /* Traffic light being pressed (window id, index 0..2), for the pressed tint. */
 static uint32_t g_light_press_id = 0;
@@ -1697,18 +1698,24 @@ static void damage_cursor(void) {
     else if (o->w <= 0 || o->h <= 0) g_cursor_drawn_shape = g_cursor_shape;    /* nothing to draw or erase */
 }
 
-/* The shape for the pointer now, from the state of this tick only: an app
- * that exits, crashes or loses the pointer leaves nothing behind. */
+/* The shape for the pointer now. The window and its edges under the pointer
+ * are looked up in every tick, not remembered from the last movement: a
+ * window that opens, closes or crashes under a pointer that rests changes
+ * the shape too. */
 static uint32_t cursor_shape_now(void) {
     wm_quick_menu_t *qm = wm_get_quick_menu();
     nxs_cursor_in_t in;
     in.covered = shell_overlay_open() || power_dialog_visible() || dock_menu_is_open() ||
                  keyboard_osd_help_visible() || (qm && qm->visible);
-    in.edges = g_ges.kind == GES_RESIZE ? g_ges.edges : g_ges.kind == GES_NONE ? g_resize_hover : 0;
+    int over_windows = g_ges.kind == GES_NONE && !g_pointer_on_shell;
+    in.edges = 0;
+    if (g_ges.kind == GES_RESIZE) in.edges = g_ges.edges;
+    else if (over_windows && g_mouse_capture_id == 0)
+        (void)resize_target_at(g_desktop.mouse_x, g_desktop.mouse_y, &in.edges);
     in.over_content = 0;
     in.focused = 0;
     in.shape = NXUI_CURSOR_DEFAULT;
-    uint32_t id = g_ges.kind == GES_NONE && g_pointer_in_content ? desktop_pointer_window(0, 0, 0, 0) : 0;
+    uint32_t id = over_windows ? desktop_pointer_window(0, 0, 0, 0) : 0;
     desktop_window_t *w = window_by_id(id);
     /* While a button is held, the window that got the press has the pointer */
     if (w && (g_mouse_capture_id == 0 || g_mouse_capture_id == id)) {
@@ -3080,12 +3087,10 @@ static int window_gesture_mouse(uint8_t buttons, uint8_t prev_buttons) {
         else gesture_finish(w);
         return 1;
     }
-    g_resize_hover = 0;
     if (g_mouse_capture_id != 0) return 0;          /* content drag in progress */
     uint32_t edges = 0;
     desktop_window_t *w = resize_target_at(mx, my, &edges);
     if (!w) return 0;
-    g_resize_hover = edges;
     if ((buttons & 0x01) && !(prev_buttons & 0x01)) {
         desktop_focus_window(w->id);
         wm_window_state_t *ws = wm_get_window_state(w->id);
@@ -3133,10 +3138,11 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
     
     uint8_t prev_buttons = g_desktop.mouse_buttons;
     g_desktop.mouse_buttons = buttons;
-    g_pointer_in_content = 0;           /* until it gets past the shell's own parts below */
+    g_pointer_on_shell = 0;
     
     /* The lock screen owns all input while active */
     if (lock_screen_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) return;
+    g_pointer_on_shell = 1;             /* until it gets past the shell's own parts below */
 
     /* First-run Setup Assistant owns all input while active */
     if (setup_assistant_active()) {
@@ -3218,12 +3224,12 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
     }
 
     /* Window move/resize in progress, or a press on a resize edge */
+    g_pointer_on_shell = 0;
     if (window_gesture_mouse(buttons, prev_buttons)) {
         return;
     }
 
     /* Shell-hosted app content (Settings, Task Manager, ...) */
-    g_pointer_in_content = 1;
     if (route_content_mouse(buttons, prev_buttons)) {
         return;
     }
