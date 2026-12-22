@@ -32,7 +32,7 @@
 
 /* ============ Framebuffer Globals for Syscalls ============ */
 /* 
- * These globals are used by sys_fb_* syscalls in syscall.c
+ * These globals are used by sys_fb_* syscalls in nx_fb.c
  * They provide userspace access to the framebuffer for the desktop shell.
  * DEFINED in kernel_main.c - only extern declare here to avoid duplicates.
  */
