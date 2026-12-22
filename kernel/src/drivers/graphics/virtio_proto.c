@@ -307,16 +307,23 @@ static void *gpu_begin(void *buf, uint32_t len, uint32_t type) {
     return buf;
 }
 
-uint32_t virtio_gpu_encode_resource_create_2d(void *buf, uint32_t cap, uint32_t resource_id,
-                                              uint32_t w, uint32_t h) {
+uint32_t virtio_gpu_encode_resource_create_2d_format(void *buf, uint32_t cap, uint32_t resource_id,
+                                                     uint32_t format, uint32_t w, uint32_t h) {
     const uint32_t len = (uint32_t)sizeof(virtio_gpu_resource_create_2d_t);
     if (!buf || cap < len || resource_id == 0 || virtio_gpu_resource_bytes(w, h) == 0) return 0;
+    if (format != VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM && format != VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM) return 0;
     virtio_gpu_resource_create_2d_t *c = gpu_begin(buf, len, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
     c->resource_id = resource_id;
-    c->format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
+    c->format = format;
     c->width = w;
     c->height = h;
     return len;
+}
+
+uint32_t virtio_gpu_encode_resource_create_2d(void *buf, uint32_t cap, uint32_t resource_id,
+                                              uint32_t w, uint32_t h) {
+    return virtio_gpu_encode_resource_create_2d_format(buf, cap, resource_id,
+                                                       VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM, w, h);
 }
 
 uint32_t virtio_gpu_encode_attach_backing(void *buf, uint32_t cap, uint32_t resource_id,
@@ -370,6 +377,30 @@ uint32_t virtio_gpu_encode_resource_flush(void *buf, uint32_t cap, uint32_t reso
     virtio_gpu_resource_flush_t *c = gpu_begin(buf, len, VIRTIO_GPU_CMD_RESOURCE_FLUSH);
     c->r = *r;
     c->resource_id = resource_id;
+    return len;
+}
+
+/* ============ virtio-gpu cursor ============ */
+
+_Static_assert(sizeof(virtio_gpu_cursor_pos_t) == 16, "cursor_pos layout");
+_Static_assert(sizeof(virtio_gpu_update_cursor_t) == 56, "update_cursor layout");
+
+uint32_t virtio_gpu_encode_cursor(void *buf, uint32_t cap, uint32_t type, uint32_t scanout_id,
+                                  uint32_t x, uint32_t y, uint32_t resource_id,
+                                  uint32_t hot_x, uint32_t hot_y) {
+    const uint32_t len = (uint32_t)sizeof(virtio_gpu_update_cursor_t);
+    if (!buf || cap < len) return 0;
+    if (type != VIRTIO_GPU_CMD_UPDATE_CURSOR && type != VIRTIO_GPU_CMD_MOVE_CURSOR) return 0;
+    if (scanout_id >= VIRTIO_GPU_MAX_SCANOUTS) return 0;
+    if (x > VIRTIO_GPU_MAX_DIM || y > VIRTIO_GPU_MAX_DIM) return 0;
+    if (hot_x >= VIRTIO_GPU_CURSOR_DIM || hot_y >= VIRTIO_GPU_CURSOR_DIM) return 0;
+    virtio_gpu_update_cursor_t *c = gpu_begin(buf, len, type);
+    c->pos.scanout_id = scanout_id;
+    c->pos.x = x;
+    c->pos.y = y;
+    c->resource_id = resource_id;
+    c->hot_x = hot_x;
+    c->hot_y = hot_y;
     return len;
 }
 

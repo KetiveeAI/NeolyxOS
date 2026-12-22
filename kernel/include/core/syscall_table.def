@@ -187,5 +187,10 @@ NX_SYSCALL(156, "mem.stats",         sys_mem_stats_impl,         2, PRIV_USER, 0
 /* --- S1: Window server, input and display security (157-167) --- */
 
 /* --- S9: Platform and boot (168-175: display backend, GPU) --- */
+/* 168 cursor.image - NXGPU G3.3, core/nx_fb.h, core/nx_cursor.c. Privilege
+ * (system processes only) is checked in the handler, which logs the first
+ * 8 refusals per boot, then one notice. Spec:
+ * docs/desktop/proposals/virtio-gpu-display.md */
+NX_SYSCALL(168, "cursor.image", sys_cursor_image_impl, 3, PRIV_USER, 0)
 
 /* 176-255: unallocated; ask S10 (docs/kernel/syscall-registry.md) */
