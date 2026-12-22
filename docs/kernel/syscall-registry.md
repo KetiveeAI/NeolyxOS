@@ -55,13 +55,13 @@ S6 `docs/kernel/proposals/random.md`.
 | 13 | existing | `spawn` | in use |
 | 14-19 | S3 | `dup`, `dup2`, `pipe`, `spawn_ex`, `fd.ctl`, `wait_ex` | in use |
 | 20-25 | existing | open, close, read, write, seek, stat | in use |
-| 26-29 | S3 | `fstat`, `unlink`, `ftruncate`, spare (29) | 26-28 approved, 29 reserved |
+| 26-29 | S3 | `fstat`, `unlink`, `ftruncate`, spare (29) | 26-28 in use, 29 reserved |
 | 30-35 | existing | readdir, mkdir, rmdir, chdir, getcwd, rename | in use |
-| 36-39 | S3 | `fsync`, `statfs`, spares (38-39) | 36 in use (landed with S9 shutdown), 37 approved, 38-39 reserved |
+| 36-39 | S3 | `fsync`, `statfs`, spares (38-39) | 36 in use (landed with S9 shutdown), 37 in use, 38-39 reserved |
 | 40-47 | existing (N) | socket, bind, listen, accept, connect, send, recv, closesock | in use |
 | 48-49 | N | `sock.setopt`, `sock.poll` | proposed (beta batch); code ready, waits for sign-off |
 | 50 | existing | `info` | in use |
-| 51-56 | S3 | `uname`, `sys.stats`, `proc.list`, `proc.info`, `proc.kill`, `proc.setprio` | approved |
+| 51-56 | S3 | `uname`, `sys.stats`, `proc.list`, `proc.info`, `proc.kill`, `proc.setprio` | in use |
 | 57 | S6 | `random.get` (kernel entropy, `kernel/src/security/random.c`) | proposed (beta batch); code ready, waits for sign-off |
 | 58-59 | S3 | spares | reserved |
 | 60-69 | S3 | `pty.open`, `pty.set_size`, `pty.get_size`, `pty.set_mode`, `pty.get_mode`, `pty.set_fg` (60-65), spares (66-69) | 60-65 in use (old declarations removed), 66-69 reserved |
@@ -79,7 +79,7 @@ S6 `docs/kernel/proposals/random.md`.
 | 134-139 | N | `net.resolve` (134), later network calls | 134 proposed (beta batch; code ready, waits for sign-off), rest reserved |
 | 140-156 | existing | handles, shm, channels, `obj.wait`, `fb.flip_rects`, ports, app classes, memory pressure, `mem.stats` | in use |
 | 157-167 | S1 | display and input security, compositor | reserved (note 1) |
-| 168-175 | S9 | display backend and GPU (virtio-gpu stretch) | reserved |
+| 168-175 | S9 | display backend and GPU: `cursor.image` (168, NXGPU G3.3, `docs/desktop/proposals/virtio-gpu-display.md`), rest for the GPU | 168 approved (owner chose it in chat 2026-12-22; no `[ABI]` batch PR, no ABI flag), in use once that PR merges; 169-175 reserved |
 | 176-255 | unallocated | S10 allocates on request | free |
 
 **Note 1 (`net.if_list`).** `net.if_list` first merged as syscall 157 with
@@ -103,7 +103,7 @@ kernel ever had `net.if_list` at 157, so rule 9 (no reuse) does not apply.
 | 0x0020 | N | `NX_ABI_FLAG_NET`: network info (`net.if_list`, resolve) | in use (`nx_net.h`) |
 | 0x0040 | S3 | FILEIO: mmap, fstat, unlink, dup, pipe, spawn_ex | approved |
 | 0x0080 | S3 | PTY | in use |
-| 0x0100 | S3 | PROC: uname, sys.stats, proc.list, proc.info, proc.kill, proc.setprio | approved |
+| 0x0100 | S3 | PROC: uname, sys.stats, proc.list, proc.info, proc.kill, proc.setprio | in use |
 | 0x0200 | S6 | RANDOM: random.get | proposed (beta batch) |
 | 0x0400 | S9 | PLATFORM: mount, power, boot volume | reserved |
 | 0x0800-0x8000 | unallocated | S10 allocates on request | free |

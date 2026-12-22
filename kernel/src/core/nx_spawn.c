@@ -13,6 +13,7 @@
  */
 
 #include "core/nx_proc.h"
+#include "core/nx_procinfo.h"
 #include "core/nx_stream.h"
 #include "core/nx_file.h"
 #include "core/process.h"
@@ -96,6 +97,14 @@ int64_t sys_spawn_ex_impl(uint64_t uargs, uint64_t a2, uint64_t a3, uint64_t a4,
     if (a.fd_count > NX_SPAWN_FD_MAX) return -EINVAL;
     if (a.fd_count && !a.fd_map) return -EINVAL;
     if ((a.flags & NX_SPAWN_NEW_JOB) && a.job != 0) return -EINVAL;
+    if ((a.flags & NX_SPAWN_GRANT_PROC_ADMIN) && !(proc->flags & PROC_FLAG_SYSTEM)) {
+        if (nx_proc_refusal_log(proc)) {
+            serial_puts("[SPAWN_EX] DENIED PID ");
+            log_dec(proc->pid);
+            serial_puts(": only a system process may grant process control (-EPERM)\n");
+        }
+        return -EPERM;
+    }
 
     char path[NX_PATH_MAX];
     int rc = nx_path_from_user(proc, (const char *)a.path, path);
@@ -172,6 +181,7 @@ int64_t sys_spawn_ex_impl(uint64_t uargs, uint64_t a2, uint64_t a3, uint64_t a4,
     opts->max_len = NX_SPAWN_STR_MAX;
     opts->new_job = (a.flags & NX_SPAWN_NEW_JOB) ? 1 : 0;
     opts->job = a.job;
+    opts->proc_admin = (a.flags & NX_SPAWN_GRANT_PROC_ADMIN) ? 1 : 0;
     opts->cwd = have_cwd ? cwd : NULL;
 
     uint32_t pflags = (a.flags & NX_SPAWN_WAITABLE) ? 0 : PROC_FLAG_DETACHED;
@@ -190,6 +200,7 @@ int64_t sys_spawn_ex_impl(uint64_t uargs, uint64_t a2, uint64_t a3, uint64_t a4,
         serial_puts(" fds ");
         log_dec(a.fd_count);
         if (a.flags & NX_SPAWN_LOG_STDIO) serial_puts(" log-stdio");
+        if (a.flags & NX_SPAWN_GRANT_PROC_ADMIN) serial_puts(" GRANT proc-admin");
         serial_puts("\n");
     } else {
         serial_puts("' refused (");

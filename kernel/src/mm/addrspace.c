@@ -14,8 +14,8 @@
  * PTE_SHARED and point at frames owned by shm objects.
  *
  * Kernel identity mappings are supervisor-only, so user code can only reach
- * its own window pages (plus the framebuffer, which the kernel maps with
- * PAGE_USER in the shared tables for the desktop compositor).
+ * its own window pages. That includes the framebuffer: the kernel copies
+ * frames to it (core/nx_fb.c), and no process has it mapped.
  *
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT

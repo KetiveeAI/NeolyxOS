@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test ahci_cmd_test bootlog_test lock_flow_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxbus_check_test nxconfig_test
+KNOWN=(acpi_power_test ahci_cmd_test bootlog_test cursor_image_test fat_truncate_test install_powercut_test lock_flow_test mem_reclaim_test mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxbus_check_test nxconfig_test
        nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_damage_test nxsec_test nxsh_parse_test nxvideo_avi_test nxvideo_codec_test
        nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
 
@@ -97,9 +97,14 @@ run_test acpi_power_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
 run_test ahci_cmd_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/ahci_cmd_test.c
 run_test bootlog_test -- -std=gnu11 -Wall -Wextra -iquote kernel/include -iquote kernel/src/video \
     tests/host/bootlog_test.c kernel/src/video/bootlog.c
+run_test cursor_image_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
+    tests/host/cursor_image_test.c kernel/src/core/nx_cursor.c
+run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
+    tests/host/fat_truncate_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test mem_reclaim_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/mem_reclaim_test.c
 run_test mmap_area_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/mmap_area_test.c kernel/src/mm/mmap_area.c
+run_test nx_display_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/nx_display_test.c
 run_test nx_fb_clip_test -- -std=c11 -Wall -Wextra -iquote kernel/include tests/host/nx_fb_clip_test.c
 run_test nx_ldisc_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/nx_ldisc_test.c kernel/src/core/nx_ring.c kernel/src/core/nx_ldisc.c
@@ -125,6 +130,13 @@ run_test nxinstall_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg -Ilib/nxcrypto
     tests/host/nxinstall_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxapp.c \
     sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c \
     lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
+# The install engine on the real VFS and FAT driver, power cut at every write.
+# kernel/include has its own stdint.h, so it is searched after the host's.
+run_test install_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
+    -Isdk/nxpkg -Ilib/nxcrypto/include tests/host/install_powercut_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c \
+    sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c \
+    lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c lib/nxcrypto/src/sha256.c \
+    lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
 run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
 run_test nxaccount_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include -Ilib/nxcrypto/include \

@@ -13,7 +13,7 @@
 sq_class_t sq_class_of(const process_t *p) {
     if (!p) return SQ_CLASS_FOREGROUND;
     if (p->flags & (PROC_FLAG_SYSTEM | PROC_FLAG_KERNEL)) return SQ_CLASS_SYSTEM;
-    if (p->sched_class == NX_CLASS_BACKGROUND) return SQ_CLASS_BACKGROUND;
+    if (p->low_prio || p->sched_class == NX_CLASS_BACKGROUND) return SQ_CLASS_BACKGROUND;
     return SQ_CLASS_FOREGROUND;
 }
 

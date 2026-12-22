@@ -438,6 +438,7 @@ and can start while the owner reviews 4 to 7.
    enabled service (recommended for a desktop), or accept.
 5. **App identity for firewall rules:** the package signature from S7
    (recommended), with image paths for system services until then.
-6. **Root store (D5)**, already open for TLS.
+6. **Root store (D5)**: decided 2026-12-22, the Mozilla/CCADB list
+   (`config/root-store/`).
 7. **DHCP in userspace** once `netcfgd` exists (recommended), or kept in
    the kernel.

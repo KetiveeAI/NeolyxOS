@@ -113,6 +113,10 @@ V(NXSYS_INPUT_MOUSE_BUTTON, INPUT_TYPE_MOUSE_BUTTON)
 S(nxsys_fb_rect_t, nx_fb_rect_t)
 O(nxsys_fb_rect_t, nx_fb_rect_t, w, w)
 V(NXSYS_FB_RECTS_MAX, NX_FB_RECTS_MAX)
+V(NXSYS_CURSOR_MAX_DIM, NX_CURSOR_MAX_DIM)
+V(NXSYS_CURSOR_SOFTWARE, NX_CURSOR_SOFTWARE)
+V(NXSYS_CURSOR_SIZE(3, 5), NX_CURSOR_SIZE(3, 5))
+V(NXSYS_CURSOR_HOT(7, 9), NX_CURSOR_HOT(7, 9))
 
 /* real-time clock */
 S(nxsys_rtc_time_t, rtc_time_t)
