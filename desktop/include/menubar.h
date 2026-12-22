@@ -38,6 +38,7 @@ typedef struct {
 #define MENUBAR_SYS_ABOUT      24
 #define MENUBAR_SYS_RESTART    25
 #define MENUBAR_SYS_SHUTDOWN   26
+#define MENUBAR_SYS_LOCK       27
 
 /* Called when an enabled item is activated. */
 typedef void (*menubar_action_fn)(int menu, int action);

@@ -23,6 +23,7 @@ SHELL_SRC = shell/desktop_shell.c \
             shell/menubar.c \
             shell/app_drawer.c \
             shell/lock_screen.c \
+            shell/lock_flow.c \
             shell/window_manager.c \
             shell/dock.c \
             shell/wallpaper.c \

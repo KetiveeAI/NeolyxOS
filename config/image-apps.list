@@ -62,6 +62,9 @@ tests/userland/nxvideodemo   nxvideodemo /apps/nxvideodemo
 # --- S3: anonymous memory (mmap/munmap) ---
 tests/userland/mmaptest    mmaptest    /apps/mmaptest
 
+# --- S3: processes (uname, sys.stats, proc.list, proc.info, proc.kill, proc.setprio) ---
+tests/userland/proctest    proctest    /apps/proctest
+
 # --- S5: the userspace shell; Terminal runs it on a PTY (desktop/shell/views/shell_view.c) ---
 tests/userland/nxsh          nxsh        /bin/nxsh
 tests/userland/ptytest       ptytest     /apps/ptytest
@@ -78,3 +81,6 @@ tests/userland/powertest     powertest   /apps/powertest
 
 # --- S7: app packages (the Installer asks the desktop to install .nxpkg files) ---
 desktop/apps/Installer.app   bin/installer   /apps/Installer
+
+# --- S1: only system processes reach the screen, the cursor and global input ---
+tests/userland/sectest       sectest     /apps/sectest

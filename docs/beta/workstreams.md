@@ -17,13 +17,13 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 
 | Stream | Area | State | Merged PRs | Open PRs | Next step |
 |--------|------|-------|------------|----------|-----------|
-| S1 | Window server, input and display security | Waiting on owner | #44, #48, #55 | | Sign-off on `docs/desktop/proposals/display-security-and-protocol-1.1.md`; then limit `fb.map`, `fb.flip`, `cursor.set` and `input.poll` to system processes (all four are still `PRIV_USER` in `syscall_table.def`) |
-| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open), #83 (Settings expanded, still in the desktop) | #92 (Text Editor and Task Manager) | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and needs proc.list/info/kill (S3 PR 5) to list and end processes; 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
-| S3 | Kernel process, file and terminal syscalls | In progress | #49, #86 | #58, #88 | mmap/munmap (11, 12) merged in #86; pipe, spawn_ex, wait_ex and PTY 60 to 65 in #88; still to do: ftruncate, fsync, statfs, then the FILEIO flag |
+| S1 | Window server, input and display security | In progress | #44, #48, #55 | #96, #101 | Part A of `docs/desktop/proposals/display-security-and-protocol-1.1.md` (approved 2026-12-22) is in review: screen, cursor and global input for system processes only. Next, after it merges: Part B cursor shapes (B1) and text clipboard (B2), approved for the beta 2026-12-22; translucent content (B3) is deferred until after the beta |
+| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open), #83 (Settings expanded, still in the desktop) | #92 (Text Editor and Task Manager) | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and lists and ends processes through proc.list/info/kill (S3); 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
+| S3 | Kernel process, file and terminal syscalls | In progress | #49, #58, #86, #88 | ftruncate, statfs, uname, sys.stats, proc.* (#100) | Every S3 number is registered and Task Manager uses proc.*; still to do before the FILEIO flag: `exec` environment and argument limits (section 4.4) and `obj.wait` on fds (4.5); nxlibc wrappers for 28, 37 and 51 to 56 |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | #86 | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
 | S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY, with file commands (`ls cat cp mv rm mkdir rmdir`), line editing and session history (in review); next: large file writes freeze the machine (FAT free-cluster search, kernel), then tab completion and wildcards |
-| S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66 | nxhttp (`lib/nxhttp`) | Root store on the image: owner decision D5 (nxhttp takes the roots from the caller) |
-| S7 | Signed packages and app store | In progress | | packages: signing, install, Installer | Store client; flush installs with `nx_fsync` (merged in #87) |
+| S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66, #93 (nxhttp) | root store on the image (D5) | Update channel for the shipped roots; revocation checks |
+| S7 | Signed packages and app store | In progress | #89 | installs survive a power cut | Store client: owner decisions in `docs/desktop/proposals/store-client.md` (separate PR), then the code |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository |
 | S9 | Platform and boot | In progress | #50 | #87 | RAM above 4 GB, from-scratch loader; shutdown and flush in review |
 | S10 | Release, CI and integration | In progress | #51, #59, #60, #66 | | Fix the flaky wintest crash check (ops #29, this refresh's PR); record a low-end VM run (`scripts/regression.sh`, profile `low`) |
@@ -34,12 +34,12 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Gap | Stream | State |
 |-----|--------|-------|
 | C library (stdio, stdlib, string, time) | S4 | In progress (2026-12-07) |
-| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress (pipe and spawn_ex in review with the shell) |
+| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress: all calls are registered; `exec` environment and `obj.wait` on fds left |
 | Userspace shell in Terminal (PTY) | S3, S5 | In progress (shell on a PTY merged; file commands, line editing and history in review) |
-| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` in review (host test, `tlstest` in QEMU 2026-12-07); no root store on the image (D5) |
+| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` merged (#93); the Mozilla root list ships on the image (D5 decided 2026-12-22, `config/root-store/`) |
 | Signed packages, real store client, Store app | S7 | In progress (signed packages and installing; no store yet) |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files, Text Editor, Task Manager; Settings left) |
-| Only the window server may touch the screen and global input | S1 | Waiting on owner (display security proposal) |
+| Only the window server may touch the screen and global input | S1 | Done in review (2026-12-22): framebuffer mapped for the kernel only, `fb.*`, `cursor.set`, `input.*` and `nxgame.*` refused for apps; `sectest` in QEMU on GOP and virtio-gpu |
 | CI on every PR and a QEMU boot smoke test | S10 | Done (#60); the wintest crash check was flaky (ops #29) |
 | Low-end VM performance runs (1 CPU, 1 GiB) | S10 | In progress: `scripts/regression.sh` has the `low` profile (#60); no recorded result (not verified) |
 | RAM above 4 GB | S9 | Waiting on owner (decision D7, `docs/kernel/proposals/beta-memory-layout.md`) |
@@ -47,7 +47,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Shutdown powers off and flushes files | S9 | Done in QEMU (`scripts/qemu_power_test.sh`); not tried on real hardware |
 | AHCI command timeout is reported as success (report 2026-12-02, item 1) | S9 | Done in review (2026-12-07): a timeout, error interrupt or ERR/DF status returns an error, is logged and resets the port; FAT, NXFS and the file syscalls return `-EIO`; ATA and NVMe fixed the same way. `ahci_cmd_test`, QEMU fault-injection run |
 | `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Done in review (2026-12-07): `sysinfo_t` zeroed and strings terminated; same leak fixed in `fb.info`, `fb.map` and `nxgame.get_buffer` |
-| First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | In progress: PR #91 open (account store with PBKDF2 hashes in `/System/Security`, SIP SECRET rule, Try Again on failure; QEMU-verified 2026-12-07). Next: a password check at the lock screen and sign-in |
+| First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | In review: PR #91 merged (account store with PBKDF2 hashes in `/System/Security`, SIP SECRET rule, Try Again on failure). The password check at sign-in and the lock screen is PR #97 (QEMU-verified 2026-12-22, `docs/desktop/lock-screen.md`). Waiting on owner: whether a damaged account file gets a recovery path (today it stays locked) |
 | USB keyboard, mouse and boot stick | S8 | Paused |
 | License text matches file headers | Owner | Waiting on owner (not verified) |
 

@@ -87,4 +87,7 @@ void    nx_log_release(nx_file_t *f);
 /** Pipes alive in the system. */
 uint32_t nx_pipe_count(void);
 
+/** PTY pairs alive in the system. */
+uint32_t nx_pty_count(void);
+
 #endif /* NEOLYX_NX_STREAM_H */

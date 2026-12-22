@@ -196,6 +196,9 @@ long nxsys_obj_wait(nxsys_wait_item_t *items, uint32_t count, uint64_t timeout_m
 long nxsys_fb_flip_rects(const void *backbuffer, const nxsys_fb_rect_t *rects, uint32_t count) {
     return sc3(NXSYS_FB_FLIP_RECTS, P(backbuffer), P(rects), (long)count);
 }
+long nxsys_cursor_image(const uint32_t *pixels, uint32_t size, uint32_t hot) {
+    return sc3(NXSYS_CURSOR_IMAGE, P(pixels), (long)size, (long)hot);
+}
 long nxsys_handle_dup(nxsys_handle_t h, uint32_t rights) { return sc2(NXSYS_HANDLE_DUP, h, (long)rights); }
 long nxsys_port_listen(const char *name, uint32_t flags) { return sc2(NXSYS_PORT_LISTEN, P(name), (long)flags); }
 long nxsys_port_connect(const char *name, uint32_t flags) { return sc2(NXSYS_PORT_CONNECT, P(name), (long)flags); }
