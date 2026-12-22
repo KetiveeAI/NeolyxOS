@@ -113,6 +113,19 @@ typedef struct {
 
 /* ============ In-Memory Structures ============ */
 
+/*
+ * A place in a file's cluster chain: cluster number @index (0 = first) of the
+ * chain that starts at @first is @cluster. first < 2 marks an unused slot.
+ */
+typedef struct {
+    uint32_t first;
+    uint32_t index;
+    uint32_t cluster;
+} fat_chain_pos_t;
+
+/* Files whose place is remembered at once: a copy needs two */
+#define FAT_CHAIN_SLOTS 4
+
 /* FAT mount info */
 typedef struct {
     void *device;
@@ -141,6 +154,12 @@ typedef struct {
     char volume_label[12];
     
     vfs_node_t *root;
+    
+    /* Where the last reads and writes ended, so the next call does not walk
+     * the chain from its start. Emptied by fat_set_entry() before a link that
+     * a place may depend on is changed or freed. */
+    fat_chain_pos_t chain_pos[FAT_CHAIN_SLOTS];
+    uint32_t chain_next_slot;   /* slot to reuse next */
 } fat_mount_t;
 
 /* ============ FAT API ============ */
