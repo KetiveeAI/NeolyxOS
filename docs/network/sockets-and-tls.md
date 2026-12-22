@@ -179,11 +179,23 @@ int n = nxt_roots_load(buf, len, roots, 256, &report);
 nxt_trust_store store = { roots, n > 0 ? n : 0 };
 ```
 
-It reads the Mozilla/CCADB PEM bundle or concatenated DER. Which root
-list NeolyxOS ships, and where the file lives, is **owner decision D5**;
-nothing ships one yet. `tlstest` embeds the build host's bundle as test
-data. 116 of the 120 roots in Ubuntu's bundle load; the other 4 have
-SHA-1 or ECDSA-SHA512 self-signatures, which nxtls refuses.
+It reads the Mozilla/CCADB PEM bundle or concatenated DER.
+
+The image ships the Mozilla/CCADB list (owner decision D5, 2026-12-22) at
+`/System/Library/Keys/roots/mozilla-roots.pem`. The source is
+`config/root-store/`; its README covers updates and known limits. Of its
+112 roots 108 load; nxtls refuses the algorithms of the other 4. With
+nxhttp, one call reads and parses the file:
+
+```c
+#include "nxhttp/neolyx.h"
+static uint8_t buf[NXH_ROOTS_FILE_MAX];
+static nxt_x509_cert roots[NXH_ROOTS_MAX];
+nxt_trust_store store;
+int rc = nxh_neolyx_load_roots(&nx, buf, sizeof buf, roots, NXH_ROOTS_MAX, &store, NULL);
+```
+
+On an error the store is empty, so no server is trusted.
 
 ### One connection
 
@@ -243,7 +255,7 @@ The library checks every server byte against a limit:
 It refuses redirects from https to http, and sends Authorization and
 Cookie only to the original origin.
 
-The caller passes the trust store, as with nxtls (D5).
+The caller passes the trust store, as with nxtls ("Root store" above).
 
 ```c
 static nxh_client client;   /* about 150 KiB, holds the nxt_tls_conn */
@@ -299,7 +311,7 @@ its own HTTP layer and use only the socket and TLS calls.
 **Limits Zepra should plan for:** TLS 1.3 with X25519 only (a server
 that insists on TLS 1.2, or on a P-256-only key exchange, fails with
 `NXT_TLS_ERR_PROTOCOL_VERSION` or `NXT_TLS_ERR_HANDSHAKE_FAILURE`), IPv4
-only, a blocking handshake, and no shipped root store (D5).
+only, and a blocking handshake.
 
 ## Verified in QEMU
 
@@ -337,6 +349,11 @@ python3 -m http.server 8080 --bind 127.0.0.1
 python3 tests/userland/tlstest/tls_server.py tests/userland/tlstest/build/pki
 ```
 
+Shipped root store, 2026-12-22 (`--run tlstest:300`): 108 roots read from
+the image in 63 ms, 4 skipped; example.com, www.google.com,
+www.cloudflare.com and letsencrypt.org accepted with those roots only;
+the test server's own root refused by them. `RESULT: PASS`.
+
 ## Audit of the stack (2026-11-30)
 
 What the stack had before this change, and what is still missing.
@@ -363,7 +380,8 @@ Still missing, in order of importance for a browser:
 1. **TLS 1.2.** nxtls is TLS 1.3 only by design. Most large sites speak
    1.3, but some servers and many intranet devices still offer only 1.2;
    those fail with `NXT_TLS_ERR_PROTOCOL_VERSION`.
-2. **Root store on the image (D5).** Nothing ships a root list yet.
+2. **Root store updates.** The shipped roots change only with a new
+   image, and there are no revocation checks (`config/root-store/README.md`).
 3. **Non-blocking TLS handshakes.** `nxt_tls_connect` blocks until done.
 4. **IPv6 and AAAA records.**
 5. **Window scaling and congestion control.** Downloads are limited to

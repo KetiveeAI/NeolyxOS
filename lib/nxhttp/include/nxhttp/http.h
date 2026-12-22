@@ -41,8 +41,8 @@
  * NXH_ERR_TRUNCATED.
  *
  * Trust: the caller passes the root certificates (nxt_trust_store, e.g.
- * from nxt_roots_load()). Which roots NeolyxOS ships is owner decision
- * D5; this library never picks roots itself.
+ * from nxt_roots_load()); a request never picks roots itself. On NeolyxOS
+ * nxh_neolyx_load_roots() (nxhttp/neolyx.h) loads the shipped list.
  *
  * Freestanding C11 like lib/nxtls: no C library, no allocation, no global
  * mutable state. The caller provides the client's memory (nxh_client,
