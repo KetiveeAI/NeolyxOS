@@ -825,8 +825,6 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
     }
     
 out:
-    /* current_cluster is number index of the chain on every path to here */
-    fat_chain_remember(fat, first_cluster, index, current_cluster);
     if (offset + bytes_written > node->size) node->size = offset + bytes_written;
     /* Persist first cluster and size so the data survives a remount */
     int dirent_ok = (fat_update_dirent(fat, node, cluster_buffer) == VFS_OK);
@@ -834,6 +832,9 @@ out:
         serial_puts("[FAT] Write error: directory entry update failed\n");
         if (result == 0) result = VFS_ERR_IO;
     }
+    /* Only once the file and its entry are complete: current_cluster is then
+     * cluster number index of the file's own chain */
+    if (result == 0) fat_chain_remember(fat, first_cluster, index, current_cluster);
     kfree(cluster_buffer);
     if (result != 0) {
         serial_puts("[FAT] ERROR: write stopped early (");
