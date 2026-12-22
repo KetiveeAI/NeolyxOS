@@ -106,6 +106,34 @@ static const struct {
     { NULL, NULL, 0 }
 };
 
+/* Every page of a full drawer has a dot, so the pointer can reach it */
+_Static_assert(MAX_APPS <= APP_DRAWER_COLS * APP_DRAWER_ROWS * APP_DRAWER_PAGE_DOTS,
+               "MAX_APPS needs more page dots than the drawer draws");
+
+/* Folder listing shared by the two scans, which run one after the other.
+ * One entry more than is used, to tell a full folder from a longer one. */
+static nx_dirent_t g_scan[APP_SCAN_MAX + 1];
+
+/* List @dir into g_scan. Returns the number of entries to use (at most
+ * APP_SCAN_MAX; a longer folder is logged), or -1 when it cannot be read. */
+static int drawer_list_dir(const char *dir) {
+    uint32_t count = 0;
+    if (nx_readdir(dir, g_scan, APP_SCAN_MAX + 1, &count) != 0) return -1;
+    if (count > APP_SCAN_MAX) {
+        serial_puts("[DRAWER] warning: ");
+        serial_puts(dir);
+        serial_puts(" has more entries than the drawer reads; some apps are not listed\n");
+        count = APP_SCAN_MAX;
+    }
+    return (int)count;
+}
+
+static void drawer_log_full(const char *path) {
+    serial_puts("[DRAWER] warning: the drawer is full; not listed from ");
+    serial_puts(path);
+    serial_puts(" on\n");
+}
+
 int app_drawer_init(uint32_t screen_width, uint32_t screen_height) {
     memset(&g_drawer, 0, sizeof(app_drawer_state_t));
     
@@ -138,21 +166,15 @@ int app_drawer_init(uint32_t screen_width, uint32_t screen_height) {
  * number registered (0 when the directory is missing or empty).
  */
 static int app_drawer_scan_disk_apps(void) {
-    static nx_dirent_t entries[APP_DISK_SCAN_MAX];
-    uint32_t count = 0;
-    
-    if (nx_readdir(APP_DISK_DIR, entries, APP_DISK_SCAN_MAX, &count) != 0) {
+    int count = drawer_list_dir(APP_DISK_DIR);
+    if (count < 0) {
         serial_puts("[DRAWER] No " APP_DISK_DIR " directory on disk\n");
         return 0;
     }
-    if (count > APP_DISK_SCAN_MAX) count = APP_DISK_SCAN_MAX;
-    if (count == APP_DISK_SCAN_MAX) {
-        serial_puts("[DRAWER] warning: " APP_DISK_DIR " has more entries than the scan reads; some programs are not listed\n");
-    }
     
     int added = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        nx_dirent_t *e = &entries[i];
+    for (int i = 0; i < count; i++) {
+        nx_dirent_t *e = &g_scan[i];
         e->name[NX_DIRENT_NAME_MAX] = '\0';
         if (e->type != NX_DIRENT_FILE || e->name[0] == '\0' || e->name[0] == '.') continue;
         
@@ -167,7 +189,10 @@ static int app_drawer_scan_disk_apps(void) {
         if (*nm) continue;  /* Name too long for an app path: skip */
         exec_path[n] = '\0';
         
-        if (app_drawer_register_app(e->name, exec_path, NULL, APP_CAT_UTILITIES) != 0) break;
+        if (app_drawer_register_app(e->name, exec_path, NULL, APP_CAT_UTILITIES) != 0) {
+            drawer_log_full(exec_path);
+            break;
+        }
         drawer_strcpy(g_drawer.apps[g_drawer.app_count - 1].exec_path, exec_path, APP_PATH_MAX);
         added++;
         
@@ -298,19 +323,17 @@ static int drawer_join3(char *dst, int cap, const char *a, const char *b, const 
  * hidden and skipped. Returns the number registered.
  */
 static int app_drawer_scan_bundles(void) {
-    static nx_dirent_t entries[APP_BUNDLE_SCAN_MAX];
     static char manifest[NXPKG_MAX_MANIFEST];
     static nxmanifest_t m;
-    uint32_t count = 0;
     bundle_icons_free();
-    if (nx_readdir(APP_BUNDLE_DIR, entries, APP_BUNDLE_SCAN_MAX, &count) != 0) {
+    int count = drawer_list_dir(APP_BUNDLE_DIR);
+    if (count < 0) {
         serial_puts("[DRAWER] No " APP_BUNDLE_DIR " directory on disk\n");
         return 0;
     }
-    if (count > APP_BUNDLE_SCAN_MAX) count = APP_BUNDLE_SCAN_MAX;
     int added = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        nx_dirent_t *e = &entries[i];
+    for (int i = 0; i < count; i++) {
+        nx_dirent_t *e = &g_scan[i];
         e->name[NX_DIRENT_NAME_MAX] = '\0';
         int len = drawer_strlen(e->name);
         if (e->type != NX_DIRENT_DIR || len < 5 || e->name[0] == '.' ||
@@ -350,7 +373,10 @@ static int app_drawer_scan_bundles(void) {
             continue;
         }
         nx_close(fd);
-        if (app_drawer_register_app(m.name, bundle, NULL, drawer_category(m.category)) != 0) break;
+        if (app_drawer_register_app(m.name, bundle, NULL, drawer_category(m.category)) != 0) {
+            drawer_log_full(bundle);
+            break;
+        }
         app_entry_t *app = &g_drawer.apps[g_drawer.app_count - 1];
         drawer_strcpy(app->exec_path, exec_path, APP_PATH_MAX);
         app->bundle = 1;
@@ -393,12 +419,14 @@ int app_drawer_scan_apps(void) {
             }
         }
         if (installed) continue;
-        app_drawer_register_app(
-            builtin_apps[i].name,
-            builtin_apps[i].path,
-            NULL,  /* Will use default icon based on path */
-            builtin_apps[i].category
-        );
+        if (app_drawer_register_app(
+                builtin_apps[i].name,
+                builtin_apps[i].path,
+                NULL,  /* Will use default icon based on path */
+                builtin_apps[i].category) != 0) {
+            drawer_log_full(builtin_apps[i].path);
+            break;
+        }
     }
     
     /* Installed bundles last: a bundle never replaces a system app's

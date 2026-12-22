@@ -24,13 +24,12 @@
 #define APP_DRAWER_SEARCH_HEIGHT 48     /* Search bar height */
 #define APP_DRAWER_PAGE_DOTS    8       /* Max page indicators */
 
-#define MAX_APPS                64      /* Maximum apps in drawer */
+#define MAX_APPS                128     /* Maximum apps in drawer (each page needs a dot) */
 #define APP_NAME_MAX            32      /* Max app name length */
 #define APP_PATH_MAX            128     /* Max app path length */
 #define APP_DISK_DIR            "/apps" /* Programs here appear in the drawer */
-#define APP_DISK_SCAN_MAX       32      /* Max /apps entries read (MAX_APPS caps the drawer) */
 #define APP_BUNDLE_DIR          "/Applications" /* Installed bundles (Name.app) appear too */
-#define APP_BUNDLE_SCAN_MAX     32      /* Max /Applications entries read */
+#define APP_SCAN_MAX            256     /* Entries read from each of these folders, "." and ".." included */
 #define APP_BUNDLE_ICONS_MAX    16      /* Bundle icons kept in memory (64 KB each) */
 
 /* ============ App Entry Structure ============ */
