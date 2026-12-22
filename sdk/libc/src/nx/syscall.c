@@ -117,6 +117,8 @@ long nxsys_rename(const char *oldpath, const char *newpath) {
     return sc2(NXSYS_RENAME, P(oldpath), P(newpath));
 }
 long nxsys_fsync(int fd) { return sc1(NXSYS_FSYNC, (long)fd); }
+long nxsys_ftruncate(int fd, uint64_t length) { return sc2(NXSYS_FTRUNCATE, fd, (long)length); }
+long nxsys_statfs(const char *path, nxsys_statfs_t *buf) { return sc2(NXSYS_STATFS, P(path), P(buf)); }
 
 /* Sockets */
 long nxsys_socket(int type, int protocol) { return sc2(NXSYS_SOCKET, type, protocol); }
@@ -145,6 +147,24 @@ long nxsys_random_get(void *buf, size_t len, uint32_t flags) {
 long nxsys_info(nxsys_sysinfo_t *info) { return sc1(NXSYS_INFO, P(info)); }
 long nxsys_reboot(uint32_t flags) { return sc1(NXSYS_REBOOT, (long)flags); }
 long nxsys_shutdown(uint32_t flags) { return sc1(NXSYS_SHUTDOWN, (long)flags); }
+
+/* System identity, counters and processes */
+long nxsys_uname(nxsys_uname_t *buf) { return sc1(NXSYS_UNAME, P(buf)); }
+long nxsys_sys_stats(nxsys_sys_stats_t *buf, uint32_t size) {
+    return sc2(NXSYS_SYS_STATS, P(buf), (long)size);
+}
+long nxsys_proc_list(nxsys_proc_entry_t *buf, uint32_t max, uint32_t entry_size) {
+    return sc3(NXSYS_PROC_LIST, P(buf), (long)max, (long)entry_size);
+}
+long nxsys_proc_info(uint32_t pid, nxsys_proc_entry_t *buf, uint32_t entry_size) {
+    return sc3(NXSYS_PROC_INFO, (long)pid, P(buf), (long)entry_size);
+}
+long nxsys_proc_kill(uint32_t pid, uint32_t mode, uint32_t grace_ms) {
+    return sc3(NXSYS_PROC_KILL, (long)pid, (long)mode, (long)grace_ms);
+}
+long nxsys_proc_setprio(uint32_t pid, uint32_t level) {
+    return sc2(NXSYS_PROC_SETPRIO, (long)pid, (long)level);
+}
 
 /* NXGame */
 long nxsys_nxgame_create(int type, uint32_t caps, const void *quotas) {

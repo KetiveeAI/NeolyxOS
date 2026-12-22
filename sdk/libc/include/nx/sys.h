@@ -25,10 +25,9 @@
  * nxsys_file_errno(rc, NXSYS_<call>) to turn any file-syscall result into
  * an errno value; the ISO C layer does this already.
  *
- * Syscalls that stream S3 adds for the beta (fstat, dup, pipe,
- * spawn_ex, pty, proc.*) are added here when their ABI is signed off.
- * pipe, spawn_ex, wait_ex and pty.* have numbers here; their layouts are in
- * kernel/include/core/nx_proc.h and nx_pty.h (no wrappers yet).
+ * dup2, pipe, spawn_ex, fd.ctl, wait_ex, fstat and pty.* have numbers here
+ * but no wrappers yet: use nxsys_call. Their layouts are in
+ * kernel/include/core/nx_file.h, nx_proc.h and nx_pty.h.
  *
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT
@@ -76,6 +75,7 @@ extern "C" {
 #define NXSYS_STAT               25
 #define NXSYS_FSTAT              26
 #define NXSYS_UNLINK             27
+#define NXSYS_FTRUNCATE          28     /* S3, beta-process-abi.md 6.6 */
 #define NXSYS_READDIR            30
 #define NXSYS_MKDIR              31
 #define NXSYS_RMDIR              32
@@ -83,6 +83,7 @@ extern "C" {
 #define NXSYS_GETCWD             34
 #define NXSYS_RENAME             35
 #define NXSYS_FSYNC              36
+#define NXSYS_STATFS             37     /* S3, beta-process-abi.md 6.8 */
 #define NXSYS_SOCKET             40
 #define NXSYS_BIND               41
 #define NXSYS_LISTEN             42
@@ -94,6 +95,12 @@ extern "C" {
 #define NXSYS_SOCK_SETOPT        48     /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_SOCK_POLL          49     /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_INFO               50
+#define NXSYS_UNAME              51     /* S3, beta-process-abi.md 9 */
+#define NXSYS_SYS_STATS          52
+#define NXSYS_PROC_LIST          53
+#define NXSYS_PROC_INFO          54
+#define NXSYS_PROC_KILL          55
+#define NXSYS_PROC_SETPRIO       56
 #define NXSYS_RANDOM_GET         57     /* Beta ABI batch, awaiting sign-off */
 #define NXSYS_PTY_OPEN           60     /* S3, beta-process-abi.md 8 */
 #define NXSYS_PTY_SET_SIZE       61
@@ -162,7 +169,7 @@ typedef struct {
 #define NXSYS_ABI_FLAG_NET       0x0020u  /* net.if_list */
 #define NXSYS_ABI_FLAG_FILEIO    0x0040u  /* S3: errno-only file calls, std fds 0-2, mmap, ... */
 #define NXSYS_ABI_FLAG_PTY       0x0080u  /* S3: pseudo-terminals */
-#define NXSYS_ABI_FLAG_PROC      0x0100u  /* S3: proc.list, sys.stats, proc.kill */
+#define NXSYS_ABI_FLAG_PROC      0x0100u  /* S3: uname, sys.stats, proc.* (51-56) */
 
 long nxsys_abi_query(nxsys_abi_info_t *info);
 
@@ -203,7 +210,7 @@ long     nxsys_spawn(const char *path, char *const argv[], uint32_t flags);
 long     nxsys_mmap(uint64_t hint, uint64_t len, uint32_t prot, uint32_t flags);  /* address */
 long     nxsys_munmap(void *addr, uint64_t len);
 
-/* ============ Files and directories (20-35) ============ */
+/* ============ Files and directories (20-37) ============ */
 
 /* nxsys_open flags (the kernel's VFS_O_*). Read-only is 1, not 0. */
 #define NXSYS_O_RDONLY   0x0001u
@@ -272,6 +279,30 @@ long nxsys_rename(const char *oldpath, const char *newpath);
 /* Put the file's data and directory entry on the device. 0 or -errno
  * (-EBADF, -EIO; -ENOSYS on kernels before it landed). */
 long nxsys_fsync(int fd);
+/* Set the length of a regular file open for writing. Growing writes zeros
+ * before it returns; the file offset does not move. 0, or -EBADF (closed or
+ * not open for writing), -EINVAL (not a regular file), -EFBIG, -ENOSPC,
+ * -EIO, -EROFS. */
+long nxsys_ftruncate(int fd, uint64_t length);
+
+/* nxsys_statfs_t.flags */
+#define NXSYS_STATFS_READONLY      0x1u
+#define NXSYS_STATFS_FREE_UNKNOWN  0xFFFFFFFFFFFFFFFFULL
+
+typedef struct {
+    uint32_t size;          /* in: sizeof(nxsys_statfs_t); out: bytes filled */
+    uint32_t version;       /* 1 */
+    uint32_t block_size;    /* bytes */
+    uint32_t flags;         /* NXSYS_STATFS_READONLY */
+    uint64_t total_blocks;
+    uint64_t free_blocks;   /* NXSYS_STATFS_FREE_UNKNOWN: the filesystem cannot tell */
+    char     fs_type[16];   /* "fat32", "nxfs", "ramfs" */
+    char     mount_path[64];
+} nxsys_statfs_t;
+
+/* Describes the volume that holds an existing path. Set buf->size first.
+ * 0, or -ENOENT, -EFAULT, -EINVAL (size too small). */
+long nxsys_statfs(const char *path, nxsys_statfs_t *buf);
 
 /* errno value (> 0) for a negative result of file syscall `num`
  * (NXSYS_OPEN ... NXSYS_RENAME), 0 for rc >= 0 */
@@ -363,6 +394,104 @@ long nxsys_info(nxsys_sysinfo_t *info);
 #define NXSYS_POWER_FORCE        0x1u
 long nxsys_reboot(uint32_t flags);
 long nxsys_shutdown(uint32_t flags);
+
+/* ============ System identity, counters and processes (51-56) ============ */
+/* Kernel core/nx_proc.h; spec: docs/kernel/proposals/beta-process-abi.md
+ * section 9. Test NXSYS_ABI_FLAG_PROC before relying on them. */
+
+typedef struct {
+    uint32_t size;          /* in: sizeof(nxsys_uname_t); out: bytes filled */
+    uint32_t version;       /* 1 */
+    char     sysname[32];   /* "NeolyxOS" */
+    char     release[32];
+    char     build[64];
+    char     machine[16];   /* "x86_64" */
+    char     nodename[64];  /* host name */
+} nxsys_uname_t;
+
+#define NXSYS_SYS_STATS_MAX_CPUS 16
+
+/* The *_ms values are cumulative: take the difference of two samples.
+ * busy_ms + idle_ms = uptime_ms * cpu_count. */
+typedef struct {
+    uint32_t size;          /* bytes the kernel filled */
+    uint32_t version;       /* 1 */
+    uint32_t cpu_count;
+    uint32_t proc_count;    /* processes nxsys_proc_list reports */
+    uint32_t thread_count;
+    uint32_t reserved;
+    uint64_t uptime_ms;
+    uint64_t busy_ms;       /* all cores */
+    uint64_t idle_ms;       /* all cores */
+    uint64_t mem_total;     /* bytes */
+    uint64_t mem_free;      /* bytes */
+    uint64_t core_busy_ms[NXSYS_SYS_STATS_MAX_CPUS];
+    uint32_t open_files;    /* system-wide, as are the next three */
+    uint32_t pipes;
+    uint32_t ptys;
+    uint32_t reserved2;
+    uint64_t mmap_bytes;
+} nxsys_sys_stats_t;
+
+#define NXSYS_PROC_NAME_MAX        64
+#define NXSYS_PROC_ENTRY_SIZE_MAX  4096u    /* largest entry_size accepted */
+#define NXSYS_PROC_LIST_MAX        256u     /* largest max accepted */
+
+/* nxsys_proc_entry_t.state */
+#define NXSYS_PROC_STATE_CREATED   0u
+#define NXSYS_PROC_STATE_READY     1u
+#define NXSYS_PROC_STATE_RUNNING   2u
+#define NXSYS_PROC_STATE_BLOCKED   3u
+#define NXSYS_PROC_STATE_SLEEPING  4u
+#define NXSYS_PROC_STATE_ZOMBIE    5u       /* ended, not yet collected by its parent */
+
+/* nxsys_proc_entry_t.flags */
+#define NXSYS_PROC_F_KERNEL        0x0001u
+#define NXSYS_PROC_F_USER          0x0002u
+#define NXSYS_PROC_F_SYSTEM        0x0004u  /* protected: cannot be ended */
+#define NXSYS_PROC_F_DETACHED      0x0008u
+#define NXSYS_PROC_F_TERM_PENDING  0x0010u  /* asked to end: save and exit now */
+
+typedef struct {
+    uint32_t pid;           /* 0 = the idle process */
+    uint32_t ppid;
+    uint32_t state;         /* NXSYS_PROC_STATE_* */
+    uint32_t flags;         /* NXSYS_PROC_F_* */
+    uint32_t priority;      /* 64 system, 112 foreground, 144 background */
+    uint32_t threads;
+    uint32_t uid;
+    uint32_t job;
+    uint64_t cpu_time_ms;
+    uint64_t start_ms;      /* since boot; pid + start_ms names one process */
+    uint64_t resident_bytes;
+    char     name[NXSYS_PROC_NAME_MAX];
+} nxsys_proc_entry_t;
+
+/* nxsys_proc_kill modes */
+#define NXSYS_PROC_KILL_TERM       0u       /* ask; ended after grace_ms at the latest */
+#define NXSYS_PROC_KILL_KILL       1u       /* now; grace_ms must be 0 */
+#define NXSYS_PROC_KILL_JOB        0x100u   /* or-ed in: pid is a job id */
+#define NXSYS_PROC_GRACE_DEFAULT_MS 3000u   /* used for grace_ms 0 */
+#define NXSYS_PROC_GRACE_MAX_MS    60000u
+
+/* nxsys_proc_setprio levels */
+#define NXSYS_PRIO_NORMAL          0u       /* the class follows focus */
+#define NXSYS_PRIO_LOW             1u       /* background queue, whatever the focus */
+
+/* Set buf->size first. 0, or -EFAULT, -EINVAL (size too small). */
+long nxsys_uname(nxsys_uname_t *buf);
+/* size = sizeof(nxsys_sys_stats_t). 0, or -EFAULT, -EINVAL. */
+long nxsys_sys_stats(nxsys_sys_stats_t *buf, uint32_t size);
+/* entry_size = sizeof(nxsys_proc_entry_t). Fills up to max entries and
+ * returns the number of processes, which may exceed max; max 0 only counts.
+ * -EFAULT, -EINVAL. */
+long nxsys_proc_list(nxsys_proc_entry_t *buf, uint32_t max, uint32_t entry_size);
+long nxsys_proc_info(uint32_t pid, nxsys_proc_entry_t *buf, uint32_t entry_size);  /* 0; -ESRCH */
+/* A program may end or lower its own descendants; -EPERM for others,
+ * -EACCES for a protected process, -ESRCH, -EINVAL. Both calls are audited.
+ * nxsys_proc_kill returns 0, or with NXSYS_PROC_KILL_JOB the number ended. */
+long nxsys_proc_kill(uint32_t pid, uint32_t mode, uint32_t grace_ms);
+long nxsys_proc_setprio(uint32_t pid, uint32_t level);
 
 /* ============ NXGame bridge (110-119) ============ */
 /* Session structures belong to the NXGame bridge and are passed as
@@ -586,6 +715,10 @@ long nxsys_call(long num, long a1, long a2, long a3, long a4, long a5);
 __NXC_STATIC_ASSERT(sizeof(nxsys_abi_info_t) == 24, "nxsys_abi_info_t");
 __NXC_STATIC_ASSERT(sizeof(nxsys_stat_t) == 56, "nxsys_stat_t");
 __NXC_STATIC_ASSERT(sizeof(nxsys_dirent_t) == 280, "nxsys_dirent_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_statfs_t) == 112, "nxsys_statfs_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_uname_t) == 216, "nxsys_uname_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_sys_stats_t) == 216, "nxsys_sys_stats_t");
+__NXC_STATIC_ASSERT(sizeof(nxsys_proc_entry_t) == 120, "nxsys_proc_entry_t");
 __NXC_STATIC_ASSERT(sizeof(nxsys_sockaddr_in_t) == 16, "nxsys_sockaddr_in_t");
 __NXC_STATIC_ASSERT(sizeof(nxsys_fb_info_t) == 40, "nxsys_fb_info_t");
 __NXC_STATIC_ASSERT(sizeof(nxsys_input_event_t) == 16, "nxsys_input_event_t");
