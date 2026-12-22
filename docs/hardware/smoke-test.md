@@ -100,8 +100,8 @@ These are known and do not need a report, but a photo still helps:
   scratchpad buffers, the kernel does not touch it (the summary says why).
   This keeps firmware USB keyboard emulation working.
 - **Colors may be swapped** if the loader page says the pixel format is RGB.
-- **Shut down by holding the power button.** "Shut down" in NeolyxOS
-  currently restarts the machine. With disk writes refused, nothing is lost.
+- **Shut Down has only been tried in VMs.** If the PC stays on after it, hold
+  the power button. With disk writes refused, nothing is lost.
 
 ## After the test
 

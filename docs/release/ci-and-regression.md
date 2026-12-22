@@ -74,6 +74,10 @@ runs `memstress` to check the desktop survives memory pressure. It writes
 `build/regression/<date>/report.md`. S10 posts the report and keeps the
 logs in `/mnt/project-files/beta-plan/S10/`.
 
+It starts the two host-side servers that `nettest` and `tlstest` use, and lists
+every check a passing test skipped. Run one VM at a time: `qemu_run.sh` waits up
+to 15 minutes for other VMs to finish (`--wait-vm`).
+
 `nettest` needs outside DNS from the VM; skip it with `--skip nettest` on a
 host that has none and say so in the report. `nxuitest`'s last part needs a
 person, so the regression only waits for its automatic checks.
