@@ -32,7 +32,8 @@ lands (see CLAUDE.md).
 - [ ] `SYS_INFO`: zero `sysinfo_t` before copying it to user space
 - [ ] Setup creates the account (today the password is discarded)
 - [ ] Settings, Text Editor and Task Manager as their own processes (S2); fill or remove the 6 placeholder dock apps
-- [ ] HTTP client library (`lib/nxhttp`) and a root store on the image (S6, decision D5)
+- [x] HTTP client library (`lib/nxhttp`) and a root store on the image (S6, decision D5: Mozilla/CCADB list, `config/root-store/`)
+- [ ] Update channel for the shipped root certificates (they change only with a new image)
 - [ ] A recorded low-end VM run, 1 CPU and 1 GiB (`scripts/regression.sh`, profile `low`)
 - [ ] Per-process socket table (today one global table in the network stack)
 - [ ] Per-process input routing (today the first process to poll takes each event)
