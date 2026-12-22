@@ -26,9 +26,9 @@ Usage: scripts/qemu_install_powercut_test.py [--image FILE] [--out DIR] [--kill 
   --kill POINT  only this point, with QEMU killed there instead of a copy
 Exit status: 0 when every check passed, 1 otherwise, 2 on bad usage.
 
-One VM at a time, 1 GB of memory, about a minute. During the renames disk
-writes are slowed down (1 a second) so that single steps can be seen from
-outside.
+One VM at a time, 1 GB of memory, about a minute. Disk writes are slowed
+down during the install (200 a second, 1 a second during the renames) so
+that single steps can be seen from outside.
 Needs: qemu-system-x86_64 with KVM, OVMF, mtools, fsck.fat. The signing key
 is made for the run and thrown away.
 
@@ -49,6 +49,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 READY = b"[DESKTOP] Initial render complete"
 APP, STAGING, PREVIOUS = "CutTest.app", ".staging-CutTest.app", ".previous-CutTest.app"
 POINTS = {"staging": 1, "moving-old": 1, "between": 1, "moving-new": 2, "cleanup": 2}
+STAGING_WRITES = 200        # disk writes a second while files are staged
 # Screen positions at 1280x800: "Install" of the only package in the
 # Installer's window, and "Install" in the desktop's dialog.
 INSTALLER_BUTTON, DIALOG_BUTTON = (370, 187), (568, 433)
@@ -243,6 +244,8 @@ class Vm:
         if not self.wait(b"waiting for the user to confirm", 30):
             return "no confirm dialog"
         time.sleep(1.5)
+        # At full speed the whole install is over before the first look
+        self.write_limit(STAGING_WRITES)
         self.click(*DIALOG_BUTTON)
         if not self.wait(b"confirmed by the user", 15):
             return "the dialog's Install button was not hit"
@@ -279,10 +282,6 @@ def make_image(source, work):
     subprocess.run(["mmd", "-i", image, "::/System/Config"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    stdin=subprocess.DEVNULL)
     run("mcopy", "-o", "-i", image, "-", "::/System/Config/setup_complete.nlc", input=b"[setup]\n")
-    # The second copy of the kernel is not used for booting from here; its
-    # clusters near the start of the volume make the kernel's search for a
-    # free cluster short (it starts at the first one every time)
-    run("mdel", "-i", image, "::/kernel.bin")
     # The button position is for a list of one package
     if b"NXPKG" in run("mdir", "-i", image, "::/Users/Shared").upper():
         run("mdel", "-i", image, "::/Users/Shared/*.nxpkg")
