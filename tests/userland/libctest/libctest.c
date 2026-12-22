@@ -4,7 +4,9 @@
  * (tests/host/libc_*); this program checks what only the target can:
  * start-up (argc/argv, FPU state), malloc on brk and (for blocks of
  * 256 KB or more) on mmap, stdio over the VFS,
- * the RTC and timer, and the ABI feature flags.
+ * the RTC and timer, the ABI feature flags, and the <nx/sys.h> wrappers for
+ * ftruncate, statfs, uname, sys.stats and proc.*. With the argument --child
+ * it is its own helper process and only sleeps.
  *
  * Output goes to the serial log, one "[LIBCTEST]" line per section, and
  * ends with "[LIBCTEST] RESULT: PASS" or "[LIBCTEST] RESULT: FAIL".
@@ -302,13 +304,102 @@ static void test_misc(void) {
     section("misc", f0);
 }
 
+/* ---- <nx/sys.h> wrappers for syscalls 28, 37 and 51-56 ----
+ * fdtest and proctest cover what the kernel does; this checks that each
+ * wrapper passes the right arguments and that its structure lines up. */
+static void test_syscalls(char *self) {
+    int f0 = g_fail;
+    CHECK(nxsys_abi_has(NXSYS_ABI_FLAG_PROC));
+
+    nxsys_uname_t un;
+    memset(&un, 0, sizeof un);
+    CHECK(nxsys_uname(&un) == -EINVAL);         /* size not set */
+    un.size = sizeof un;
+    CHECK(nxsys_uname(&un) == 0);
+    CHECK(un.size == sizeof un && un.version == 1);
+    CHECK(strcmp(un.sysname, "NeolyxOS") == 0 && strcmp(un.machine, "x86_64") == 0);
+    CHECK(un.nodename[0] != 0);
+
+    nxsys_sys_stats_t ss;
+    CHECK(nxsys_sys_stats(&ss, sizeof ss - 1) == -EINVAL);
+    CHECK(nxsys_sys_stats(&ss, sizeof ss) == 0);
+    CHECK(ss.size == sizeof ss && ss.cpu_count >= 1 && ss.proc_count >= 2);
+    CHECK(ss.mem_free > 0 && ss.mem_free < ss.mem_total);
+    CHECK(ss.busy_ms + ss.idle_ms == ss.uptime_ms * ss.cpu_count);
+
+    nxsys_statfs_t fs;
+    memset(&fs, 0, sizeof fs);
+    fs.size = sizeof fs;
+    CHECK(nxsys_statfs("/apps/no-such-file", &fs) == -ENOENT);
+    CHECK(nxsys_statfs(self, &fs) == 0);
+    CHECK(fs.size == sizeof fs && fs.block_size > 0 && fs.total_blocks > 0);
+    CHECK(fs.fs_type[0] != 0 && fs.mount_path[0] == '/');
+    printf("[LIBCTEST] %s %s on %s, %s at %s\n", un.sysname, un.release, un.machine, fs.fs_type, fs.mount_path);
+
+    char path[64];
+    if (pick_dir(path, sizeof path) == 0) {
+        nxsys_stat_t st;
+        long fd = nxsys_open(path, NXSYS_O_RDWR, 0);
+        CHECK(fd >= 0);
+        if (fd >= 0) {
+            CHECK(nxsys_ftruncate((int)fd, 700) == 0);
+            CHECK(nxsys_stat(path, &st) == 0 && st.st_size == 700);
+            CHECK(nxsys_ftruncate((int)fd, 3) == 0);
+            CHECK(nxsys_stat(path, &st) == 0 && st.st_size == 3);
+            nxsys_close((int)fd);
+        }
+        CHECK(remove(path) == 0);
+    } else {
+        CHECK(!"no writable directory");
+    }
+    CHECK(nxsys_ftruncate(-1, 0) == -EBADF);
+
+    static nxsys_proc_entry_t list[NXSYS_PROC_LIST_MAX];
+    nxsys_proc_entry_t e;
+    uint32_t me = (uint32_t)nxsys_getpid();
+    long n = nxsys_proc_list(list, NXSYS_PROC_LIST_MAX, sizeof list[0]);
+    int seen = 0;
+    CHECK(n >= 2 && n <= (long)NXSYS_PROC_LIST_MAX);
+    for (long i = 0; i < n && i < (long)NXSYS_PROC_LIST_MAX; i++) if (list[i].pid == me) seen++;
+    CHECK(seen == 1);
+    CHECK(nxsys_proc_info(me, &e, sizeof e) == 0);
+    CHECK(e.pid == me && e.ppid == (uint32_t)nxsys_getppid());
+    CHECK(e.state == NXSYS_PROC_STATE_RUNNING && (e.flags & NXSYS_PROC_F_USER));
+    CHECK(e.resident_bytes > 0 && e.name[0] != 0);
+
+    CHECK(nxsys_proc_kill(1, NXSYS_PROC_KILL_KILL, 0) == -EACCES);
+    CHECK(nxsys_proc_setprio(1, NXSYS_PRIO_LOW) == -EACCES);
+    char arg[] = "--child";
+    char *const args[] = { self, arg, NULL };
+    long child = nxsys_spawn(self, args, NXSYS_SPAWN_WAITABLE);
+    CHECK(child > 0);
+    if (child > 0) {
+        int status = 0;
+        CHECK(nxsys_proc_info((uint32_t)child, &e, sizeof e) == 0 && e.ppid == me);
+        CHECK(nxsys_proc_setprio((uint32_t)child, NXSYS_PRIO_LOW) == 0);
+        CHECK(nxsys_proc_kill((uint32_t)child, NXSYS_PROC_KILL_KILL, 1) == -EINVAL);
+        CHECK(nxsys_proc_kill((uint32_t)child, NXSYS_PROC_KILL_KILL, 0) == 0);
+        /* wait_ex, not wait: the kernel's wait (9) sleeps forever when the
+         * child was already ended by proc.kill */
+        CHECK(nxsys_call(NXSYS_WAIT_EX, child, (long)(uintptr_t)&status, 0, 0, 0) == child && status == 137);
+    }
+    section("syscalls", f0);
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--child") == 0) {
+        nxsys_sleep(20000);             /* ended by its parent long before */
+        return 0;
+    }
     printf("[LIBCTEST] nxlibc test starting\n");
     test_startup(argc, argv);
     test_format();
     test_math();
     test_malloc();
-    test_files((argc > 0 && argv[0] && argv[0][0] == '/') ? argv[0] : "/apps/libctest");
+    static char fallback[] = "/apps/libctest";
+    char *self = (argc > 0 && argv[0] && argv[0][0] == '/') ? argv[0] : fallback;
+    test_files(self);
+    test_syscalls(self);
     test_time();
     test_misc();
     printf("[LIBCTEST] %d checks, %d failed\n", g_checks, g_fail);
