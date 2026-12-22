@@ -479,6 +479,57 @@ void virtio_gpu_bbox_add(virtio_gpu_bbox_t *b, uint32_t x0, uint32_t y0, uint32_
 /* Returns 1 and fills @r when the box is not empty, else 0 */
 int virtio_gpu_bbox_rect(const virtio_gpu_bbox_t *b, virtio_gpu_rect_t *r);
 
+/* ============ virtio-gpu cursor (spec 5.7.6.10, phase G3.3) ============ */
+
+#define VIRTIO_GPU_CMD_UPDATE_CURSOR            0x0300
+#define VIRTIO_GPU_CMD_MOVE_CURSOR              0x0301
+
+/* B8G8R8A8: bytes B, G, R, A = 0xAARRGGBB words, straight (not premultiplied) alpha */
+#define VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM        1
+
+/* Cursor resources are 64 x 64 (QEMU's cursor plane is exactly that size) */
+#define VIRTIO_GPU_CURSOR_DIM                   64u
+
+typedef struct {
+    uint32_t scanout_id;
+    uint32_t x;
+    uint32_t y;
+    uint32_t padding;
+} __attribute__((packed)) virtio_gpu_cursor_pos_t;
+
+typedef struct {
+    virtio_gpu_ctrl_hdr_t   hdr;
+    virtio_gpu_cursor_pos_t pos;
+    uint32_t resource_id;   /* 0 = hide */
+    uint32_t hot_x;
+    uint32_t hot_y;
+    uint32_t padding;
+} __attribute__((packed)) virtio_gpu_update_cursor_t;
+
+/**
+ * virtio_gpu_encode_resource_create_2d_format - RESOURCE_CREATE_2D with an
+ * explicit @format (B8G8R8X8 or B8G8R8A8 only). Same checks as
+ * virtio_gpu_encode_resource_create_2d, which uses B8G8R8X8.
+ */
+uint32_t virtio_gpu_encode_resource_create_2d_format(void *buf, uint32_t cap, uint32_t resource_id,
+                                                     uint32_t format, uint32_t w, uint32_t h);
+
+/**
+ * virtio_gpu_encode_cursor - One cursor-queue request.
+ * @type:        VIRTIO_GPU_CMD_UPDATE_CURSOR or VIRTIO_GPU_CMD_MOVE_CURSOR
+ * @x, @y:       pointer position on the scanout (the hot spot goes there)
+ * @resource_id: the cursor resource, or 0 to hide it. MOVE_CURSOR carries it
+ *               too: QEMU takes visibility from it on every command.
+ * @hot_x/hot_y: hot spot inside the 64 x 64 resource (UPDATE_CURSOR; must be
+ *               below VIRTIO_GPU_CURSOR_DIM for either type)
+ * Returns the request length, or 0 for a NULL buffer, @cap too small, an
+ * unknown type, @scanout_id >= VIRTIO_GPU_MAX_SCANOUTS, a position above
+ * VIRTIO_GPU_MAX_DIM, or a hot spot outside the resource.
+ */
+uint32_t virtio_gpu_encode_cursor(void *buf, uint32_t cap, uint32_t type, uint32_t scanout_id,
+                                  uint32_t x, uint32_t y, uint32_t resource_id,
+                                  uint32_t hot_x, uint32_t hot_y);
+
 /**
  * virtio_strerror - Short description of a VIRTIO_E_* code (never NULL).
  */

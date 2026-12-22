@@ -91,6 +91,7 @@ obj-y += nx_mmap.o
 obj-y += nx_chan.o
 obj-y += nx_fb.o
 obj-y += nx_input.o
+obj-y += nx_cursor.o
 obj-y += process.o
 obj-y += sched_queue.o
 obj-y += nx_ring.o
@@ -328,11 +329,14 @@ nx_mem.o: src/core/nx_mem.c include/core/nx_mem.h include/core/nx_handle.h inclu
 nx_mmap.o: src/core/nx_mmap.c include/core/nx_mmap.h include/core/nx_file.h include/core/process.h include/mm/addrspace.h include/mm/mmap_area.h
 	$(CC) $(CFLAGS) -c src/core/nx_mmap.c -o nx_mmap.o
 
-nx_fb.o: src/core/nx_fb.c include/drivers/virtio_gpu.h include/core/nx_fb.h include/core/process.h include/core/syscall.h
+nx_fb.o: src/core/nx_fb.c include/core/nx_cursor.h include/drivers/virtio_gpu.h include/core/nx_fb.h include/core/process.h include/core/syscall.h
 	$(CC) $(CFLAGS) -c src/core/nx_fb.c -o nx_fb.o
 
 nx_input.o: src/core/nx_input.c include/core/process.h include/core/syscall.h
 	$(CC) $(CFLAGS) -c src/core/nx_input.c -o nx_input.o
+
+nx_cursor.o: src/core/nx_cursor.c include/core/nx_cursor.h include/core/cursor_image.h include/drivers/virtio_gpu.h include/drivers/virtio_proto.h include/core/nx_fb.h include/core/process.h include/core/syscall.h
+	$(CC) $(CFLAGS) -c src/core/nx_cursor.c -o nx_cursor.o
 
 nx_syscall.o: src/core/nx_syscall.c include/core/nx_abi.h include/core/syscall.h include/core/process.h include/core/syscall_table.def
 	$(CC) $(CFLAGS) -c src/core/nx_syscall.c -o nx_syscall.o
@@ -487,7 +491,7 @@ endif
 .PHONY: FORCE
 FORCE:
 
-virtio_gpu.o: .virtio_gpu_test.stamp src/drivers/graphics/virtio_gpu.c include/drivers/virtio_gpu.h include/drivers/virtio_pci.h include/drivers/virtio_proto.h
+virtio_gpu.o: .virtio_gpu_test.stamp src/drivers/graphics/virtio_gpu.c include/drivers/virtio_gpu.h include/drivers/virtio_pci.h include/drivers/virtio_proto.h include/core/cursor_image.h
 	$(CC) $(CFLAGS) $(VIRTIO_GPU_TEST) -c src/drivers/graphics/virtio_gpu.c -o virtio_gpu.o
 
 # Network driver rules

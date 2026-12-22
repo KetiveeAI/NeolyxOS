@@ -20,7 +20,7 @@
  *     desktop's headers. tests/host/libc_abi_check.c compares every size,
  *     offset, number and constant with the kernel headers.
  *
- * File syscalls on kernels without NXSYS_ABI_FLAG_FILEIO return some
+ * File syscalls on kernels older than dup and unlink (14, 27) return some
  * failures as raw VFS codes (-1 .. -12) rather than -errno. Use
  * nxsys_file_errno(rc, NXSYS_<call>) to turn any file-syscall result into
  * an errno value; the ISO C layer does this already.
@@ -142,6 +142,7 @@ extern "C" {
 #define NXSYS_MEM_PRESSURE_OPEN  154
 #define NXSYS_MEM_PRESSURE_READ  155
 #define NXSYS_MEM_STATS          156
+#define NXSYS_CURSOR_IMAGE       168    /* NXGPU G3.3, system processes only */
 
 /* ============ ABI query (0) ============ */
 
@@ -260,7 +261,11 @@ long nxsys_stat(const char *path, nxsys_stat_t *st);
 /* Lists up to count entries of a directory; *nread receives how many */
 long nxsys_readdir(const char *path, nxsys_dirent_t *entries, uint32_t count, uint32_t *nread);
 long nxsys_mkdir(const char *path, uint32_t mode);
-long nxsys_rmdir(const char *path);                      /* a file or an empty directory */
+/* An empty directory (-ENOTDIR for a file). Kernels without nxsys_unlink
+ * (-ENOSYS) remove files with this call too. */
+long nxsys_rmdir(const char *path);
+long nxsys_unlink(const char *path);                     /* a file; -EISDIR for a directory */
+long nxsys_dup(int fd);                                  /* lowest free descriptor from 3 up */
 long nxsys_chdir(const char *path);
 long nxsys_getcwd(char *buf, size_t size);               /* length without the NUL */
 long nxsys_rename(const char *oldpath, const char *newpath);
@@ -423,6 +428,16 @@ typedef struct {
 
 #define NXSYS_FB_RECTS_MAX 64
 
+/* cursor.image (168): a width x height picture of premultiplied 0xAARRGGBB
+ * words for the hardware cursor; 0 = it shows it (stop drawing your own),
+ * -ENODEV or -ENOSYS = no hardware cursor. pixels NULL = back to the
+ * kernel arrow. cursor.set then returns NXSYS_CURSOR_SOFTWARE once that
+ * hardware cursor is gone (draw your own again). */
+#define NXSYS_CURSOR_MAX_DIM     64u
+#define NXSYS_CURSOR_SIZE(w, h)  ((uint32_t)(w) | ((uint32_t)(h) << 16))
+#define NXSYS_CURSOR_HOT(x, y)   ((uint32_t)(x) | ((uint32_t)(y) << 16))
+#define NXSYS_CURSOR_SOFTWARE    1
+
 long nxsys_fb_map(nxsys_fb_info_t *info);        /* address of the framebuffer */
 long nxsys_fb_info(nxsys_fb_info_t *info);
 long nxsys_fb_flip(const void *backbuffer);
@@ -495,6 +510,7 @@ long nxsys_chan_send(nxsys_handle_t h, const nxsys_chan_msg_t *msg);
 long nxsys_chan_recv(nxsys_handle_t h, nxsys_chan_msg_t *msg);
 long nxsys_obj_wait(nxsys_wait_item_t *items, uint32_t count, uint64_t timeout_ms);
 long nxsys_fb_flip_rects(const void *backbuffer, const nxsys_fb_rect_t *rects, uint32_t count);
+long nxsys_cursor_image(const uint32_t *pixels, uint32_t size, uint32_t hot);
 long nxsys_handle_dup(nxsys_handle_t h, uint32_t rights);
 long nxsys_port_listen(const char *name, uint32_t flags);
 long nxsys_port_connect(const char *name, uint32_t flags);
