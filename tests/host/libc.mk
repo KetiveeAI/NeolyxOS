@@ -1,8 +1,9 @@
 # nxlibc host tests
 #
 #   make -f libc.mk run     build sdk/libc, then build and run every test
-#                           twice: against today's kernel ABI and against
-#                           the S3 file-I/O ABI (NXC_TEST_FILEIO=1)
+#                           three times: against the kernel before S3,
+#                           today's kernel (NXC_TEST_ERRNO=1) and the
+#                           full S3 file-I/O ABI (NXC_TEST_FILEIO=1)
 #
 # The tests link the very objects that go into libnxc.a for NeolyxOS
 # (same compiler flags, same x86_64 code); only src/nx/syscall.c is
@@ -53,6 +54,8 @@ run: $(TESTS:%=$(OUT)/%) $(OUT)/libc_abi_check $(OUT)/libc_math_test $(CXX_TESTS
 	@set -e; for t in $(TESTS); do \
 	    echo "== $$t (kernel ABI 1.4)"; \
 	    (cd $(OUT) && ./$$t 2>&1); \
+	    echo "== $$t (errno file calls and mmap, no FILEIO flag: today's kernel)"; \
+	    (cd $(OUT) && NXC_TEST_ERRNO=1 NXC_TEST_MMAP=1 ./$$t 2>&1); \
 	    echo "== $$t (S3 FILEIO ABI)"; \
 	    (cd $(OUT) && NXC_TEST_FILEIO=1 ./$$t 2>&1); \
 	done
