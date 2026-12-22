@@ -17,6 +17,7 @@
 #include "nxui.h"
 #include "nxsyscall.h"
 #include "nxwindow.h"
+#include "fs/log_path.h"
 
 /* A view may ask to be drawn again later (animations, a listing that is
  * still loading); without any request the host still redraws once a
@@ -49,6 +50,12 @@ static void vh_log(const char *a, const char *b) {
     if (a) nx_debug_print(a);
     if (b) { nx_debug_print(" "); nx_debug_print(b); }
     nx_debug_print("\n");
+}
+
+/* A path, without personal file names. */
+static void vh_log_path(const char *a, const char *path) {
+    char shown[LOG_PATH_MAX];
+    vh_log(a, log_path_format(path, shown, (int)sizeof(shown)));
 }
 
 static void vh_log_code(const char *what, int code) {
@@ -164,7 +171,7 @@ int viewhost_shell_open(const char *path) {
     if (!g_host.win) return -1;
     int r = nxw_shell_open(g_host.win, path);
     if (r != 0) { vh_log_code("shell open not sent, code", r); return -1; }
-    vh_log("asked the shell to open", path);
+    vh_log_path("asked the shell to open", path);
     return 0;
 }
 
@@ -276,7 +283,7 @@ static void vh_event(const nxw_event_t *ev) {
         break;
     case NXW_EV_OPEN_PATH:
         if (g_host.app->open_path && g_host.app->open_path(ev->open_path.path) != 0)
-            vh_log("could not show", ev->open_path.path);
+            vh_log_path("could not show", ev->open_path.path);
         g_host.dirty = 1;
         break;
     case NXW_EV_CLIPBOARD: {
@@ -352,7 +359,7 @@ int viewhost_run(const viewhost_app_t *app, int argc, char **argv) {
         return 1;
     }
     if (argc > 1 && argv && argv[1] && app->open_path) {
-        if (app->open_path(argv[1]) != 0) vh_log("could not show", argv[1]);
+        if (app->open_path(argv[1]) != 0) vh_log_path("could not show", argv[1]);
     }
     vh_log("window open", 0);
 

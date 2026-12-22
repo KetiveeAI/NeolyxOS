@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include "../../include/fs/sip.h"
 #include "core/process.h"
+#include "fs/fs_log.h"
 
 /* ============ External Dependencies ============ */
 
@@ -398,7 +399,7 @@ void sip_log_violation(const sip_violation_t *violation) {
     serial_dec(g_violation_count);
     serial_puts(" ***\n");
     serial_puts("[SIP]   Path: ");
-    if (violation->path) serial_puts(violation->path);
+    if (violation->path) fs_log_path(violation->path);
     serial_puts("\n");
     serial_puts("[SIP]   Operation: ");
     if (violation->operation) serial_puts(violation->operation);

@@ -25,12 +25,19 @@
 #include "nxserver/nxserver.h"
 #include "../../sdk/nxwindow/nxwin_proto.h"
 #include "nxsyscall.h"
+#include "fs/log_path.h"
 
 static void fl_log(const char *a, const char *b) {
     nx_debug_print("[FILES] ");
     nx_debug_print(a);
     if (b) { nx_debug_print(" "); nx_debug_print(b); }
     nx_debug_print("\n");
+}
+
+/* A path, without personal file names. */
+static void fl_log_path(const char *a, const char *path) {
+    char shown[LOG_PATH_MAX];
+    fl_log(a, log_path_format(path, shown, (int)sizeof(shown)));
 }
 
 static int fl_streq(const char *a, const char *b) {
@@ -65,14 +72,14 @@ static int fl_open_in(const char *app, const char *canon) {
         fl_log(app, "cannot take the path now; starting a new window");
     }
     int r = desktop_start_app_with(app, canon);
-    if (r != 0) fl_log("could not start the app for", canon);
+    if (r != 0) fl_log_path("could not start the app for", canon);
     return r == 0 ? 0 : -1;
 }
 
 int path_view_open_at(const char *path) {
     char canon[NXRELAY_PATH_MAX];
     if (!path || nxrelay_normalize(path, canon, (int)sizeof(canon)) != NXRELAY_OK) {
-        fl_log("open_at: rejected", path ? path : "(null)");
+        fl_log_path("open_at: rejected", path);
         return -1;
     }
     return fl_open_in("Path", canon);
@@ -82,7 +89,7 @@ int notes_view_open_file(const char *path) {
     char canon[NXRELAY_PATH_MAX];
     if (!path || nxrelay_normalize(path, canon, (int)sizeof(canon)) != NXRELAY_OK ||
         !nxrelay_is_text_name(canon)) {
-        fl_log("notes: rejected", path ? path : "(null)");
+        fl_log_path("notes: rejected", path);
         return -1;
     }
     return fl_open_in("Notes", canon);
@@ -97,6 +104,6 @@ int desktop_shell_open_path(const char *path) {
     if (kind == NXRELAY_KIND_FILE && nxrelay_is_text_name(canon)) {
         return notes_view_open_file(canon) == 0 ? 0 : -NXW_EINVAL;
     }
-    fl_log("no app opens", canon);
+    fl_log_path("no app opens", canon);
     return -NXW_ENOEXEC;
 }

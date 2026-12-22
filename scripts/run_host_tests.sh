@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test ahci_cmd_test bootlog_test cursor_image_test fat_alloc_test fat_truncate_test install_powercut_test lock_flow_test
+KNOWN=(acpi_power_test ahci_cmd_test bootlog_test cursor_image_test fat_alloc_test fat_truncate_test install_powercut_test lock_flow_test log_path_test
        mem_reclaim_test mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test
        nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxconfig_test nxfiles_test nxgfx_canvas_test
        nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test
@@ -104,6 +104,8 @@ run_test cursor_image_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/cursor_image_test.c kernel/src/core/nx_cursor.c
 run_test fat_alloc_test -- -std=c11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/fat_alloc_test.c kernel/src/fs/fat.c
+run_test log_path_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
+    tests/host/log_path_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/fat_truncate_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test mem_reclaim_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/mem_reclaim_test.c

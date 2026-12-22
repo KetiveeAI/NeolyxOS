@@ -22,6 +22,7 @@
 
 #include "app_view.h"
 #include "nxpath_relay.h"
+#include "fs/log_path.h"
 #include "nxframe.h"
 #include "nxui.h"
 #include "nxicons.h"
@@ -81,7 +82,8 @@ static void pv_log(const char *msg, const char *path) {
     const char *parts[3] = { "[PATH] ", msg, path ? " " : "" };
     for (int p = 0; p < 3; p++)
         for (const char *s = parts[p]; *s && n < (int)sizeof(line) - 2; s++) line[n++] = *s;
-    if (path) for (const char *s = path; *s && n < (int)sizeof(line) - 2; s++) line[n++] = *s;
+    char shown[LOG_PATH_MAX];            /* no personal file names in the log */
+    if (path) for (const char *s = log_path_format(path, shown, (int)sizeof(shown)); *s && n < (int)sizeof(line) - 2; s++) line[n++] = *s;
     line[n++] = '\n';
     line[n] = '\0';
     nx_debug_print(line);

@@ -44,6 +44,8 @@ CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fno-omit-frame-pointer -Wall -W
 
 # Extra flags for test builds only, empty by default. Example (fault
 # injection, see src/drivers/ahci.c): make KCFLAGS=-DAHCI_FAULT_TIMEOUT_WRITE=1
+# -DVFS_DEBUG=1 logs every path lookup with full, personal file names (see
+# include/fs/fs_log.h); never ship it. Run "make clean" when changing this.
 KCFLAGS ?=
 CFLAGS += $(KCFLAGS)
 
@@ -634,11 +636,11 @@ nxfs.o: src/fs/nxfs.c
 	$(CC) $(CFLAGS) -c src/fs/nxfs.c -o nxfs.o
 
 # Filesystem - FAT32
-fat.o: src/fs/fat.c
+fat.o: src/fs/fat.c include/fs/fat.h include/fs/vfs.h include/fs/fs_log.h include/fs/log_path.h
 	$(CC) $(CFLAGS) -c src/fs/fat.c -o fat.o
 
 # Filesystem - VFS
-vfs.o: src/fs/vfs.c
+vfs.o: src/fs/vfs.c include/fs/vfs.h include/fs/fs_log.h include/fs/log_path.h
 	$(CC) $(CFLAGS) -c src/fs/vfs.c -o vfs.o
 
 # Filesystem - Block Cache
@@ -646,7 +648,7 @@ bcache.o: src/fs/bcache.c include/fs/bcache.h
 	$(CC) $(CFLAGS) -c src/fs/bcache.c -o bcache.o
 
 # Filesystem - System Integrity Protection
-sip.o: src/fs/sip.c include/fs/sip.h
+sip.o: src/fs/sip.c include/fs/sip.h include/fs/fs_log.h include/fs/log_path.h
 	$(CC) $(CFLAGS) -c src/fs/sip.c -o sip.o
 
 # Filesystem - Initialization (directory structure)
@@ -654,7 +656,7 @@ fs_init.o: src/fs/fs_init.c include/fs/fs_init.h include/fs/vfs.h
 	$(CC) $(CFLAGS) -c src/fs/fs_init.c -o fs_init.o
 
 # Filesystem - RAM Filesystem
-ramfs.o: src/fs/ramfs.c include/fs/ramfs.h src/fs/ramfs_binaries.h include/core/boot_image.h
+ramfs.o: src/fs/ramfs.c include/fs/ramfs.h include/fs/fs_log.h include/fs/log_path.h src/fs/ramfs_binaries.h include/core/boot_image.h
 	$(CC) $(CFLAGS) -c src/fs/ramfs.c -o ramfs.o
 
 # Filesystem - NPA Archive

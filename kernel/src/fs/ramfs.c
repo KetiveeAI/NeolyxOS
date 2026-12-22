@@ -10,6 +10,7 @@
  */
 
 #include "fs/vfs.h"
+#include "fs/fs_log.h"
 #include "mm/kheap.h"
 #include "ramfs_binaries.h"
 #include "core/boot_image.h"
@@ -18,15 +19,6 @@
 
 extern void serial_puts(const char *s);
 extern void serial_putc(char c);
-
-/* Local hex64 implementation for debug output */
-static void ramfs_hex64(uint64_t val) {
-    const char *hex = "0123456789ABCDEF";
-    serial_puts("0x");
-    for (int i = 60; i >= 0; i -= 4) {
-        serial_putc(hex[(val >> i) & 0xF]);
-    }
-}
 
 /* ============ Embedded Hello Binary ============ */
 
@@ -283,11 +275,11 @@ static vfs_node_t *ramfs_finddir(vfs_node_t *dir, const char *name) {
         return NULL;
     }
     
-    serial_puts("[RAMFS_FINDDIR] Looking for: ");
-    serial_puts(name);
-    serial_puts(" in dir: ");
-    serial_puts(dir->name);
-    serial_puts("\n");
+    FS_DBG("[RAMFS_FINDDIR] Looking for: ");
+    FS_DBG(name);
+    FS_DBG(" in dir: ");
+    FS_DBG(dir->name);
+    FS_DBG("\n");
     
     ramfs_dir_t *rdir = (ramfs_dir_t *)dir->private_data;
     if (!rdir) {
@@ -295,42 +287,28 @@ static vfs_node_t *ramfs_finddir(vfs_node_t *dir, const char *name) {
         return NULL;
     }
     
-    /* Debug: Show pointer addresses */
-    serial_puts("[RAMFS_FINDDIR] dir ptr=0x");
-    ramfs_hex64((uint64_t)dir);
-    serial_puts(", root ptr=0x");
-    ramfs_hex64((uint64_t)&ramfs_root_node);
-    serial_puts(", bin ptr=0x");
-    ramfs_hex64((uint64_t)&ramfs_bin_node);
-    serial_puts("\n");
-    
     /* Search subdirectories */
     if (dir == &ramfs_root_node) {
-        serial_puts("[RAMFS_FINDDIR] At root, checking for 'bin'\n");
+        FS_DBG("[RAMFS_FINDDIR] At root, checking for 'bin'\n");
         if (ramfs_strcmp(name, "bin") == 0) {
-            serial_puts("[RAMFS_FINDDIR] Found /bin directory!\n");
+            FS_DBG("[RAMFS_FINDDIR] Found /bin directory!\n");
             return &ramfs_bin_node;
         }
     } else {
-        serial_puts("[RAMFS_FINDDIR] Not at root node\n");
+        FS_DBG("[RAMFS_FINDDIR] Not at root node\n");
     }
     
     /* Search files in /bin */
     if (dir == &ramfs_bin_node) {
-        serial_puts("[RAMFS_FINDDIR] At /bin, file_count=");
-        char count_str[2] = {'0' + (rdir->file_count & 0xF), 0};
-        serial_puts(count_str);
-        serial_puts("\n");
-        
         for (int i = 0; i < rdir->file_count; i++) {
-            serial_puts("[RAMFS_FINDDIR] Checking file: ");
-            serial_puts(rdir->files[i].name);
-            serial_puts("\n");
+            FS_DBG("[RAMFS_FINDDIR] Checking file: ");
+            FS_DBG(rdir->files[i].name);
+            FS_DBG("\n");
             
             if (ramfs_strcmp(name, rdir->files[i].name) == 0) {
-                serial_puts("[RAMFS_FINDDIR] Match! Returning node for: ");
-                serial_puts(name);
-                serial_puts("\n");
+                FS_DBG("[RAMFS_FINDDIR] Match! Returning node for: ");
+                FS_DBG(name);
+                FS_DBG("\n");
                 
                 /* Return the pre-allocated nodes */
                 if (ramfs_strcmp(name, "hello") == 0) return &ramfs_hello_node;
@@ -340,12 +318,12 @@ static vfs_node_t *ramfs_finddir(vfs_node_t *dir, const char *name) {
             }
         }
     } else {
-        serial_puts("[RAMFS_FINDDIR] Not at /bin node\n");
+        FS_DBG("[RAMFS_FINDDIR] Not at /bin node\n");
     }
     
-    serial_puts("[RAMFS_FINDDIR] Not found: ");
-    serial_puts(name);
-    serial_puts("\n");
+    FS_DBG("[RAMFS_FINDDIR] Not found: ");
+    FS_DBG(name);
+    FS_DBG("\n");
     return NULL;
 }
 
