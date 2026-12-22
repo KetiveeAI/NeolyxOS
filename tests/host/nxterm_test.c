@@ -165,6 +165,47 @@ int main(void) {
         }
     }
 
+    /* Paste */
+    {
+        static const struct { const char *in, *out; } p[] = {
+            { "list /Users", "list /Users" },
+            { "echo one\n", "echo one" }, { "echo one\r\n\r\n", "echo one" }, { "\n\n", "" },
+            { "a\nb", "a b" }, { "a\r\nb", "a b" }, { "a\rb", "a b" }, { "a\n\nb", "a  b" }, { "a\tb", "a b" },
+            { "a\x1b[Ab", "a[Ab" }, { "a\x03" "b\x7F" "c\x04", "abc" },
+            { "a\xC2\x9B" "Ab", "aAb" },                       /* C1 CSI */
+            { "caf\xC3\xA9 \xF0\x9F\x98\x80", "caf\xC3\xA9 \xF0\x9F\x98\x80" }, { "\xC2\xA0", "\xC2\xA0" },
+        };
+        for (size_t i = 0; i < sizeof(p) / sizeof(p[0]); i++) {
+            char *in = malloc(strlen(p[i].in) + 1), o[64];
+            size_t n = strlen(p[i].in);
+            memcpy(in, p[i].in, n);
+            int cut = 9;
+            uint32_t got = nxterm_paste(in, (uint32_t)n, o, sizeof(o), &cut);
+            CHECK(got == strlen(p[i].out) && memcmp(o, p[i].out, got) == 0 && cut == 0, "paste %zu", i);
+            free(in);
+        }
+        char o[8];
+        int cut = 0;
+        CHECK(nxterm_paste("12345678", 8, o, 8, &cut) == 8 && cut == 0, "paste that fits exactly");
+        CHECK(nxterm_paste("123456789", 9, o, 8, &cut) == 8 && cut == 1, "paste too long is cut");
+        CHECK(nxterm_paste("1234567\xC3\xA9", 9, o, 8, &cut) == 7 && cut == 1, "cut before a whole character");
+        CHECK(nxterm_paste("12345678\x01\x02", 10, o, 8, &cut) == 8 && cut == 0, "dropped bytes are not a cut");
+        CHECK(nxterm_paste(NULL, 5, o, 8, &cut) == 0 && nxterm_paste("a", 1, NULL, 8, NULL) == 0, "paste NULL");
+        /* Hostile bytes: never a control byte out, never past either buffer */
+        srand(99);
+        for (int r = 0; r < 200000; r++) {
+            uint32_t n = (uint32_t)(rand() % 24), cap = (uint32_t)(rand() % 16);
+            char *in = malloc(n + 1u), *b = malloc(cap + 1u);
+            char *tight = malloc(n ? n : 1u);
+            for (uint32_t i = 0; i < n; i++) tight[i] = (char)(rand() % 3 ? rand() % 64 : rand());
+            uint32_t got = nxterm_paste(tight, n, b, cap, &cut);
+            int bad = got > cap;
+            for (uint32_t i = 0; i < got && !bad; i++) bad = (uint8_t)b[i] < 0x20 || b[i] == 0x7F;
+            CHECK(!bad, "hostile paste");
+            free(in); free(b); free(tight);
+        }
+    }
+
     /* Random bytes, weighted to sequences: feed() checks the line each time */
     {
         static const char pool[] = "\x1b\x1b\x1b[[[]0123456789;;?ABCDGHJKmXP\\\x07\b\r\n\t ab\x80\xC3\xFF";

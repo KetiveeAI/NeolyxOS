@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "../include/nxui.h"
+#include "../include/nxui_cursor.h"
 #include "../include/nxsyscall.h"
 #include "../include/nxfont_registry.h"
 
@@ -33,7 +34,8 @@ typedef struct {
     nxc_canvas_t    canvas;
     nxc_surface_t   wallpaper;
     nxc_surface_t   wallpaper_blur;
-    nxc_surface_t   cursor;         /* pre-rendered arrow with shadow */
+    nxc_surface_t   cursors[NXUI_CURSOR_HIDDEN];    /* one picture per shape (nxui_cursor.h) */
+    uint32_t        cursor_shape;   /* NXUI_CURSOR_* shown now */
     nxc_font_t     *fonts[NXUI_FONT_COUNT];
     uint32_t        font_reg_ids[NXUI_FONT_COUNT];
     nxc_font_metrics_t metrics[NXUI_TEXT_COUNT];
@@ -45,15 +47,10 @@ typedef struct {
     uint32_t        frame;
     int             motion;         /* an approach/spring has not settled */
     int             rects_failed;   /* fb.flip_rects refused: full flips only */
-    int             hw_cursor;      /* the kernel's hardware cursor shows g_ui.cursor */
+    int             hw_cursor;      /* the kernel's hardware cursor shows the cursor */
 } nxui_state_t;
 
 static nxui_state_t g_ui;
-
-/* Cursor bitmap geometry: the arrow tip sits at this offset inside it. */
-#define CURSOR_SIZE   32
-#define CURSOR_HOT_X  4.0f
-#define CURSOR_HOT_Y  3.0f
 
 /* ============ Small helpers ============ */
 
@@ -845,44 +842,36 @@ static nxc_status_t wallpaper_generate(nxc_surface_t *s) {
 
 /* ============ Cursor ============ */
 
-/* Arrow outline in cursor-local units, tip at (0, 0). */
-static nxc_status_t cursor_path(nxc_path_t *p, float ox, float oy) {
-    static const float pts[][2] = {
-        { 0.0f, 0.0f }, { 0.0f, 17.2f }, { 4.3f, 13.3f }, { 7.1f, 19.8f },
-        { 10.0f, 18.6f }, { 7.2f, 12.3f }, { 12.6f, 12.3f },
-    };
-    nxc_status_t st = nxc_path_move_to(p, ox + pts[0][0], oy + pts[0][1]);
-    for (uint32_t i = 1; i < sizeof(pts) / sizeof(pts[0]) && st == NXC_OK; i++) {
-        st = nxc_path_line_to(p, ox + pts[i][0], oy + pts[i][1]);
+/* Draw every shape once. The arrow must work; another shape that fails is
+ * logged and shown as the arrow (cursor_surface). */
+static nxc_status_t cursor_build(void) {
+    g_ui.cursor_shape = NXUI_CURSOR_DEFAULT;
+    nxc_status_t first = NXC_OK;
+    for (uint32_t i = 0; i < NXUI_CURSOR_HIDDEN; i++) {
+        nxc_status_t st = nxui_cursor_picture(i, &g_ui.cursors[i]);
+        if (st != NXC_OK && first == NXC_OK) first = st;
     }
-    if (st == NXC_OK) st = nxc_path_close(p);
-    return st;
+    return first;
 }
 
-static nxc_status_t cursor_build(void) {
-    nxc_status_t st = nxc_surface_create(&g_ui.cursor, CURSOR_SIZE, CURSOR_SIZE, 0);
-    if (st != NXC_OK) return st;
-    nxc_canvas_t c;
-    st = nxc_canvas_init(&c, &g_ui.cursor);
-    if (st != NXC_OK) return st;
-    nxc_point_t pbuf[16];
-    uint8_t vbuf[16];
-    nxc_path_t p;
-    nxc_path_init(&p, pbuf, 16, vbuf, 16);
+/* Picture of the shape shown now and its hot spot, or NULL (hidden, or no
+ * picture at all). */
+static const nxc_surface_t *cursor_surface(int32_t *hx, int32_t *hy) {
+    uint32_t shape = g_ui.cursor_shape;
+    if (shape >= NXUI_CURSOR_HIDDEN) return 0;
+    if (!g_ui.cursors[shape].pixels) shape = NXUI_CURSOR_DEFAULT;
+    if (!g_ui.cursors[shape].pixels) return 0;
+    nxui_cursor_hot(shape, hx, hy);
+    return &g_ui.cursors[shape];
+}
 
-    /* Soft shadow: dark arrow offset down, blurred. */
-    cursor_path(&p, CURSOR_HOT_X + 0.4f, CURSOR_HOT_Y + 1.4f);
-    nxc_fill_path(&c, &p, NXC_FILL_NONZERO, NXC_ARGB(120, 0, 0, 0));
-    st = nxc_blur_surface(&g_ui.cursor, nxc_irect(0, 0, CURSOR_SIZE, CURSOR_SIZE), 1.4f);
-    if (st != NXC_OK) return st;
-
-    /* Body and outline */
-    nxc_path_reset(&p);
-    cursor_path(&p, CURSOR_HOT_X, CURSOR_HOT_Y);
-    nxc_fill_path(&c, &p, NXC_FILL_NONZERO, NXC_RGB(0xFF, 0xFF, 0xFF));
-    nxc_stroke_t s;
-    s.width = 1.25f; s.cap = NXC_CAP_ROUND; s.join = NXC_JOIN_ROUND; s.miter_limit = 4.0f;
-    return nxc_stroke_path(&c, &p, &s, NXC_RGB(0x08, 0x08, 0x0C));
+/* Give the hardware cursor the current shape's picture. 0, or a negative
+ * errno (no hardware cursor, an older kernel, or it has just gone). */
+static int cursor_send_picture(void) {
+    int32_t hx = 0, hy = 0;
+    const nxc_surface_t *c = cursor_surface(&hx, &hy);
+    if (!c || c->stride != NXUI_CURSOR_SIZE) return -22;    /* EINVAL */
+    return nx_cursor_image(c->pixels, NXUI_CURSOR_SIZE, NXUI_CURSOR_SIZE, (uint32_t)hx, (uint32_t)hy);
 }
 
 /*
@@ -892,30 +881,35 @@ static nxc_status_t cursor_build(void) {
  * It stays hidden until the first nxui_cursor_update shows it.
  */
 static void cursor_try_hardware(void) {
+    g_ui.hw_cursor = cursor_send_picture() == 0;
+    if (g_ui.hw_cursor) ui_log("[NXUI] cursor: hardware cursor\n");
+    else ui_log("[NXUI] cursor: drawn into frames (no hardware cursor)\n");
+}
+
+/* The hardware cursor is gone (the display fell back): hide the kernel's
+ * arrow again and draw our own from the next frame. */
+static void cursor_to_software(void) {
     g_ui.hw_cursor = 0;
-    if (!g_ui.cursor.pixels || g_ui.cursor.stride != CURSOR_SIZE) return;
-    int r = nx_cursor_image(g_ui.cursor.pixels, CURSOR_SIZE, CURSOR_SIZE,
-                            (uint32_t)CURSOR_HOT_X, (uint32_t)CURSOR_HOT_Y);
-    if (r == 0) {
-        g_ui.hw_cursor = 1;
-        ui_log("[NXUI] cursor: hardware cursor\n");
-    } else {
-        ui_log("[NXUI] cursor: drawn into frames (no hardware cursor)\n");
-    }
+    nx_cursor_set(0, 0, 0);
+    ui_log("[NXUI] cursor: hardware cursor gone; drawing it into frames again\n");
 }
 
 int nxui_hw_cursor(void) {
     return g_ui.ready && g_ui.hw_cursor;
 }
 
-int nxui_cursor_update(int32_t cursor_x, int32_t cursor_y) {
-    if (!g_ui.ready || !g_ui.hw_cursor) return 0;
-    if (nx_cursor_set(cursor_x, cursor_y, 1) != NX_CURSOR_SOFTWARE) return 0;
-    /* The hardware cursor is gone (the display fell back): hide the
-     * kernel's arrow again and draw our own from the next frame */
-    g_ui.hw_cursor = 0;
-    nx_cursor_set(0, 0, 0);
-    ui_log("[NXUI] cursor: hardware cursor gone; drawing it into frames again\n");
+int nxui_cursor_update(int32_t cursor_x, int32_t cursor_y, uint32_t shape) {
+    if (!g_ui.ready) return 0;
+    if (shape >= NXUI_CURSOR_COUNT) shape = NXUI_CURSOR_DEFAULT;
+    int changed = shape != g_ui.cursor_shape;
+    g_ui.cursor_shape = shape;
+    if (!g_ui.hw_cursor) return 0;
+    if (changed && shape != NXUI_CURSOR_HIDDEN && cursor_send_picture() != 0) {
+        cursor_to_software();
+        return 1;
+    }
+    if (nx_cursor_set(cursor_x, cursor_y, shape != NXUI_CURSOR_HIDDEN) != NX_CURSOR_SOFTWARE) return 0;
+    cursor_to_software();
     return 1;
 }
 
@@ -1267,7 +1261,9 @@ void nxui_frame_skipped(void) {
 }
 
 nxc_irect_t nxui_cursor_bounds(int32_t cursor_x, int32_t cursor_y) {
-    return nxc_irect(cursor_x - (int32_t)CURSOR_HOT_X, cursor_y - (int32_t)CURSOR_HOT_Y, CURSOR_SIZE, CURSOR_SIZE);
+    int32_t hx = 0, hy = 0;
+    if (!cursor_surface(&hx, &hy)) return nxc_irect(cursor_x, cursor_y, 0, 0);
+    return nxc_irect(cursor_x - hx, cursor_y - hy, NXUI_CURSOR_SIZE, NXUI_CURSOR_SIZE);
 }
 
 void nxui_draw_cursor(int32_t x, int32_t y, int32_t w, int32_t h, int32_t cursor_x, int32_t cursor_y) {
@@ -1277,12 +1273,13 @@ void nxui_draw_cursor(int32_t x, int32_t y, int32_t w, int32_t h, int32_t cursor
     nxc_irect_t r;
     if (!clamp_to_back(x, y, w, h, &r)) return;
     nxc_clip_rect(&g_ui.canvas, r);
-    if (!g_ui.cursor.pixels || g_ui.hw_cursor) return;
+    int32_t hx = 0, hy = 0;
+    const nxc_surface_t *cur = cursor_surface(&hx, &hy);
+    if (!cur || g_ui.hw_cursor) return;
     nxc_irect_t cb = nxui_cursor_bounds(cursor_x, cursor_y);
     if (cb.x >= r.x + r.w || cb.y >= r.y + r.h || cb.x + cb.w <= r.x || cb.y + cb.h <= r.y) return;
-    nxc_draw_surface(&g_ui.canvas, &g_ui.cursor, nxc_irect(0, 0, CURSOR_SIZE, CURSOR_SIZE),
-                     nxc_rect((float)cursor_x - CURSOR_HOT_X, (float)cursor_y - CURSOR_HOT_Y,
-                              CURSOR_SIZE, CURSOR_SIZE),
+    nxc_draw_surface(&g_ui.canvas, cur, nxc_irect(0, 0, NXUI_CURSOR_SIZE, NXUI_CURSOR_SIZE),
+                     nxc_rect((float)cb.x, (float)cb.y, (float)cb.w, (float)cb.h),
                      255, NXC_FILTER_NEAREST);
 }
 
@@ -1313,7 +1310,7 @@ uint32_t *nxui_retarget(uint32_t *pixels) {
 
 nxc_status_t nxui_frame_end(int32_t cursor_x, int32_t cursor_y) {
     if (!g_ui.ready) return NXC_ERR_STATE;
-    (void)nxui_cursor_update(cursor_x, cursor_y);   /* this whole frame is drawn either way */
+    (void)nxui_cursor_update(cursor_x, cursor_y, g_ui.cursor_shape);   /* this whole frame is drawn either way */
     nxui_draw_cursor(0, 0, g_ui.back.width, g_ui.back.height, cursor_x, cursor_y);
     return nxui_present(0, 0);
 }

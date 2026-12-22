@@ -30,6 +30,7 @@
 #include "window_manager.h"
 #include "nxserver.h"
 #include "nxw_check.h"
+#include "nxs_clip.h"
 #include "nxpolicy.h"
 
 /* ============ Limits ============ */
@@ -75,6 +76,7 @@ typedef struct {
     int       frame_owed;   /* a COMMIT waits for FRAME_DONE */
     uint32_t  commit_seq;
     uint32_t  sent_w, sent_h, sent_state;   /* last CONFIGURE */
+    uint32_t  cursor;       /* NXW_CURSOR_* asked for (1.3) */
     uint8_t   keys_down[32];    /* scancodes whose press this window got */
 } nxs_win_t;
 
@@ -82,6 +84,7 @@ typedef struct {
     uint16_t op;
     uint16_t len;
     uint32_t win;
+    nx_handle_t handle;     /* CLIP_DATA: goes with the message; 0 = none */
     uint8_t  data[NXS_QMSG_MAX];
 } nxs_qmsg_t;
 
@@ -97,6 +100,8 @@ typedef struct {
     int         qhead, qcount;
     uint32_t    dropped;        /* events dropped since the last log line */
     uint64_t    drop_log_ms;
+    uint32_t    clip_refused;   /* clipboard refusals since the last log line (1.3) */
+    uint64_t    clip_log_ms;    /* when that line was written, 0 = never */
     uint32_t    app_class;      /* NX_CLASS_* last set (0 = not set yet; the kernel starts apps in FOREGROUND) */
 } nxs_client_t;
 
@@ -112,6 +117,10 @@ static uint32_t     g_next_win_id = 1;
 static uint32_t g_hover_win;        /* protocol id under the pointer (ENTER sent) */
 static uint32_t g_capture_win;      /* protocol id that got a button press */
 static int32_t  g_last_mx = -1, g_last_my = -1;
+
+/* Last CLIP_CHANGED (1.3): the window told, and what it was told about */
+static uint32_t g_clip_told_win;
+static uint32_t g_clip_told_gen;
 
 /* Receive buffers (one request at a time) */
 static uint8_t     g_rx[NX_CHAN_DATA_MAX];
@@ -218,7 +227,8 @@ static int total_window_count(void) {
 
 static int is_state_event(uint16_t op) {
     return op == NXW_OP_FRAME_DONE || op == NXW_OP_CONFIGURE || op == NXW_OP_CLOSE_REQUEST ||
-           op == NXW_OP_WIN_CREATED || op == NXW_OP_WELCOME;
+           op == NXW_OP_WIN_CREATED || op == NXW_OP_WELCOME || op == NXW_OP_CLIP_DATA ||
+           op == NXW_OP_CLIP_CHANGED;
 }
 
 static int is_motion(const nxs_qmsg_t *q) {
@@ -246,16 +256,23 @@ static void note_drop(nxs_client_t *c) {
     }
 }
 
-/* Queue a message that chan.send could not deliver now. */
-static void q_push(nxs_client_t *c, const void *msg, uint16_t len, uint16_t op, uint32_t win,
-                   int coalesce) {
+static void drop_handle(nx_handle_t h) {
+    if (h <= 0) return;
+    int r = nx_handle_close(h);
+    if (r != 0) { lg_begin(); lg_str("handle.close failed: "); lg_dec(r); lg_end(); }
+}
+
+/* Queue a message that chan.send could not deliver now. Takes over handle
+ * (0 = none). Returns 1 when it was queued, 0 when it was dropped. */
+static int q_push(nxs_client_t *c, const void *msg, uint16_t len, uint16_t op, uint32_t win,
+                  int coalesce, nx_handle_t handle) {
     if (coalesce) {
         for (int k = 0; k < c->qcount; k++) {
             nxs_qmsg_t *q = q_at(c, k);
             if (q->op == op && q->win == win && (op != NXW_OP_POINTER || is_motion(q))) {
                 s_copy(q->data, msg, len);      /* keep the newest, same position */
                 q->len = len;
-                return;
+                return 1;
             }
         }
     }
@@ -263,7 +280,11 @@ static void q_push(nxs_client_t *c, const void *msg, uint16_t len, uint16_t op, 
         int victim = -1;
         for (int k = 0; k < c->qcount && victim < 0; k++) if (is_motion(q_at(c, k))) victim = k;
         for (int k = 0; k < c->qcount && victim < 0; k++) if (!is_state_event(q_at(c, k)->op)) victim = k;
-        if (victim < 0) { note_drop(c); return; }      /* only state events queued: drop the new one */
+        if (victim < 0) {               /* only state events queued: drop the new one */
+            drop_handle(handle);
+            note_drop(c);
+            return 0;
+        }
         q_remove(c, victim);
         note_drop(c);
     }
@@ -271,16 +292,20 @@ static void q_push(nxs_client_t *c, const void *msg, uint16_t len, uint16_t op, 
     q->op = op;
     q->len = len;
     q->win = win;
+    q->handle = handle;
     s_copy(q->data, msg, len);
     c->qcount++;
+    return 1;
 }
 
-static int raw_send(nxs_client_t *c, const void *msg, uint32_t len) {
+/* chan.send. On success the client owns the handle; on failure it is still
+ * ours. */
+static int raw_send_handle(nxs_client_t *c, const void *msg, uint32_t len, nx_handle_t handle) {
     nx_chan_msg_t m;
     m.data = (uint64_t)(uintptr_t)msg;
-    m.handles = 0;
+    m.handles = handle > 0 ? (uint64_t)(uintptr_t)&handle : 0;
     m.data_len = len;
-    m.handle_count = 0;
+    m.handle_count = handle > 0 ? 1 : 0;
     m.sender_pid = 0;
     m.flags = 0;
     int r = nx_chan_send(c->chan, &m);
@@ -288,27 +313,41 @@ static int raw_send(nxs_client_t *c, const void *msg, uint32_t len) {
     return r;
 }
 
-/* Send now, or queue (in order) when the client's queue is full. */
-static void send_msg(nxs_client_t *c, void *msg, uint16_t len, uint32_t win, int coalesce) {
-    if (!c || !c->used || c->dead) return;
+static int raw_send(nxs_client_t *c, const void *msg, uint32_t len) {
+    return raw_send_handle(c, msg, len, 0);
+}
+
+/* Send now, or queue (in order) when the client's queue is full. Takes over
+ * handle (0 = none). Returns 1 when the message is on its way, 0 if not. */
+static int send_msg_handle(nxs_client_t *c, void *msg, uint16_t len, uint32_t win, int coalesce,
+                           nx_handle_t handle) {
+    if (!c || !c->used || c->dead) { drop_handle(handle); return 0; }
     nxw_hdr_t *h = (nxw_hdr_t *)msg;
     h->len = len;
     if (c->qcount == 0) {
-        int r = raw_send(c, msg, len);
-        if (r == 0 || r == -NXS_EPIPE) return;
+        int r = raw_send_handle(c, msg, len, handle);
+        if (r == 0) return 1;
         if (r != -NXS_EAGAIN) {
+            drop_handle(handle);
+            if (r == -NXS_EPIPE) return 0;
             lg_begin(); lg_str("chan.send to "); lg_client(c); lg_str(" failed: "); lg_dec(r); lg_end();
-            return;
+            return 0;
         }
     }
-    q_push(c, msg, len, h->op, win, coalesce);
+    return q_push(c, msg, len, h->op, win, coalesce, handle);
+}
+
+static int send_msg(nxs_client_t *c, void *msg, uint16_t len, uint32_t win, int coalesce) {
+    return send_msg_handle(c, msg, len, win, coalesce, 0);
 }
 
 static void flush_queue(nxs_client_t *c) {
     while (c->used && !c->dead && c->qcount > 0) {
         nxs_qmsg_t *q = q_at(c, 0);
-        int r = raw_send(c, q->data, q->len);
+        int r = raw_send_handle(c, q->data, q->len, q->handle);
         if (r == -NXS_EAGAIN) return;
+        if (r != 0) drop_handle(q->handle);
+        q->handle = 0;
         c->qhead = (c->qhead + 1) % NXS_QUEUE;   /* sent, or undeliverable: drop it */
         c->qcount--;
     }
@@ -407,7 +446,7 @@ static void cb_key(desktop_window_t *sw, uint8_t scancode, uint8_t pressed, void
     k.pressed = pressed ? 1 : 0;
     k.modifiers = desktop_key_modifiers();
     k.time_ms = now_ms32();
-    send_msg(client_of(w), &k, (uint16_t)sizeof(k), w->id, 0);
+    if (send_msg(client_of(w), &k, (uint16_t)sizeof(k), w->id, 0)) desktop_window_input_sent(w->shell_id);
 }
 
 static void send_pointer(nxs_win_t *w, uint32_t kind, int32_t x, int32_t y, uint32_t buttons,
@@ -423,7 +462,8 @@ static void send_pointer(nxs_win_t *w, uint32_t kind, int32_t x, int32_t y, uint
     p.buttons = buttons;
     p.wheel = wheel;
     p.time_ms = now_ms32();
-    send_msg(client_of(w), &p, (uint16_t)sizeof(p), w->id, kind == NXW_PTR_MOTION);
+    int sent = send_msg(client_of(w), &p, (uint16_t)sizeof(p), w->id, kind == NXW_PTR_MOTION);
+    if (sent && kind == NXW_PTR_BUTTON) desktop_window_input_sent(w->shell_id);
 }
 
 /* Buttons only: motion, enter and leave come from pointer_track(). */
@@ -460,6 +500,7 @@ static int win_show(nxs_win_t *w) {
     desktop_set_window_mouse_handler(sid, cb_mouse, ctx);
     desktop_set_window_scroll_handler(sid, cb_scroll, ctx);
     desktop_set_window_resizable(sid, (w->flags & NXW_WIN_RESIZABLE) != 0);
+    desktop_set_window_cursor(sid, w->cursor);
     w->shell_id = sid;
     w->sent_w = w->width;
     w->sent_h = w->height;
@@ -475,6 +516,10 @@ static void disconnect(nxs_client_t *c, const char *why) {
     int n = 0;
     for (int i = 0; i < NXS_WINDOWS; i++) {
         if (g_wins[i].id && g_wins[i].client == ci) { win_destroy_now(&g_wins[i]); n++; }
+    }
+    while (c->qcount > 0) {             /* undelivered clipboard text goes too */
+        drop_handle(q_at(c, 0)->handle);
+        q_remove(c, 0);
     }
     lg_begin(); lg_client(c); lg_str(" disconnected ("); lg_str(why); lg_str("), ");
     lg_dec(n); lg_str(" window(s) removed");
@@ -802,6 +847,149 @@ int nxserver_open_path(uint32_t shell_id, const char *path) {
     return 0;
 }
 
+/* ============ Protocol 1.3: cursor shapes and text clipboard ============ */
+
+static void req_set_cursor(nxs_client_t *c, const nxw_win_set_cursor_t *m) {
+    nxs_win_t *w = own_window(c, m->hdr.seq, NXW_OP_WIN_SET_CURSOR, m->win);
+    if (!w) return;
+    if (m->shape >= NXW_CURSOR_COUNT) {
+        send_error(c, m->hdr.seq, NXW_OP_WIN_SET_CURSOR, -NXW_EINVAL, w->id);
+        return;
+    }
+    w->cursor = m->shape;           /* the first COMMIT hands it to the shell window */
+    if (w->shell_id) desktop_set_window_cursor(w->shell_id, m->shape);
+}
+
+static void clip_log(const nxs_client_t *c, const nxs_win_t *w, const char *what, uint32_t bytes) {
+    lg_begin(); lg_str("clipboard "); lg_str(what); lg_str(" by "); lg_client(c);
+    lg_str(", window "); lg_dec(w->id); lg_str(", "); lg_dec(bytes); lg_str(" bytes"); lg_end();
+}
+
+/* Log and answer a refused clipboard request. An app can repeat it as fast
+ * as it likes, so at most one line per NXS_DROP_LOG_MS and client. */
+static void clip_refuse(nxs_client_t *c, uint32_t seq, uint16_t op, const nxs_win_t *w, int code,
+                        const char *why) {
+    c->clip_refused++;
+    uint64_t now = nx_gettime();
+    if (c->clip_log_ms == 0 || now - c->clip_log_ms >= NXS_DROP_LOG_MS) {
+        lg_begin(); lg_str(op == NXW_OP_CLIP_SET ? "clipboard set by " : "clipboard get by ");
+        lg_client(c); lg_str(", window "); lg_dec(w->id); lg_str(", refused: "); lg_str(why);
+        if (c->clip_refused > 1) {
+            lg_str(" ("); lg_dec(c->clip_refused); lg_str(" refusals since the last line)");
+        }
+        lg_end();
+        c->clip_refused = 0;
+        c->clip_log_ms = now ? now : 1;
+    }
+    send_error(c, seq, op, code, w->id);
+}
+
+/* Returns 0, or a violation (the caller closes the connection). The handle
+ * is always closed here. */
+static int req_clip_set(nxs_client_t *c, const nxw_clip_set_t *m, nx_handle_t h) {
+    uint32_t seq = m->hdr.seq;
+    const char *why = 0;
+    nxs_win_t *w = own_window(c, seq, NXW_OP_CLIP_SET, m->win);
+    if (!w) {
+        drop_handle(h);
+        return NXW_FRAME_OK;
+    }
+    int r = desktop_clipboard_check(w->shell_id, &why);
+    if (r == 0 && nxw_clip_set_check(m) != 0) { r = -NXW_EINVAL; why = "bad length or flags"; }
+    if (r != 0) {
+        drop_handle(h);
+        clip_refuse(c, seq, NXW_OP_CLIP_SET, w, r, why);
+        return NXW_FRAME_OK;
+    }
+    uint64_t size = 0;
+    int64_t addr = nx_shm_map(h, NX_SHM_PROT_READ, &size);
+    drop_handle(h);                     /* the mapping keeps the memory alive */
+    if (addr == -NXS_ENOMEM) {
+        clip_refuse(c, seq, NXW_OP_CLIP_SET, w, -NXW_ENOMEM, "out of mappings");
+        return NXW_FRAME_OK;
+    }
+    if (addr <= 0) return NXW_V_NOT_SHM;
+    int v = NXW_FRAME_OK;
+    if (size < m->bytes) v = NXW_V_SHM_SMALL;
+    else r = nxs_clip_set((const void *)(uintptr_t)addr, m->bytes);     /* copies, then checks the copy */
+    int ur = nx_shm_unmap((void *)(uintptr_t)addr);
+    if (ur != 0) { lg_begin(); lg_str("shm.unmap failed: "); lg_dec(ur); lg_end(); }
+    if (v != NXW_FRAME_OK) return v;
+    if (r != 0) {
+        clip_refuse(c, seq, NXW_OP_CLIP_SET, w, r, r == -NXW_ENOMEM ? "out of memory" : "not valid UTF-8 text");
+        return NXW_FRAME_OK;
+    }
+    clip_log(c, w, "set", m->bytes);
+    return NXW_FRAME_OK;
+}
+
+/* A new shared-memory object holding text, as a handle a client can only
+ * read and map (and TRANSFER, which chan.send needs). > 0, or an errno. */
+static nx_handle_t clip_object(const char *text, uint32_t bytes) {
+    nx_handle_t h = nx_shm_create(bytes, 0);
+    if (h <= 0) return h ? h : -NXS_ENOMEM;
+    int64_t addr = nx_shm_map(h, NX_SHM_PROT_READ | NX_SHM_PROT_WRITE, 0);
+    if (addr <= 0) {
+        drop_handle(h);
+        return addr ? (nx_handle_t)addr : -NXS_ENOMEM;
+    }
+    s_copy((void *)(uintptr_t)addr, text, bytes);
+    int r = nx_shm_unmap((void *)(uintptr_t)addr);
+    if (r != 0) { lg_begin(); lg_str("shm.unmap failed: "); lg_dec(r); lg_end(); }
+    nx_handle_t ro = nx_handle_dup(h, NX_RIGHT_READ | NX_RIGHT_MAP | NX_RIGHT_TRANSFER);
+    drop_handle(h);
+    return ro ? ro : -NXS_ENOMEM;
+}
+
+static void req_clip_get(nxs_client_t *c, const nxw_clip_get_t *m) {
+    uint32_t seq = m->hdr.seq;
+    const char *why = 0;
+    nxs_win_t *w = own_window(c, seq, NXW_OP_CLIP_GET, m->win);
+    if (!w) return;
+    int r = desktop_clipboard_check(w->shell_id, &why);
+    if (r != 0) { clip_refuse(c, seq, NXW_OP_CLIP_GET, w, r, why); return; }
+    /* Every reply holds a copy of the text: never more than one waits here */
+    for (int k = 0; k < c->qcount; k++) {
+        if (q_at(c, k)->op != NXW_OP_CLIP_DATA) continue;
+        clip_refuse(c, seq, NXW_OP_CLIP_GET, w, -NXW_EAGAIN, "the last reply is still unread");
+        return;
+    }
+    nxw_clip_data_t d;
+    s_zero(&d, sizeof(d));
+    d.hdr.op = NXW_OP_CLIP_DATA;
+    d.hdr.seq = seq;
+    d.win = w->id;
+    const char *text = nxs_clip_text(&d.bytes);
+    nx_handle_t h = 0;
+    if (d.bytes > 0) {
+        h = clip_object(text, d.bytes);
+        if (h < 0) {
+            lg_begin(); lg_str("no shared memory for a clipboard reply: "); lg_dec(h); lg_end();
+            clip_refuse(c, seq, NXW_OP_CLIP_GET, w, -NXW_ENOMEM, "out of memory");
+            return;
+        }
+    }
+    if (send_msg_handle(c, &d, (uint16_t)sizeof(d), w->id, 0, h)) clip_log(c, w, "read", d.bytes);
+}
+
+/* CLIP_CHANGED to the active window: when the clipboard changed, and when
+ * the window became active (after an unlock too). Length only. */
+static void clip_notify(void) {
+    nxs_win_t *w = win_by_shell(desktop_clipboard_window());
+    nxs_client_t *c = (w && !w->closing) ? client_of(w) : NULL;
+    if (!c || c->minor < 3) { g_clip_told_win = 0; return; }
+    uint32_t gen = nxs_clip_generation();
+    if (g_clip_told_win == w->id && g_clip_told_gen == gen) return;
+    g_clip_told_win = w->id;
+    g_clip_told_gen = gen;
+    nxw_clip_changed_t m;
+    s_zero(&m, sizeof(m));
+    m.hdr.op = NXW_OP_CLIP_CHANGED;
+    m.win = w->id;
+    (void)nxs_clip_text(&m.bytes);
+    (void)send_msg(c, &m, (uint16_t)sizeof(m), w->id, 1);
+}
+
 /* ============ Protocol 1.2: window list for Task Manager ============ */
 
 /* 1 if client c is the Task Manager process the desktop started itself
@@ -960,6 +1148,9 @@ static void serve_client(nxs_client_t *c) {
             return;
         }
         if (nxw_request_minor(op) > c->minor) {
+            for (uint32_t i = 0; i < m.handle_count && i < NX_CHAN_HANDLES_MAX; i++) {
+                drop_handle(g_rx_handles[i]);   /* CLIP_SET carries one */
+            }
             violation(c, op, NXW_V_OP);     /* a 1.1 request on a 1.0 connection */
             return;
         }
@@ -978,6 +1169,16 @@ static void serve_client(nxs_client_t *c) {
             case NXW_OP_WINDOW_CLOSE_OTHER:
                 req_window_close_other(c, (const nxw_window_close_other_t *)(const void *)g_rx);
                 break;
+            case NXW_OP_WIN_SET_CURSOR: req_set_cursor(c, (const nxw_win_set_cursor_t *)(const void *)g_rx); break;
+            /* Clipboard requests may copy 1 MiB: one per client and poll,
+             * the rest of the queue waits for the next poll */
+            case NXW_OP_CLIP_SET:
+                v = req_clip_set(c, (const nxw_clip_set_t *)(const void *)g_rx, g_rx_handles[0]);
+                if (v != NXW_FRAME_OK) violation(c, op, v);
+                return;
+            case NXW_OP_CLIP_GET:
+                req_clip_get(c, (const nxw_clip_get_t *)(const void *)g_rx);
+                return;
             default:                   break;   /* nxw_check_frame admits requests only */
         }
     }
@@ -1197,6 +1398,7 @@ void nxserver_poll(void) {
         if (g_clients[i].used && g_clients[i].dead) disconnect(&g_clients[i], "client closed its connection");
     }
     send_configures();
+    clip_notify();
     update_app_classes();
     pointer_track();
 }

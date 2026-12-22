@@ -135,6 +135,10 @@ typedef struct desktop_shell_window {
     void (*scroll_handler)(struct desktop_shell_window *win, int32_t lx, int32_t ly,
                            int32_t notches, void *ctx);
     void *scroll_ctx;
+
+    uint32_t cursor;            /* desktop_set_window_cursor */
+    uint64_t input_ms;          /* last key or button event sent to the window, 0 = none
+                                 * (clipboard rule, see desktop_clipboard_set_text) */
 } desktop_window_t;
 
 /* ============ Desktop API ============ */
@@ -323,6 +327,38 @@ uint32_t desktop_pointer_window(int32_t *mx, int32_t *my, int32_t *lx, int32_t *
 
 /* Mouse buttons held now (bit 0 left, bit 1 right, bit 2 middle). */
 uint8_t desktop_mouse_buttons(void);
+
+/* ============ Cursor shape and text clipboard ============ */
+/*
+ * The same rules for the shell's own windows and for client windows
+ * (window protocol 1.3). Spec: docs/desktop/proposals/
+ * display-security-and-protocol-1.1.md, B1 and B2.
+ */
+
+/* Shape of the pointer over the window's content: NXUI_CURSOR_*
+ * (nxui_cursor.h; the same values as NXW_CURSOR_*). A new window has the
+ * arrow. An unknown window or shape is ignored. */
+void desktop_set_window_cursor(uint32_t window_id, uint32_t shape);
+
+/*
+ * Put bytes bytes of UTF-8 text without NUL on the clipboard. Allowed only
+ * for the window with the keyboard focus, within a second of a key or button
+ * event it got: call it from the key or mouse handler. 0, or a negative
+ * errno: -1 not allowed (EPERM), -22 bad text or length (EINVAL, at most
+ * 1 MiB), -12 no memory (ENOMEM). In a view run by the view host 0 means the
+ * request was sent; a refusal then comes through its server_error.
+ */
+int desktop_clipboard_set_text(uint32_t window_id, const char *text, uint32_t bytes);
+
+/*
+ * Ask for the clipboard's text, under the same rule. fn gets it once: before
+ * this returns inside the desktop, later in a view run by the view host.
+ * text is valid UTF-8 without NUL and is NOT NUL-terminated; it is valid
+ * only during the call. bytes 0: the clipboard is empty. Returns 0 when fn
+ * was or will be called, else a negative errno and fn is not called.
+ */
+typedef void (*desktop_clipboard_fn)(uint32_t window_id, const char *text, uint32_t bytes, void *ctx);
+int desktop_clipboard_get_text(uint32_t window_id, desktop_clipboard_fn fn, void *ctx);
 
 /* ============ Keyboard ============ */
 

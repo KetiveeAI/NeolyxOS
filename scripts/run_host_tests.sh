@@ -71,8 +71,8 @@ run_test() {
 KNOWN=(acpi_power_test ahci_cmd_test bootlog_test cursor_image_test fat_alloc_test fat_truncate_test install_powercut_test lock_flow_test
        mem_reclaim_test mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test
        nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxconfig_test nxfiles_test nxgfx_canvas_test
-       nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_damage_test nxsec_test nxsh_edit_test
-       nxsh_parse_test nxterm_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test
+       nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test
+       nxsh_parse_test nxterm_test nxui_cursor_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test
        nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
@@ -163,6 +163,12 @@ run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxsec_test.c desktop/lib/nxpolicy.c desktop/lib/nxpassword.c
 run_test nxproc_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -DNXPROC_NO_DEMO -Idesktop/include \
     -Ikernel/include -Ikernel/include/core -Ikernel/include/drivers tests/host/nxproc_test.c desktop/lib/nxproc.c
+run_test nxs_clip_test -- -std=c11 -O1 -Wall -Wextra -fsanitize=address,undefined \
+    tests/host/nxs_clip_test.c desktop/shell/nxserver/nxs_clip.c desktop/shell/nxserver/nxw_check.c
+run_test nxui_cursor_test "$OUT/cursors.ppm" -- -std=c11 -O1 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -DNX_HOST_PREVIEW \
+    -Idesktop/include tests/host/nxui_cursor_test.c desktop/shell/nxui_cursor.c desktop/shell/nxserver/nxs_cursor.c \
+    desktop/lib/nxcanvas/nxc_core.c desktop/lib/nxcanvas/nxc_math.c desktop/lib/nxcanvas/nxc_paint.c \
+    desktop/lib/nxcanvas/nxc_raster.c desktop/lib/nxcanvas/nxc_shapes.c desktop/lib/nxcanvas/nxc_effects.c -lm
 run_test nxs_damage_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxs_damage_test.c
 run_test nxbus_check_test -- -std=c11 -O1 -Wall -Wextra \
     tests/host/nxbus_check_test.c desktop/shell/nxbus/nxbus_check.c

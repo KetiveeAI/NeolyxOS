@@ -38,6 +38,9 @@ static struct {
     uint8_t         key_mods;
     int32_t         ptr_x, ptr_y;
     int             running;
+    uint32_t        cursor;         /* NXW_CURSOR_* last asked for */
+    desktop_clipboard_fn clip_fn;   /* waits for NXW_EV_CLIPBOARD; NULL: nobody */
+    void           *clip_ctx;
 } g_host;
 
 static void vh_log(const char *a, const char *b) {
@@ -126,6 +129,28 @@ uint8_t desktop_mouse_buttons(void) {
     if (g_host.buttons & NXW_BUTTON_RIGHT)  b |= 0x2;
     if (g_host.buttons & NXW_BUTTON_MIDDLE) b |= 0x4;
     return b;
+}
+
+void desktop_set_window_cursor(uint32_t window_id, uint32_t shape) {
+    if (window_id != g_host.dw.id || !g_host.win || shape == g_host.cursor) return;
+    int r = nxw_window_set_cursor(g_host.win, shape);
+    if (r != 0) vh_log_code("set cursor failed:", r);
+    g_host.cursor = shape;          /* a failure is not retried on every pointer move */
+}
+
+int desktop_clipboard_set_text(uint32_t window_id, const char *text, uint32_t bytes) {
+    if (window_id != g_host.dw.id || !g_host.win) return -NXW_EPERM;
+    return nxw_clipboard_set_text(g_host.win, text, bytes);
+}
+
+int desktop_clipboard_get_text(uint32_t window_id, desktop_clipboard_fn fn, void *ctx) {
+    if (window_id != g_host.dw.id || !g_host.win || !fn) return -NXW_EPERM;
+    if (g_host.clip_fn) return -NXW_EBUSY;      /* the last request is not answered yet */
+    int r = nxw_clipboard_get_text(g_host.win);
+    if (r != 0) return r;
+    g_host.clip_fn = fn;
+    g_host.clip_ctx = ctx;
+    return 0;
 }
 
 /* Launching another app is the shell's job; a hosted view asks it through
@@ -245,6 +270,7 @@ static void vh_event(const nxw_event_t *ev) {
     case NXW_EV_ERROR:
         if (ev->error.op == NXW_OP_SHELL_OPEN) vh_log_code("the shell would not open it, code", ev->error.code);
         else vh_log_code("the window server refused a request, code", ev->error.code);
+        if (ev->error.op == NXW_OP_CLIP_GET) g_host.clip_fn = 0;    /* no text will come */
         if (g_host.app->server_error) g_host.app->server_error(ev->error.op, ev->error.code);
         g_host.dirty = 1;
         break;
@@ -253,6 +279,13 @@ static void vh_event(const nxw_event_t *ev) {
             vh_log("could not show", ev->open_path.path);
         g_host.dirty = 1;
         break;
+    case NXW_EV_CLIPBOARD: {
+        desktop_clipboard_fn fn = g_host.clip_fn;
+        g_host.clip_fn = 0;
+        if (fn) fn(g_host.dw.id, ev->clipboard.text, ev->clipboard.bytes, g_host.clip_ctx);
+        g_host.dirty = 1;
+        break;
+    }
     case NXW_EV_DISCONNECTED:
         vh_log("the window server went away", 0);
         /* Last chance for the view to save; the window is gone either way. */

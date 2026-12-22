@@ -535,6 +535,10 @@ int virtio_gpu_cursor_define(const uint32_t *img, uint32_t hot_x, uint32_t hot_y
     p->cursor_y = cy;
     p->cursor_hot_x = hot_x;
     p->cursor_hot_y = hot_y;
+    /* A new picture comes with every shape change: log the first few only */
+    static uint32_t logged;
+    if (logged >= 4u) return VIRTIO_OK;
+    logged++;
     serial_puts(TAG "cursor picture defined, hot spot ");
     virtio_log_dec(hot_x);
     serial_puts(",");

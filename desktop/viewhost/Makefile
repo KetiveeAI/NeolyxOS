@@ -30,7 +30,7 @@ CFLAGS := -Wall -Wextra -std=c11 -O2 -ffreestanding -fno-stack-protector -mno-re
 LDFLAGS := -nostdlib -T $(DESKTOP)/user.ld
 
 # Toolkit shared by every hosted view (paths relative to desktop/)
-TOOLKIT_SRC := shell/nxui.c lib/nxframe.c lib/nxfont_registry.c \
+TOOLKIT_SRC := shell/nxui.c shell/nxui_cursor.c lib/nxframe.c lib/nxfont_registry.c \
                lib/nxicons/nxicons.c lib/nxicons/nxapp_icons.c lib/nxicons/nxicon_pack.c \
                lib/nxcanvas/nxc_core.c lib/nxcanvas/nxc_math.c lib/nxcanvas/nxc_paint.c \
                lib/nxcanvas/nxc_raster.c lib/nxcanvas/nxc_shapes.c lib/nxcanvas/nxc_image.c \

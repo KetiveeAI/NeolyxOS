@@ -5,7 +5,8 @@
  * Covers every framing violation that must close a connection, the size,
  * buffer and title rules that give a recoverable ERROR, damage clipping, and
  * the protocol 1.1 shell-open path check and per-op minor version, and the
- * protocol 1.2 window list rules (caller, target, title cut).
+ * protocol 1.2 window list rules (caller, target, title cut), and the
+ * protocol 1.3 cursor and clipboard messages.
  *
  * Build and run on the development machine:
  *   gcc -std=c11 -O1 -Wall -Wextra -o /tmp/nxw_check_test nxw_check_test.c
@@ -254,6 +255,53 @@ int main(void) {
     memset(tin, 'c', sizeof(tin));
     memset(tout, 'x', sizeof(tout));
     check(nxw_wl_title(tin, tout) == -NXW_EINVAL && tout[0] == '\0', "title without a NUL refused, output zeroed");
+
+    /* ---- Protocol 1.3: framing ---- */
+    static const struct { uint16_t op, size; uint32_t handles; } v13[] = {
+        { NXW_OP_WIN_SET_CURSOR, sizeof(nxw_win_set_cursor_t), 0 },
+        { NXW_OP_CLIP_SET, sizeof(nxw_clip_set_t), 1 },
+        { NXW_OP_CLIP_GET, sizeof(nxw_clip_get_t), 0 },
+    };
+    for (unsigned i = 0; i < 3; i++) {
+        uint16_t sz = v13[i].size;
+        check(nxw_request_minor(v13[i].op) == 3 && nxw_request_size(v13[i].op) == sz, "1.3 op needs minor 3");
+        memset(buf, 0, sizeof(buf));
+        hdr(buf, v13[i].op, sz);
+        check(nxw_check_frame(buf, sz, v13[i].handles, 1, &op) == NXW_FRAME_OK && op == v13[i].op, "1.3 op frames");
+        check(nxw_check_frame(buf, sz, v13[i].handles, 0, &op) == NXW_V_BEFORE_HELLO, "1.3 op before HELLO");
+        check(nxw_check_frame(buf, sz, 1 - v13[i].handles, 1, &op) == NXW_V_HANDLES, "1.3 op with the wrong handle count");
+        check(nxw_check_frame(buf, sz, 2, 1, &op) == NXW_V_HANDLES, "1.3 op with two handles");
+        hdr(buf, v13[i].op, (uint16_t)(sz - 4));
+        check(nxw_check_frame(buf, sz - 4u, v13[i].handles, 1, &op) == NXW_V_SIZE, "1.3 op cut short");
+        hdr(buf, v13[i].op, (uint16_t)(sz + 4));
+        check(nxw_check_frame(buf, sz + 4u, v13[i].handles, 1, &op) == NXW_V_SIZE, "1.3 op padded");
+    }
+    hdr(buf, NXW_OP_CLIP_DATA, sizeof(nxw_clip_data_t));
+    check(nxw_check_frame(buf, sizeof(nxw_clip_data_t), 1, 1, &op) == NXW_V_OP, "a client sending CLIP_DATA is a violation");
+    hdr(buf, NXW_OP_CLIP_CHANGED, sizeof(nxw_clip_changed_t));
+    check(nxw_check_frame(buf, sizeof(nxw_clip_changed_t), 0, 1, &op) == NXW_V_OP, "a client sending CLIP_CHANGED is a violation");
+    hdr(buf, 0x0108, 16);
+    check(nxw_check_frame(buf, 16, 0, 1, &op) == NXW_V_OP, "reserved op 0x0108 is a violation");
+    hdr(buf, 0x0109, 16);
+    check(nxw_check_frame(buf, 16, 0, 1, &op) == NXW_V_OP, "reserved op 0x0109 is a violation");
+
+    /* ---- Protocol 1.3: CLIP_SET fields ---- */
+    nxw_clip_set_t cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.bytes = 1;
+    check(nxw_clip_set_check(&cs) == 0, "1 byte accepted");
+    cs.bytes = NXW_CLIP_MAX;
+    check(nxw_clip_set_check(&cs) == 0, "1 MiB accepted");
+    cs.bytes = NXW_CLIP_MAX + 1u;
+    check(nxw_clip_set_check(&cs) == -NXW_EINVAL, "above 1 MiB refused");
+    cs.bytes = 0;
+    check(nxw_clip_set_check(&cs) == -NXW_EINVAL, "0 bytes refused");
+    for (uint32_t i = sizeof(nxw_hdr_t) + 8; i < sizeof(cs); i++) {     /* every byte after win and bytes */
+        memset(&cs, 0, sizeof(cs));
+        cs.bytes = 4;
+        ((uint8_t *)&cs)[i] = 1;
+        check(nxw_clip_set_check(&cs) == -NXW_EINVAL, "flags and reserved must be 0");
+    }
 
     printf("%d checks\n", g_checks);
     printf(g_fail ? "RESULT: FAIL\n" : "RESULT: PASS\n");

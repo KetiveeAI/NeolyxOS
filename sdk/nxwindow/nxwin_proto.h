@@ -1,9 +1,11 @@
 /*
- * NeolyxOS window protocol, version 1.2 (nxserver <-> apps)
+ * NeolyxOS window protocol, version 1.3 (nxserver <-> apps)
  *
  * Spec: docs/desktop/proposals/nxserver-window-protocol.md (1.0 approved by
  * the project owner on 2026-11-01; 1.1 shell open approved 2026-11-10;
- * 1.2 window list for Task Manager approved 2026-12-07).
+ * 1.2 window list for Task Manager approved 2026-12-07; 1.3 cursor shapes and
+ * text clipboard approved 2026-12-22, spec Part B of
+ * docs/desktop/proposals/display-security-and-protocol-1.1.md).
  * libnxwindow (week 4) is the supported way to speak it; this header is the
  * wire format both sides compile against.
  *
@@ -12,13 +14,14 @@
  * connection that negotiated 1.0 is an unknown op (a protocol violation);
  * the server sends 1.1 events only to clients that negotiated 1.1. The same
  * holds for 1.2: a 1.1 client never sees a 1.2 op, and a 1.2 client talking
- * to a 1.1 server gets minor 1 in WELCOME and must not send 1.2 requests.
+ * to a 1.1 server gets minor 1 in WELCOME and must not send 1.2 requests;
+ * and for 1.3.
  *
  * Transport: an app calls port.connect("nx.display") and gets a channel.
  * Every message is exactly one channel message holding exactly one of the
  * structs below, little-endian, with hdr.len equal to sizeof(that struct).
- * Only NXW_OP_BUF_ATTACH carries a handle (exactly one shared-memory
- * handle); every other message carries none.
+ * NXW_OP_BUF_ATTACH, NXW_OP_CLIP_SET and an NXW_OP_CLIP_DATA with text carry
+ * exactly one shared-memory handle; every other message carries none.
  *
  * Fixed-width types only and no other includes, so the same header serves
  * the desktop, libnxwindow, the REOX runtime and test programs.
@@ -39,7 +42,7 @@
 /* ============ Version, names and limits ============ */
 
 #define NXW_PROTO_MAJOR        1
-#define NXW_PROTO_MINOR        2
+#define NXW_PROTO_MINOR        3
 
 #define NXW_PORT_NAME          "nx.display"
 
@@ -51,6 +54,25 @@
 #define NXW_WINDOWS_TOTAL      16          /* shared with the shell's own windows */
 #define NXW_CLIENTS_MAX        16
 #define NXW_PATH_MAX           256         /* SHELL_OPEN / OPEN_PATH path, NUL included (1.1) */
+
+#define NXW_CLIP_MAX           (1024u * 1024u)  /* clipboard text in bytes (1.3) */
+#define NXW_CLIP_INPUT_MS      1000u       /* clipboard use: at most this long after a key or
+                                              button event reached the window (1.3) */
+
+/* WIN_SET_CURSOR shapes (1.3) */
+#define NXW_CURSOR_DEFAULT     0u          /* arrow */
+#define NXW_CURSOR_TEXT        1u          /* I-beam */
+#define NXW_CURSOR_POINTER     2u          /* hand, for links */
+#define NXW_CURSOR_CROSSHAIR   3u
+#define NXW_CURSOR_MOVE        4u
+#define NXW_CURSOR_WAIT        5u
+#define NXW_CURSOR_RESIZE_EW   6u
+#define NXW_CURSOR_RESIZE_NS   7u
+#define NXW_CURSOR_RESIZE_NWSE 8u
+#define NXW_CURSOR_RESIZE_NESW 9u
+#define NXW_CURSOR_NOT_ALLOWED 10u
+#define NXW_CURSOR_HIDDEN      11u         /* only while the window has the focus */
+#define NXW_CURSOR_COUNT       12u
 
 /* WIN_CREATE x and y: let the server place the window */
 #define NXW_POS_AUTO           ((int32_t)(-2147483647 - 1))
@@ -82,14 +104,16 @@
 #define NXW_MOD_NX             0x8u
 
 /* ERROR codes: negative kernel errno values (kernel/include/core/syscall.h) */
-#define NXW_EPERM              1           /* another client's window */
+#define NXW_EPERM              1           /* another client's window; clipboard: not the
+                                              active window, or no recent input (1.3) */
 #define NXW_EBADF              9           /* no such window */
 #define NXW_ENOMEM             12          /* the server is out of mappings or memory */
 #define NXW_EINVAL             22          /* bad size, flags, buffer, title or order */
 #define NXW_EMFILE             24          /* too many windows */
 #define NXW_ENOENT_PATH        2           /* SHELL_OPEN: no such item (1.1) */
 #define NXW_ENOEXEC            8           /* SHELL_OPEN: no app opens it (1.1) */
-#define NXW_EAGAIN             11          /* WINDOW_LIST: events are queued, ask again (1.2) */
+#define NXW_EAGAIN             11          /* WINDOW_LIST: events are queued, ask again (1.2);
+                                              CLIP_GET: the last CLIP_DATA is still unread (1.3) */
 
 /* ============ Ops ============ */
 
@@ -100,9 +124,12 @@
 #define NXW_OP_WIN_SET_TITLE   0x0104u
 #define NXW_OP_BUF_ATTACH      0x0105u
 #define NXW_OP_COMMIT          0x0106u
-/* 0x0107-0x010B are reserved for the display-security batch (cursor,
- * buffers with alpha, opaque region, clipboard); see
+#define NXW_OP_WIN_SET_CURSOR  0x0107u     /* 1.3 */
+/* 0x0108-0x0109 are reserved for translucent content (buffers with alpha,
+ * opaque region), deferred until after the beta; see Part B of
  * docs/desktop/proposals/display-security-and-protocol-1.1.md */
+#define NXW_OP_CLIP_SET        0x010Au     /* 1.3 */
+#define NXW_OP_CLIP_GET        0x010Bu     /* 1.3 */
 #define NXW_OP_SHELL_OPEN      0x010Cu     /* 1.1 */
 #define NXW_OP_WINDOW_LIST     0x010Du     /* 1.2, Task Manager only */
 #define NXW_OP_WINDOW_CLOSE_OTHER 0x010Eu  /* 1.2, Task Manager only */
@@ -115,7 +142,8 @@
 #define NXW_OP_CLOSE_REQUEST   0x0205u
 #define NXW_OP_KEY             0x0206u
 #define NXW_OP_POINTER         0x0207u
-/* 0x0208-0x0209 reserved for the clipboard (see above) */
+#define NXW_OP_CLIP_DATA       0x0208u     /* 1.3 */
+#define NXW_OP_CLIP_CHANGED    0x0209u     /* 1.3 */
 #define NXW_OP_OPEN_PATH       0x020Au     /* 1.1 */
 #define NXW_OP_WINDOW_LIST_REPLY 0x020Bu   /* 1.2 */
 #define NXW_OP_ERROR           0x02FFu
@@ -229,7 +257,59 @@ typedef struct {
     uint32_t  flags;        /* 0 or NXW_CLOSE_FORCE */
 } nxw_window_close_other_t;
 
+/* 1.3. The pointer's shape while it is over this window's content. The
+ * server picks the shape everywhere else. No reply; ERROR -NXW_EINVAL for a
+ * shape it does not know. */
+typedef struct {
+    nxw_hdr_t hdr;
+    uint32_t  win;
+    uint32_t  shape;        /* NXW_CURSOR_* */
+} nxw_win_set_cursor_t;
+
+/* 1.3. Put text on the clipboard. Carries exactly one shared-memory handle
+ * (READ and MAP rights) whose first `bytes` bytes are the text: 1 to
+ * NXW_CLIP_MAX bytes of valid UTF-8 with no NUL. The server copies it and
+ * closes the handle; the text outlives the app. Allowed only for the window
+ * that has the keyboard focus, within NXW_CLIP_INPUT_MS of a KEY or BUTTON
+ * event sent to it, and never while the screen is locked: otherwise ERROR
+ * -NXW_EPERM. -NXW_EINVAL: bad size, flags or text. -NXW_ENOMEM: no memory.
+ * A handle that is not shared memory, or an object smaller than `bytes`, is
+ * a protocol violation. No reply on success. */
+typedef struct {
+    nxw_hdr_t hdr;
+    uint32_t  win;
+    uint32_t  bytes;
+    uint32_t  flags;        /* 0 */
+    uint32_t  reserved;     /* 0 */
+} nxw_clip_set_t;
+
+/* 1.3. Ask for the clipboard's text; same rule as CLIP_SET. Reply:
+ * CLIP_DATA, or ERROR (-NXW_EPERM, -NXW_ENOMEM, or -NXW_EAGAIN while an
+ * earlier CLIP_DATA for this client could not be delivered yet). */
+typedef struct {
+    nxw_hdr_t hdr;
+    uint32_t  win;
+} nxw_clip_get_t;
+
 /* ============ Events and replies ============ */
+
+/* 1.3. Reply to CLIP_GET (seq echoed). bytes > 0: carries one new
+ * shared-memory handle (READ and MAP, never WRITE) whose first `bytes` bytes are
+ * valid UTF-8 with no NUL inside. bytes 0: the clipboard is empty, no
+ * handle. */
+typedef struct {
+    nxw_hdr_t hdr;
+    uint32_t  win;
+    uint32_t  bytes;
+} nxw_clip_data_t;
+
+/* 1.3. Sent to the active window when the clipboard changes and when the
+ * window becomes active. Only the length, never the text. */
+typedef struct {
+    nxw_hdr_t hdr;
+    uint32_t  win;
+    uint32_t  bytes;        /* 0: the clipboard is empty */
+} nxw_clip_changed_t;
 
 typedef struct {
     nxw_hdr_t hdr;
@@ -349,6 +429,11 @@ _Static_assert(sizeof(nxw_window_list_t) == 12, "nxw_window_list_t is frozen at 
 _Static_assert(sizeof(nxw_window_close_other_t) == 20, "nxw_window_close_other_t is frozen at 20 bytes");
 _Static_assert(sizeof(nxw_wl_entry_t) == 60, "nxw_wl_entry_t is frozen at 60 bytes");
 _Static_assert(sizeof(nxw_window_list_reply_t) == 976, "nxw_window_list_reply_t is frozen at 976 bytes");
+_Static_assert(sizeof(nxw_win_set_cursor_t) == 16, "nxw_win_set_cursor_t is frozen at 16 bytes");
+_Static_assert(sizeof(nxw_clip_set_t) == 24, "nxw_clip_set_t is frozen at 24 bytes");
+_Static_assert(sizeof(nxw_clip_get_t) == 12, "nxw_clip_get_t is frozen at 12 bytes");
+_Static_assert(sizeof(nxw_clip_data_t) == 16, "nxw_clip_data_t is frozen at 16 bytes");
+_Static_assert(sizeof(nxw_clip_changed_t) == 16, "nxw_clip_changed_t is frozen at 16 bytes");
 _Static_assert(sizeof(nxw_window_list_reply_t) <= 1024, "WINDOW_LIST_REPLY must fit one channel message");
 
 #endif /* NEOLYX_NXWIN_PROTO_H */

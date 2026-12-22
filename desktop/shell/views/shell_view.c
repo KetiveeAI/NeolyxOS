@@ -45,6 +45,8 @@
 #include "nxnet.h"
 #include "nxconfig.h"
 #include "menubar.h"
+#include "nxui_cursor.h"
+#include "theme_osd.h"
 
 extern void serial_puts(const char *s);
 extern int desktop_launch_app(const char *name);   /* desktop_shell.c: 0, -1 failed, -2 unknown */
@@ -54,6 +56,7 @@ extern int desktop_launch_app(const char *name);   /* desktop_shell.c: 0, -1 fai
 #define SH_MAX_TABS     6
 #define SH_LINES        200         /* scrollback lines per tab (ring) */
 #define SH_LINE_MAX     240         /* bytes per stored line incl. NUL */
+#define SH_PASTE_MAX    1023u       /* bytes one paste types: a command line of nxsh */
 #define SH_SPANS        16          /* color runs per stored line */
 #define SH_INPUT_MAX    160         /* command line incl. NUL */
 #define SH_HIST         32
@@ -89,6 +92,12 @@ typedef struct {
     int       used;
     sh_line_t lines[SH_LINES];
     int       head, count;              /* ring: oldest index, number of lines */
+    uint32_t  base;                     /* number of the oldest line, counted since the tab opened */
+    /* Selected text, by line number (base + index) and column; the lines may
+     * since have left the ring */
+    int       selecting;                /* the button is down */
+    uint32_t  sel_line0, sel_line1;     /* where the drag began, where it is */
+    int       sel_col0, sel_col1;
     int       open;                     /* last line still receives output */
     char      input[SH_INPUT_MAX];
     int       in_len, in_cur;
@@ -124,6 +133,7 @@ typedef struct {
     int      light;                     /* light background */
     int      shift, ctrl, alt;
     int      cols, rows;                /* text grid from the last frame */
+    int      first;                     /* first visible grid row of that frame */
     int32_t  mx, my;                    /* pointer, content-local */
     int      pointer_in;
     char     user[SH_NAME_MAX];
@@ -272,6 +282,7 @@ static sh_line_t *new_line(sh_tab_t *t) {
         t->count++;
     } else {
         idx = t->head;                          /* drop the oldest */
+        t->base++;
         t->head = (t->head + 1) % SH_LINES;
     }
     sh_line_t *l = &t->lines[idx];
@@ -311,6 +322,7 @@ static void outln(sh_tab_t *t, int color, const char *s) { out(t, color, s); out
 static void end_line(sh_tab_t *t) { if (t) t->open = 0; }
 
 static void clear_tab(sh_tab_t *t) {
+    t->base += (uint32_t)t->count;
     t->head = 0;
     t->count = 0;
     t->open = 0;
@@ -322,6 +334,7 @@ static void clear_tab(sh_tab_t *t) {
 static void clear_tab_above(sh_tab_t *t) {
     if (!t->open || t->count == 0) { clear_tab(t); return; }
     t->head = (t->head + t->count - 1) % SH_LINES;
+    t->base += (uint32_t)t->count - 1;
     t->count = 1;
     t->scroll = 0;
 }
@@ -2075,6 +2088,104 @@ static void scroll_by(sh_tab_t *t, int rows) {
     t->scroll = (int)s;
 }
 
+/* ============ Selection, copy and paste ============ */
+
+/* The selection in order, cut to the lines still in the ring:
+ * line indexes *l0..*l1, columns [*c0 of the first, *c1 of the last).
+ * @return 0 when nothing is selected */
+static int selection(sh_tab_t *t, int *l0, int *c0, int *l1, int *c1) {
+    uint32_t a = t->sel_line0, b = t->sel_line1;
+    int ca = t->sel_col0, cb = t->sel_col1;
+    if (a > b || (a == b && ca > cb)) {
+        uint32_t l = a; a = b; b = l;
+        int c = ca; ca = cb; cb = c;
+    }
+    if ((a == b && ca == cb) || t->count == 0 || b < t->base) return 0;
+    uint32_t last = t->base + (uint32_t)t->count - 1;
+    if (a > last) return 0;
+    if (a < t->base) { a = t->base; ca = 0; }
+    if (b > last) { b = last; cb = SH_LINE_MAX; }
+    *l0 = (int)(a - t->base);
+    *l1 = (int)(b - t->base);
+    int n0 = line_at(t, *l0)->len, n1 = line_at(t, *l1)->len;
+    *c0 = ca < n0 ? ca : n0;
+    *c1 = cb < n1 ? cb : n1;
+    return *l0 < *l1 || *c0 < *c1;
+}
+
+/* The line and column at a point of the content (local coordinates). */
+static void point_to_text(sh_tab_t *t, nxc_rect_t tr, int32_t lx, int32_t ly, uint32_t *line, int *col) {
+    *line = t->base;
+    *col = 0;
+    if (V.cols <= 0 || t->count == 0) return;
+    float fy = ((float)ly - tr.y) / g_lh, fx = ((float)lx - tr.x) / g_cw + 0.5f;
+    int row = V.first + (fy < 0.0f ? -1 : (int)fy);
+    int c = fx < 0.0f ? 0 : (int)fx;
+    if (c > V.cols) c = V.cols;
+    if (row < 0) return;
+    for (int i = 0; i < t->count; i++) {
+        int len = line_at(t, i)->len, nr = line_rows(len, V.cols);
+        if (row < nr) {
+            c += row * V.cols;
+            *line = t->base + (uint32_t)i;
+            *col = c < len ? c : len;
+            return;
+        }
+        row -= nr;
+    }
+    *line = t->base + (uint32_t)t->count - 1;       /* below the text */
+    *col = line_at(t, t->count - 1)->len;
+}
+
+static void copy_selection(sh_tab_t *t) {
+    static char buf[SH_LINES * SH_LINE_MAX];        /* every line and its line end fit */
+    int l0, c0, l1, c1;
+    if (!selection(t, &l0, &c0, &l1, &c1)) {
+        theme_osd_show_message("Nothing to copy", "Drag over text to select it");
+        return;
+    }
+    uint32_t n = 0;
+    for (int i = l0; i <= l1; i++) {
+        const sh_line_t *l = line_at(t, i);
+        int a = i == l0 ? c0 : 0, b = i == l1 ? c1 : l->len;
+        for (int k = a; k < b; k++) buf[n++] = l->text[k];
+        if (i < l1) buf[n++] = '\n';
+    }
+    if (desktop_clipboard_set_text(V.win_id, buf, n) != 0)      /* the reason is in the log */
+        theme_osd_show_message("Couldn't copy", "The clipboard didn't take the text");
+    wipe(buf, (int)n);                              /* may hold a secret */
+}
+
+/* The clipboard's text, typed at the cursor of the current tab. */
+static void paste_text(uint32_t win_id, const char *text, uint32_t bytes, void *ctx) {
+    (void)ctx;
+    sh_tab_t *t = cur_tab();
+    if (win_id != V.win_id || !t) return;
+    if (!text || bytes == 0) { theme_osd_show_message("Nothing to paste", "Copy some text first"); return; }
+    static char buf[SH_PASTE_MAX];
+    int cut = 0;
+    uint32_t n = nxterm_paste(text, bytes, buf, SH_PASTE_MAX, &cut);
+    if (t->pty_state == PTY_NONE) {
+        /* The built-in command line is ASCII, SH_INPUT_MAX long */
+        uint32_t i = 0;
+        for (; i < n && t->in_len < SH_INPUT_MAX - 1; i++)
+            if ((uint8_t)buf[i] < 0x80) insert_char(t, buf[i]);
+        if (i < n) cut = 1;
+        t->scroll = 0;
+    } else if (t->pty >= 0 && n > 0) {
+        int64_t w = nx_write(t->pty, buf, n);
+        if (w < (int64_t)n) { sh_log("PTY input full: paste cut short"); cut = 1; }
+        t->scroll = 0;
+    }
+    wipe(buf, (int)n);
+    if (cut) theme_osd_show_message("Pasted only the start", "The text is too long for one command line");
+}
+
+static void paste(void) {
+    if (desktop_clipboard_get_text(V.win_id, paste_text, NULL) != 0)
+        theme_osd_show_message("Couldn't paste", "The clipboard isn't available");
+}
+
 /* ============ Rendering ============ */
 
 /* Draw text[a, b) of a styled line at grid row y, starting at column 0. */
@@ -2177,6 +2288,9 @@ void shell_view_render(desktop_window_t *win, void *ctx) {
     if (t->scroll > max_scroll) t->scroll = max_scroll;
     int first = total - rows - t->scroll;     /* first visible grid row */
     if (first < 0) first = 0;
+    V.first = first;
+    int s0 = 0, s1 = -1, sc0 = 0, sc1 = 0;      /* selected lines and columns */
+    if (!selection(t, &s0, &sc0, &s1, &sc1)) s1 = -1;
 
     nxc_save(c);
     nxc_clip_rect(c, nxc_irect((int32_t)tr.x, (int32_t)tr.y, (int32_t)tr.w + 2, (int32_t)tr.h + 2));
@@ -2190,6 +2304,13 @@ void shell_view_render(desktop_window_t *win, void *ctx) {
             int a = k * cols, b = a + cols;
             if (b > l->len) b = l->len;
             float base = tr.y + (float)(row - first) * g_lh + asc + 1.0f;
+            if (i >= s0 && i <= s1) {
+                int from = i == s0 && sc0 > a ? sc0 : a, to = i == s1 && sc1 < b ? sc1 : b;
+                /* a selected line end shows as half a cell */
+                float w = (float)(to - from) * g_cw + (i < s1 && k == nr - 1 ? g_cw * 0.5f : 0.0f);
+                if (w > 0.0f) nxc_fill_rect(c, nxc_rect(tr.x + (float)(from - a) * g_cw, tr.y + (float)(row - first) * g_lh, w, g_lh),
+                                            NXC_WITH_ALPHA(th->accent, 90));
+            }
             draw_segment(c, tr.x, base, l->text, l->span, l->nspan, a, b);
         }
     }
@@ -2277,6 +2398,10 @@ void shell_view_key(desktop_window_t *win, uint8_t sc, uint8_t pressed, void *ct
     if (!pressed) return;
     sh_tab_t *t = cur_tab();
     if (!t) return;
+
+    /* Ctrl+C alone interrupts the program, so copy and paste take Shift */
+    if (V.ctrl && V.shift && sc == 0x2E) { copy_selection(t); return; }
+    if (V.ctrl && V.shift && sc == 0x2F) { paste(); return; }
 
     if (t->pty_state != PTY_NONE) {
         /* Tab shortcuts stay with the window; every other key goes to the shell */
@@ -2376,9 +2501,27 @@ void shell_view_mouse(desktop_window_t *win, int32_t lx, int32_t ly, uint8_t b, 
     V.my = ly;
     V.pointer_in = 1;
     int press = (b & 1) && !(pb & 1);
-    if (!press) return;
     /* Hit test in local coordinates (content top-left = 0,0) */
     nxc_rect_t local = nxc_rect(0.0f, 0.0f, (float)win->width, (float)win->height);
+    nxc_rect_t tr = text_rect(local);
+    int in_text = nxglass_hit(tr, lx, ly);
+    sh_tab_t *t = cur_tab();
+    if (t && !(b & 1)) t->selecting = 0;
+    if (t && t->selecting && !press) {
+        if (ly < (int32_t)tr.y) scroll_by(t, 1);                    /* past an edge: scroll */
+        else if (ly > (int32_t)(tr.y + tr.h)) scroll_by(t, -1);
+        point_to_text(t, tr, lx, ly, &t->sel_line1, &t->sel_col1);
+        return;
+    }
+    desktop_set_window_cursor(win->id, in_text ? NXUI_CURSOR_TEXT : NXUI_CURSOR_DEFAULT);
+    if (!press) return;
+    if (t && in_text) {
+        point_to_text(t, tr, lx, ly, &t->sel_line0, &t->sel_col0);
+        t->sel_line1 = t->sel_line0;
+        t->sel_col1 = t->sel_col0;
+        t->selecting = 1;
+        return;
+    }
     int slot = 0;
     for (int i = 0; i < SH_MAX_TABS; i++) {
         if (!V.tabs[i].used) continue;

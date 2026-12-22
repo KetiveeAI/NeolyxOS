@@ -3,7 +3,7 @@
  *
  * Spec: docs/desktop/proposals/nxserver-window-protocol.md (approved by the
  * project owner on 2026-11-01). Listens on port "nx.display", speaks window
- * protocol 1.2 (sdk/nxwindow/nxwin_proto.h) and shows each client window as
+ * protocol 1.3 (sdk/nxwindow/nxwin_proto.h) and shows each client window as
  * an ordinary shell window whose content is the client's shared-memory
  * buffer, mapped read-only and drawn without a copy.
  *
@@ -88,5 +88,19 @@ int nxserver_open_path(uint32_t shell_id, const char *path);
  * would (folder: Files, text file: Notes). 0, or a negative NXW error:
  * -NXW_ENOENT_PATH, -NXW_ENOEXEC, -NXW_EINVAL. Called for SHELL_OPEN. */
 int desktop_shell_open_path(const char *path);
+
+/* ---- Clipboard and cursor (1.3), provided by the shell ---- */
+
+/* A key or button event was sent to shell window shell_id: it may use the
+ * clipboard for the next NXW_CLIP_INPUT_MS. */
+void desktop_window_input_sent(uint32_t shell_id);
+
+/* May shell window shell_id use the clipboard now (nxs_clip_access)? 0, or
+ * -NXW_EPERM with *why the reason for the log. */
+int desktop_clipboard_check(uint32_t shell_id, const char **why);
+
+/* The window that has the keyboard focus, or 0: none, or the lock screen or
+ * Setup is shown. */
+uint32_t desktop_clipboard_window(void);
 
 #endif /* NXSERVER_H */

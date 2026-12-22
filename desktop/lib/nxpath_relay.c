@@ -235,6 +235,8 @@ int nxrelay_set_user(const char *name) {
     return NXRELAY_OK;
 }
 
+const char *nxrelay_user(void) { return g_user; }
+
 static const struct { const char *name; const char *sub; } k_places[NXRELAY_LOC_COUNT] = {
     { "Home",         "" },
     { "Desktop",      "Desktop" },

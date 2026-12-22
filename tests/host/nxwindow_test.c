@@ -4,7 +4,7 @@
  * The library is built with NX_HOST_PREVIEW, so its syscalls come here: a
  * small fake kernel (handles with rights, shared memory, one channel, a
  * fake clock for obj.wait timeouts) and a scripted window server on the
- * other end of the channel that follows protocol 1.0 (1.1 or 1.2 when asked) and records what it
+ * other end of the channel that follows protocol 1.0 (1.1 to 1.3 when asked) and records what it
  * received. The test checks the library's behaviour from the approved spec
  * (docs/desktop/proposals/libnxwindow.md):
  *
@@ -155,6 +155,11 @@ static struct {
     uint32_t list_count;        /* entries in the reply */
     int      list_bad_title;    /* first entry's title has no NUL */
     nxw_window_close_other_t last_close_other;
+    /* protocol 1.3 */
+    nxw_win_set_cursor_t last_cursor;
+    nxw_clip_set_t last_clip_set;
+    char     clip_text[64];     /* what CLIP_SET brought (its start) */
+    int      clip_refuse;
     uint32_t destroyed[64];
     int      n_destroyed;
 } S;
@@ -349,6 +354,23 @@ static void srv_handle(const uint8_t *data, uint32_t len, int handle_shm) {
     case NXW_OP_WINDOW_CLOSE_OTHER:
         memcpy(&S.last_close_other, data, sizeof(S.last_close_other));
         if (S.last_close_other.pid == 10) srv_error(h.seq, NXW_OP_WINDOW_CLOSE_OTHER, -NXW_EPERM, 0);
+        return;
+    case NXW_OP_WIN_SET_CURSOR:
+        memcpy(&S.last_cursor, data, sizeof(S.last_cursor));
+        return;
+    case NXW_OP_CLIP_SET: {
+        memcpy(&S.last_clip_set, data, sizeof(S.last_clip_set));
+        if (handle_shm < 0) { printf("FAIL CLIP_SET without a handle\n"); g_fail = 1; return; }
+        uint32_t n = S.last_clip_set.bytes;
+        if (k_shm[handle_shm].size < n) { printf("FAIL CLIP_SET object too small\n"); g_fail = 1; }
+        memset(S.clip_text, 0, sizeof(S.clip_text));
+        memcpy(S.clip_text, k_shm[handle_shm].mem, n < 63 ? n : 63);
+        shm_unref(handle_shm);
+        if (S.clip_refuse) srv_error(h.seq, NXW_OP_CLIP_SET, -NXW_EPERM, S.last_clip_set.win);
+        return;
+    }
+    case NXW_OP_CLIP_GET:
+        if (S.clip_refuse) srv_error(h.seq, NXW_OP_CLIP_GET, -NXW_EPERM, 0);
         return;
     default:
         printf("FAIL client sent unknown op 0x%x\n", h.op);
@@ -1108,6 +1130,127 @@ static void test_proto_1_2(void) {
     check(nxw_window_destroy(a) == 0, "1.2: window destroyed");
 }
 
+/* CLIP_DATA as the server sends it; size 0: no handle. */
+static void srv_clip_data(uint32_t win, uint32_t bytes, const char *text, size_t size) {
+    nxw_clip_data_t m;
+    memset(&m, 0, sizeof(m));
+    m.hdr.op = NXW_OP_CLIP_DATA; m.hdr.len = sizeof(m);
+    m.win = win; m.bytes = bytes;
+    int s = -1;
+    if (size > 0) {
+        for (s = 0; s < MAX_SHM && k_shm[s].used; s++) { }
+        if (s == MAX_SHM) { printf("FAIL no shm left\n"); exit(2); }
+        k_shm[s].used = 1;
+        k_shm[s].size = size;
+        k_shm[s].mem = calloc(1, size);
+        k_shm[s].maps = k_shm[s].refs = 0;      /* h_new at recv takes the reference */
+        memcpy(k_shm[s].mem, text, strlen(text) < size ? strlen(text) : size);
+    }
+    inbox_push(&m, sizeof(m), s);
+}
+
+static void srv_clip_changed(uint32_t win, uint32_t bytes) {
+    nxw_clip_changed_t m;
+    memset(&m, 0, sizeof(m));
+    m.hdr.op = NXW_OP_CLIP_CHANGED; m.hdr.len = sizeof(m);
+    m.win = win; m.bytes = bytes;
+    srv_send(&m, sizeof(m));
+}
+
+static void test_proto_1_3(void) {
+    nxw_event_t e;
+    nxw_display_info_t info;
+
+    reset_all();
+    S.minor = 2;                                /* a 1.2 server */
+    nxw_connect(&info);
+    nxw_window_t *a = mkwin("a", 40, 40);
+    int h0 = open_handles(), m0 = client_maps();
+    check(nxw_window_set_cursor(a, NXW_CURSOR_TEXT) == -NXW_ENOTSUP && nxw_clipboard_set_text(a, "x", 1) == -NXW_ENOTSUP &&
+          nxw_clipboard_get_text(a) == -NXW_ENOTSUP, "1.3: every call is -ENOTSUP on a 1.2 server");
+    check(S.n_ops[NXW_OP_WIN_SET_CURSOR] + S.n_ops[NXW_OP_CLIP_SET] + S.n_ops[NXW_OP_CLIP_GET] == 0,
+          "1.3: and nothing is sent");
+    srv_clip_data(sid(a), 3, "abc", 3);
+    srv_clip_changed(sid(a), 3);
+    check(drain() == 0 && open_handles() == h0 && client_maps() == m0, "1.3: its messages from a 1.2 server are dropped and freed");
+
+    reset_all();
+    S.minor = 3;
+    check(nxw_window_set_cursor(a, NXW_CURSOR_TEXT) == -NXW_ENOTCONN && nxw_clipboard_set_text(a, "x", 1) == -NXW_ENOTCONN &&
+          nxw_clipboard_get_text(a) == -NXW_ENOTCONN, "1.3: -ENOTCONN before connecting");
+    nxw_connect(&info);
+    check(info.proto_minor == 3, "1.3: a 1.3 server negotiates 1.3");
+    a = mkwin("a", 40, 40);
+    nxw_window_t *b = mkwin("b", 40, 40);
+    drain();
+    h0 = open_handles(); m0 = client_maps();
+
+    check(nxw_window_set_cursor(a, NXW_CURSOR_TEXT) == 0 && S.last_cursor.win == sid(a) &&
+          S.last_cursor.shape == NXW_CURSOR_TEXT, "1.3: cursor shape sent");
+    check(nxw_window_set_cursor(a, NXW_CURSOR_COUNT) == -NXW_EINVAL && S.n_ops[NXW_OP_WIN_SET_CURSOR] == 1,
+          "1.3: unknown shape refused before sending");
+    check(nxw_window_set_cursor(NULL, 0) == -NXW_EBADF, "1.3: cursor for no window");
+
+    check(nxw_clipboard_set_text(a, "hello", 5) == 0 && S.last_clip_set.win == sid(a) && S.last_clip_set.bytes == 5 &&
+          S.last_clip_set.flags == 0 && strcmp(S.clip_text, "hello") == 0, "1.3: text sent");
+    check(!(S.last_attach_rights & NX_RIGHT_WRITE) && (S.last_attach_rights & NX_RIGHT_READ) &&
+          (S.last_attach_rights & NX_RIGHT_MAP), "1.3: the server gets a read-only handle");
+    check(open_handles() == h0 && client_maps() == m0, "1.3: copying keeps no handle and no mapping");
+    check(nxw_clipboard_set_text(a, NULL, 5) == -NXW_EINVAL && nxw_clipboard_set_text(a, "x", 0) == -NXW_EINVAL &&
+          nxw_clipboard_set_text(a, "x", NXW_CLIP_MAX + 1u) == -NXW_EINVAL && S.n_ops[NXW_OP_CLIP_SET] == 1,
+          "1.3: bad text arguments refused before sending");
+    k_shm_fail = 1;
+    check(nxw_clipboard_set_text(a, "x", 1) == -NXW_ENOMEM, "1.3: no memory reported");
+    k_shm_fail = 0;
+    S.clip_refuse = 1;
+    check(nxw_clipboard_set_text(a, "x", 1) == 0 && next_ev(&e) == 1 && e.type == NXW_EV_ERROR &&
+          e.error.op == NXW_OP_CLIP_SET && e.error.code == -NXW_EPERM && e.window == a, "1.3: a refusal arrives as an event");
+    S.clip_refuse = 0;
+
+    check(nxw_clipboard_get_text(a) == 0 && S.n_ops[NXW_OP_CLIP_GET] == 1, "1.3: text asked for");
+    srv_clip_data(sid(a), 5, "hello", 4096);
+    check(next_ev(&e) == 1 && e.type == NXW_EV_CLIPBOARD && e.window == a && e.clipboard.bytes == 5 &&
+          memcmp(e.clipboard.text, "hello", 5) == 0, "1.3: the text arrives");
+    check(open_handles() == h0 && client_maps() == m0 + 1, "1.3: it stays mapped for the app");
+    check(next_ev(&e) == 0 && client_maps() == m0, "1.3: and goes at the next poll");
+    srv_clip_data(sid(a), 0, NULL, 0);
+    check(next_ev(&e) == 1 && e.type == NXW_EV_CLIPBOARD && e.clipboard.bytes == 0 && !e.clipboard.text,
+          "1.3: an empty clipboard");
+    srv_clip_changed(sid(b), 77);
+    check(next_ev(&e) == 1 && e.type == NXW_EV_CLIP_CHANGED && e.window == b && e.clip_changed.bytes == 77,
+          "1.3: CLIP_CHANGED brings the length");
+
+    log_clear();
+    srv_clip_data(sid(a), 5, "hell", 4);        /* object smaller than bytes */
+    srv_clip_data(sid(a), 5, NULL, 0);          /* no handle */
+    srv_clip_data(sid(a), 0, "x", 1);           /* a handle for no text */
+    srv_clip_data(sid(a), NXW_CLIP_MAX + 1u, "x", 1);
+    srv_clip_data(9999, 1, "x", 1);             /* no such window */
+    check(drain() == 0 && open_handles() == h0 && client_maps() == m0, "1.3: bad CLIP_DATA dropped, nothing leaks");
+    check(log_has("dropped a CLIP_DATA") && !log_has("hell"), "1.3: logged without the text");
+    nxw_close_request_t cr;
+    memset(&cr, 0, sizeof(cr));
+    cr.hdr.op = NXW_OP_CLOSE_REQUEST; cr.hdr.len = sizeof(cr); cr.win = sid(a);
+    int s = 0;
+    while (k_shm[s].used) s++;
+    k_shm[s].used = 1; k_shm[s].size = 8; k_shm[s].mem = calloc(1, 8); k_shm[s].maps = k_shm[s].refs = 0;
+    inbox_push(&cr, sizeof(cr), s);
+    check(drain() == 0 && open_handles() == h0, "1.3: a handle with another message is still refused and closed");
+
+    /* Text waiting in the queue when its window goes, and when we leave */
+    srv_clip_data(sid(b), 3, "abc", 3);
+    srv_key(sid(a), 'q');
+    pump();
+    check(client_maps() == m0 + 1, "1.3: text waiting in the queue is mapped");
+    check(nxw_window_destroy(b) == 0 && next_ev(&e) == 1 && e.type == NXW_EV_KEY && next_ev(&e) == 0,
+          "1.3: a destroyed window's text is purged");
+    srv_clip_data(sid(a), 3, "abc", 3);
+    srv_clip_data(sid(a), 3, "def", 3);
+    check(next_ev(&e) == 1 && e.type == NXW_EV_CLIPBOARD, "1.3: one read");
+    nxw_disconnect();                           /* one held, one queued */
+    check(open_handles() == 0 && client_maps() == 0, "1.3: disconnecting unmaps held and queued text");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "-v") == 0) g_verbose = 1;
     test_connect();
@@ -1116,6 +1259,7 @@ int main(int argc, char **argv) {
     test_events();
     test_proto_1_1();
     test_proto_1_2();
+    test_proto_1_3();
     test_tokens();
     test_send_full();
     test_server_gone();
