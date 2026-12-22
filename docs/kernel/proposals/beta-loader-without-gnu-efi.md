@@ -1,7 +1,7 @@
 # Proposal: build the UEFI loader without gnu-efi (S9)
 
-Status: **proposal, not implemented.** No code changes with this document.
-It asks for owner decision D8 and is part of the Beta ABI batch (D2,
+Status: **approved by the owner on 2026-12-22 (D8), not implemented yet.**
+The dates below are the original ones. Part of the Beta ABI batch (D2,
 2026-11-06). Stream: S9 of
 `/mnt/project-files/beta-plan/parallel-workstreams.md`.
 Checked against: `main` at c1b2f63 (PR #49).
