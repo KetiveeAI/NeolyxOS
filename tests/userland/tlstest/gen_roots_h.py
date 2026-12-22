@@ -2,10 +2,9 @@
 """tlstest - embed a root store file as a C array (roots_blob.h).
 
 Usage: gen_roots_h.py OUT.h ROOT.pem [MORE.pem ...]
-Files that do not exist are left out with a note, so a build host without
-the system bundle still gets the test root. The array is what tlstest
-hands to nxt_roots_load() inside NeolyxOS. Which root list NeolyxOS ships
-is owner decision D5; this is test data only.
+Files that do not exist are left out with a note. The array is what
+tlstest hands to nxt_roots_load() inside NeolyxOS. It is test data only:
+the roots NeolyxOS ships are config/root-store (owner decision D5).
 """
 import os
 import sys

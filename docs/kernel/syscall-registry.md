@@ -79,7 +79,7 @@ S6 `docs/kernel/proposals/random.md`.
 | 134-139 | N | `net.resolve` (134), later network calls | 134 proposed (beta batch; code ready, waits for sign-off), rest reserved |
 | 140-156 | existing | handles, shm, channels, `obj.wait`, `fb.flip_rects`, ports, app classes, memory pressure, `mem.stats` | in use |
 | 157-167 | S1 | display and input security, compositor | reserved (note 1) |
-| 168-175 | S9 | display backend and GPU (virtio-gpu stretch) | reserved |
+| 168-175 | S9 | display backend and GPU: `cursor.image` (168, NXGPU G3.3, `docs/desktop/proposals/virtio-gpu-display.md`), rest for the GPU | 168 approved (owner chose it in chat 2026-12-22; no `[ABI]` batch PR, no ABI flag), in use once that PR merges; 169-175 reserved |
 | 176-255 | unallocated | S10 allocates on request | free |
 
 **Note 1 (`net.if_list`).** `net.if_list` first merged as syscall 157 with

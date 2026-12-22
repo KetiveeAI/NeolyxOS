@@ -49,6 +49,15 @@
  */
 int app_install_request(const char *path, const char *requester);
 
+/*
+ * app_install_recover - Repair what an install cut by a power loss or a
+ * crash left in /Applications (nxinstall_recover). Call once at start,
+ * before the app drawer first lists the apps and before anything else is
+ * written: files that were being written at the cut may use clusters the
+ * disk still lists as free, and must be removed before those are given out.
+ */
+void app_install_recover(void);
+
 /* Whether a dialog is showing (it owns pointer and keys while it is). */
 int app_install_active(void);
 

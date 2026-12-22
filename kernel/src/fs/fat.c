@@ -91,6 +91,27 @@ void fat_set_block_ops(nxfs_block_ops_t *ops) {
     fat_block_ops = ops;
 }
 
+/*
+ * fat_barrier - Everything written so far reaches the media before
+ * anything written later.
+ *
+ * The driver writes each sector through at once, but a drive with a
+ * volatile write cache may put the sectors on the media in any order until
+ * a FLUSH CACHE. A directory change that depends on an earlier write (an
+ * entry on the cluster it points at, erasing a name on the new name being
+ * there, freeing clusters on the name being gone) needs one in between, or
+ * a power cut can keep the second write and lose the first.
+ * Returns VFS_OK or VFS_ERR_IO (logged).
+ */
+static int fat_barrier(fat_mount_t *fat) {
+    if (!fat || !fat->device) return VFS_ERR_INVALID;
+    if (ahci_flush(((fat_ahci_dev_t *)fat->device)->port) != 0) {
+        serial_puts("[FAT] ERROR: disk cache flush failed during a directory change\n");
+        return VFS_ERR_IO;
+    }
+    return VFS_OK;
+}
+
 /* ============ FAT Table Operations ============ */
 
 static int fat_set_entry(fat_mount_t *fat, uint32_t cluster, uint32_t value);
@@ -402,6 +423,26 @@ static uint8_t fat_lfn_checksum(const fat_dirent_t *de) {
 
 /* Byte offsets of the 13 UCS-2 characters inside an LFN entry */
 static const uint8_t k_lfn_off[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+
+/*
+ * fat_dir_edit - Change @len bytes at @off of entry @index in directory
+ * cluster @cluster. Reads and writes only the sector that holds the entry:
+ * the change is on the disk whole or, when this fails, not at all. (Writing
+ * the whole cluster could fail after the sector that mattered.)
+ */
+static int fat_dir_edit(fat_mount_t *fat, uint32_t cluster, uint32_t index, uint32_t off,
+                        const void *data, uint32_t len) {
+    if (cluster < 2 || cluster >= fat->total_clusters + 2 || fat->bytes_per_sector > FAT_SECTOR_SIZE ||
+        index >= fat->bytes_per_cluster / sizeof(fat_dirent_t) || off + len > sizeof(fat_dirent_t)) {
+        return VFS_ERR_INVALID;
+    }
+    uint8_t sec[FAT_SECTOR_SIZE];
+    uint32_t pos = index * sizeof(fat_dirent_t);
+    uint32_t sector = fat->data_start + (cluster - 2) * fat->sectors_per_cluster + pos / fat->bytes_per_sector;
+    if (fat_read_sector(fat->device, sector, sec) != 0) return VFS_ERR_IO;
+    fat_memcpy(sec + pos % fat->bytes_per_sector + off, data, len);
+    return fat_write_sector(fat->device, sector, sec) == 0 ? VFS_OK : VFS_ERR_IO;
+}
 
 /* Write the directory entry of @node back with its first cluster and size. */
 static int fat_update_dirent(fat_mount_t *fat, vfs_node_t *node, uint8_t *scratch) {
@@ -1033,31 +1074,56 @@ static int fat_dir_find_slots(fat_mount_t *fat, uint32_t dir_cluster, uint32_t c
         uint32_t next = 0;
         if (fat_next_cluster(fat, cluster, &next) != VFS_OK) return VFS_ERR_IO;
         if (next < 2) {
-            next = fat_alloc_linked(fat, cluster, buf);
+            /* The zeroed cluster must be on the media before the chain
+             * reaches it: old data would read as directory entries */
+            next = fat_alloc_linked(fat, 0, buf);
             if (next < 2) return VFS_ERR_NO_SPACE;
+            if (fat_barrier(fat) != VFS_OK || fat_set_entry(fat, cluster, next) != 0) {
+                fat_set_entry(fat, next, FAT32_FREE);
+                return VFS_ERR_IO;
+            }
         }
         cluster = next;
     }
     return VFS_ERR_NO_SPACE;
 }
 
-static int fat_dir_put_entry(fat_mount_t *fat, uint32_t cluster, uint32_t index,
-                             const void *entry, uint8_t *buf) {
-    if (fat_read_cluster(fat, cluster, buf) != 0) return VFS_ERR_IO;
-    fat_memcpy(buf + index * sizeof(fat_dirent_t), entry, sizeof(fat_dirent_t));
-    return fat_write_cluster(fat, cluster, buf) == 0 ? VFS_OK : VFS_ERR_IO;
+/* 1 when the slots of one name are not all in one disk sector. A sector is
+ * written whole, so slots that share one can never be seen half changed. */
+static int fat_slots_split(fat_mount_t *fat, const uint32_t *cl, const uint32_t *ix, uint32_t count) {
+    uint32_t per_sector = fat->bytes_per_sector / sizeof(fat_dirent_t);
+    for (uint32_t i = 1; i < count; i++) {
+        if (cl[i] != cl[0] || ix[i] / per_sector != ix[0] / per_sector) return 1;
+    }
+    return 0;
 }
 
-/* Mark every slot of a name deleted, the 8.3 entry first. */
-static int fat_dir_erase(fat_mount_t *fat, const fat_slots_t *slots, uint8_t *buf) {
-    int rc = VFS_OK;
+/*
+ * Mark every slot of a name deleted, the 8.3 entry first: long-name slots
+ * without their 8.3 entry are ignored, while an 8.3 entry without them
+ * would show the file under its short alias.
+ *
+ * VFS_OK means the name is gone. Long-name slots that could not be erased
+ * after that only waste their place, so they are logged and not an error: a
+ * rename that undid itself for them would lose both names. @slots without
+ * an 8.3 entry (a half-written name) works the same way.
+ */
+static int fat_dir_erase(fat_mount_t *fat, const fat_slots_t *slots) {
+    static const uint8_t deleted = 0xE5;
+    int split = fat_slots_split(fat, slots->cl, slots->ix, slots->count);
     for (uint32_t k = slots->count; k > 0; k--) {
         uint32_t i = k - 1;
-        if (fat_read_cluster(fat, slots->cl[i], buf) != 0) { rc = VFS_ERR_IO; continue; }
-        buf[slots->ix[i] * sizeof(fat_dirent_t)] = 0xE5;
-        if (fat_write_cluster(fat, slots->cl[i], buf) != 0) rc = VFS_ERR_IO;
+        int is_last = (k == slots->count);
+        if (split && k + 1 == slots->count && fat_barrier(fat) != VFS_OK) {
+            serial_puts("[FAT] Unused long-name slots left in a directory\n");
+            return VFS_OK;
+        }
+        if (fat_dir_edit(fat, slots->cl[i], slots->ix[i], 0, &deleted, 1) != VFS_OK) {
+            if (is_last) return VFS_ERR_IO;
+            serial_puts("[FAT] Unused long-name slot left in a directory\n");
+        }
     }
-    return rc;
+    return VFS_OK;
 }
 
 /*
@@ -1121,15 +1187,19 @@ static int fat_dir_add_entry(fat_mount_t *fat, uint32_t dir_cluster, const char 
             raw[k_lfn_off[c]] = (uint8_t)(ch & 0xFF);
             raw[k_lfn_off[c] + 1] = (uint8_t)(ch >> 8);
         }
-        rc = fat_dir_put_entry(fat, out->cl[k], out->ix[k], raw, buf);
+        rc = fat_dir_edit(fat, out->cl[k], out->ix[k], 0, raw, sizeof(raw));
         if (rc == VFS_OK) written++;
     }
-    if (rc == VFS_OK) rc = fat_dir_put_entry(fat, out->cl[nlfn], out->ix[nlfn], tmpl, buf);
+    /* The 8.3 entry makes the name exist, so it goes to the media last */
+    if (rc == VFS_OK && nlfn > 0 && fat_slots_split(fat, out->cl, out->ix, nlfn + 1)) {
+        rc = fat_barrier(fat);
+    }
+    if (rc == VFS_OK) rc = fat_dir_edit(fat, out->cl[nlfn], out->ix[nlfn], 0, tmpl, sizeof(*tmpl));
     
     if (rc != VFS_OK) {
         /* Leave nothing half-made: mark any written long-name slots deleted */
         out->count = written;
-        fat_dir_erase(fat, out, buf);
+        fat_dir_erase(fat, out);
         out->count = 0;
         return rc;
     }
@@ -1188,7 +1258,8 @@ static int fat_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type,
         uint32_t up = (dir_cluster == fat->root_cluster) ? 0 : dir_cluster;
         de[1].first_cluster_lo = up & 0xFFFF;
         de[1].first_cluster_hi = (up >> 16) & 0xFFFF;
-        if (fat_write_cluster(fat, data_cluster, buf) != 0) {
+        /* On the media before a name points at it, see fat_barrier() */
+        if (fat_write_cluster(fat, data_cluster, buf) != 0 || fat_barrier(fat) != VFS_OK) {
             fat_free_chain(fat, data_cluster);
             kfree(buf);
             return VFS_ERR_IO;
@@ -1263,10 +1334,38 @@ static int fat_dir_set_parent(fat_mount_t *fat, uint32_t dir_cluster, uint32_t p
 }
 
 /*
+ * Whether another name in directory @dir_cluster has the same first
+ * cluster as @item. Only a rename that was cut between writing the new
+ * name and erasing the old one leaves that behind (FAT has no hard links).
+ * Returns 1, 0 or a negative VFS error.
+ */
+static int fat_dir_has_twin(fat_mount_t *fat, uint32_t dir_cluster, const fat_dir_item_t *item) {
+    uint32_t first = fat_entry_cluster(&item->de);
+    if (first < 2) return 0;               /* an empty file owns no clusters */
+    fat_dir_iter_t it;
+    fat_dir_item_t other;
+    int rc = fat_dir_iter_open(&it, fat, dir_cluster);
+    if (rc != VFS_OK) return rc;
+    int twin = 0;
+    while ((rc = fat_dir_iter_next(&it, &other)) > 0) {
+        if (fat_is_dot_entry(&other.de)) continue;
+        if (other.cluster == item->cluster && other.index == item->index) continue;
+        if (fat_entry_cluster(&other.de) == first) { twin = 1; break; }
+    }
+    fat_dir_iter_close(&it);
+    return rc < 0 ? rc : twin;
+}
+
+/*
  * fat_vfs_unlink - Delete a file or an empty directory.
- * The name's slots are marked deleted before the data clusters are freed,
- * so a crash in between leaks space instead of leaving an entry that
- * points at free clusters. Read-only files are refused.
+ * The name's slots are marked deleted, on the media, before the data
+ * clusters are freed, so a crash in between leaks space instead of leaving
+ * an entry that points at free clusters. Read-only files are refused.
+ *
+ * A name left over from an interrupted rename in the same directory shares
+ * its clusters with the other name. Deleting it removes only the name, also
+ * when it is a directory with content: the clusters, and what is in the
+ * directory, belong to the name that stays.
  */
 static int fat_vfs_unlink(vfs_node_t *parent, const char *name) {
     if (!parent || !name || !parent->mount) return VFS_ERR_INVALID;
@@ -1285,25 +1384,38 @@ static int fat_vfs_unlink(vfs_node_t *parent, const char *name) {
     if (item.de.attr & FAT_ATTR_READ_ONLY) return VFS_ERR_READ_ONLY;
     
     uint32_t first = fat_entry_cluster(&item.de);
-    if (item.de.attr & FAT_ATTR_DIRECTORY) {
+    int twin = fat_dir_has_twin(fat, dir_cluster, &item);
+    if (twin < 0) return twin;
+    if ((item.de.attr & FAT_ATTR_DIRECTORY) && !twin) {
         if (first < 2 || first == fat->root_cluster) return VFS_ERR_INVALID;
         int empty = fat_dir_is_empty(fat, first);
         if (empty < 0) return empty;
         if (!empty) return VFS_ERR_NOT_EMPTY;
     }
     
-    uint8_t *buf = (uint8_t *)kmalloc(fat->bytes_per_cluster);
-    if (!buf) return VFS_ERR_NO_MEM;
-    rc = fat_dir_erase(fat, &item.slots, buf);
-    kfree(buf);
+    rc = fat_dir_erase(fat, &item.slots);
     if (rc != VFS_OK) {
         serial_puts("[FAT] Delete failed while erasing entry: ");
         serial_puts(name);
         serial_puts("\n");
         return rc;
     }
-    if (first >= 2 && fat_free_chain(fat, first) != 0) {
-        serial_puts("[FAT] Delete: freeing cluster chain failed (clusters leaked)\n");
+    if (twin) {
+        serial_puts("[FAT] Removed the second name an interrupted rename left: ");
+        serial_puts(name);
+        serial_puts("\n");
+        return VFS_OK;
+    }
+    if (first >= 2) {
+        /* The name is gone either way; without the flush keep the clusters
+         * allocated rather than risk two files sharing them */
+        if (fat_barrier(fat) != VFS_OK) {
+            serial_puts("[FAT] Delete: clusters leaked, the disk could not be flushed\n");
+            return VFS_ERR_IO;
+        }
+        if (fat_free_chain(fat, first) != 0) {
+            serial_puts("[FAT] Delete: freeing cluster chain failed (clusters leaked)\n");
+        }
     }
     serial_puts("[FAT] Deleted: ");
     serial_puts(name);
@@ -1313,8 +1425,11 @@ static int fat_vfs_unlink(vfs_node_t *parent, const char *name) {
 
 /*
  * fat_vfs_rename - Rename or move a name within one FAT volume.
- * The new entry is written before the old one is erased, so a crash
+ * The new entry is on the media before the old one is erased, so a crash
  * leaves the file reachable (possibly under both names) rather than lost.
+ * Two names in one directory are told apart from two files by
+ * fat_vfs_unlink. The old name may still come back after a crash until the
+ * caller syncs the volume (fsync).
  * A moved directory gets its ".." entry pointed at the new parent.
  * Refuses an existing target and moving a directory into itself.
  */
@@ -1367,7 +1482,7 @@ static int fat_vfs_rename(vfs_node_t *old_parent, const char *old_name,
     if (is_dir && src_dir != dst_dir) {
         rc = fat_dir_set_parent(fat, first, dst_dir, buf);
         if (rc != VFS_OK) {
-            fat_dir_erase(fat, &new_slots, buf);
+            fat_dir_erase(fat, &new_slots);
             kfree(buf);
             serial_puts("[FAT] Rename failed updating '..' of: ");
             serial_puts(old_name);
@@ -1377,10 +1492,11 @@ static int fat_vfs_rename(vfs_node_t *old_parent, const char *old_name,
         parent_moved = 1;
     }
     
-    rc = fat_dir_erase(fat, &item.slots, buf);
+    rc = fat_barrier(fat);
+    if (rc == VFS_OK) rc = fat_dir_erase(fat, &item.slots);
     if (rc != VFS_OK) {
         /* Undo, so two entries never share one cluster chain */
-        fat_dir_erase(fat, &new_slots, buf);
+        fat_dir_erase(fat, &new_slots);
         if (parent_moved) fat_dir_set_parent(fat, first, src_dir, buf);
         kfree(buf);
         serial_puts("[FAT] Rename failed erasing old entry: ");

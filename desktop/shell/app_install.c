@@ -34,6 +34,7 @@ extern void serial_puts(const char *s);
 #define AI_TEXT_MAX    320
 #define AI_TREE_DEPTH  16          /* deepest folder remove_tree walks */
 #define AI_DIR_BATCH   32
+#define AI_FIND_MAX    256         /* entries of /Applications looked at for leftovers */
 
 typedef enum { AI_IDLE = 0, AI_CONFIRM, AI_RESULT } ai_state_t;
 
@@ -199,37 +200,44 @@ static int fs_rename(void *ctx, const char *from, const char *to) {
     return nx_rename(from, to) == NX_FS_OK ? 0 : -1;
 }
 
-/* Remove a folder tree (depth-first, bounded) or a file. Missing is fine. */
+/*
+ * Remove a folder tree (depth-first, bounded) or a file. Missing is fine.
+ * rmdir comes first and only "not empty" leads to emptying the folder: the
+ * second name an interrupted rename leaves is removed by the kernel's rmdir
+ * even though the folder has content, because that belongs to the other
+ * name (kernel/src/fs/fat.c, fat_vfs_unlink). Emptying it would empty the
+ * installed app.
+ */
 static int ai_remove(const char *path, int depth) {
     nxrelay_kind_t kind;
     int r = nxrelay_stat(path, &kind, 0);
     if (r == NXRELAY_ERR_NOT_FOUND) return 0;
     if (r != NXRELAY_OK) return -1;
-    if (kind != NXRELAY_KIND_FOLDER) return ai_unlink(path) == 0 ? 0 : -1;
-    {
-        if (depth >= AI_TREE_DEPTH) return -1;
-        static nx_dirent_t ents[AI_TREE_DEPTH][AI_DIR_BATCH];
-        /* Children are removed in batches until the folder is empty */
-        for (int round = 0; round < 4096; round++) {
-            uint32_t count = 0;
-            if (nx_readdir(path, ents[depth], AI_DIR_BATCH, &count) != 0) return -1;
-            int removed = 0;
-            for (uint32_t i = 0; i < count && i < AI_DIR_BATCH; i++) {
-                nx_dirent_t *e = &ents[depth][i];
-                e->name[NX_DIRENT_NAME_MAX] = '\0';
-                if (e->name[0] == '\0' || (e->name[0] == '.' && (e->name[1] == '\0' ||
-                    (e->name[1] == '.' && e->name[2] == '\0')))) continue;
-                char child[NXINSTALL_PATH_MAX];
-                child[0] = '\0';
-                ai_cat(child, (int)sizeof(child), path);
-                ai_cat(child, (int)sizeof(child), "/");
-                ai_cat(child, (int)sizeof(child), e->name);
-                if (ai_len(child) >= (int)sizeof(child) - 1) return -1;
-                if (ai_remove(child, depth + 1) != 0) return -1;
-                removed++;
-            }
-            if (removed == 0) break;
+    r = nx_remove(path);
+    if (r == NX_FS_OK) return 0;
+    if (kind != NXRELAY_KIND_FOLDER || r != NX_FS_NOT_EMPTY) return -1;
+    if (depth >= AI_TREE_DEPTH) return -1;
+    static nx_dirent_t ents[AI_TREE_DEPTH][AI_DIR_BATCH];
+    /* Children are removed in batches until the folder is empty */
+    for (int round = 0; round < 4096; round++) {
+        uint32_t count = 0;
+        if (nx_readdir(path, ents[depth], AI_DIR_BATCH, &count) != 0) return -1;
+        int removed = 0;
+        for (uint32_t i = 0; i < count && i < AI_DIR_BATCH; i++) {
+            nx_dirent_t *e = &ents[depth][i];
+            e->name[NX_DIRENT_NAME_MAX] = '\0';
+            if (e->name[0] == '\0' || (e->name[0] == '.' && (e->name[1] == '\0' ||
+                (e->name[1] == '.' && e->name[2] == '\0')))) continue;
+            char child[NXINSTALL_PATH_MAX];
+            child[0] = '\0';
+            ai_cat(child, (int)sizeof(child), path);
+            ai_cat(child, (int)sizeof(child), "/");
+            ai_cat(child, (int)sizeof(child), e->name);
+            if (ai_len(child) >= (int)sizeof(child) - 1) return -1;
+            if (ai_remove(child, depth + 1) != 0) return -1;
+            removed++;
         }
+        if (removed == 0) break;
     }
     return nx_remove(path) == NX_FS_OK ? 0 : -1;
 }
@@ -239,14 +247,55 @@ static int fs_remove_tree(void *ctx, const char *path) {
     return ai_remove(path, 0);
 }
 
+/* fsync flushes the whole volume, so any file or folder on it will do */
+static int fs_flush(void *ctx, const char *path) {
+    (void)ctx;
+    int fd = nx_open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    int rc = nx_fsync(fd);
+    if (nx_close(fd) != 0) rc = -1;
+    return rc == 0 ? 0 : -1;
+}
+
+static int fs_find(void *ctx, const char *dir, const char *prefix, uint32_t skip, char *name, uint32_t cap) {
+    (void)ctx;
+    static nx_dirent_t ents[AI_FIND_MAX];
+    uint32_t count = 0;
+    if (nx_readdir(dir, ents, AI_FIND_MAX, &count) != 0) return -1;
+    if (count > AI_FIND_MAX) count = AI_FIND_MAX;
+    for (uint32_t i = 0; i < count; i++) {
+        nx_dirent_t *e = &ents[i];
+        e->name[NX_DIRENT_NAME_MAX] = '\0';
+        int k = 0;
+        while (prefix[k] && e->name[k] == prefix[k]) k++;
+        if (prefix[k] || (uint32_t)ai_len(e->name) >= cap) continue;
+        if (skip > 0) { skip--; continue; }
+        ai_copy(name, (int)cap, e->name);
+        return 1;
+    }
+    return 0;
+}
+
 static void fs_log(void *ctx, const char *line) {
     (void)ctx;
     ai_log(line);
 }
 
 static const nxinstall_fs_t k_fs = {
-    0, fs_kind, fs_mkdir, fs_write, fs_read, fs_rename, fs_remove_tree, fs_log
+    0, fs_kind, fs_mkdir, fs_write, fs_read, fs_rename, fs_remove_tree, fs_flush, fs_find, fs_log
 };
+
+void app_install_recover(void) {
+    uint32_t repaired = 0, failed = 0;
+    nxinstall_status_t st = nxinstall_recover(APP_INSTALL_ROOT, &k_fs, g_ai_scratch, &repaired, &failed);
+    if (st != NXINSTALL_OK) {
+        ai_log("warning: an interrupted install could not be cleaned up; the next start tries again");
+    } else if (repaired) {
+        ai_log("interrupted installs cleaned up");
+    } else {
+        serial_puts("[INSTALL] no interrupted installs\n");
+    }
+}
 
 /* ============ Trusted keys ============ */
 
@@ -416,7 +465,10 @@ static void ai_do_install(void) {
         app_drawer_scan_apps();
         ai_show_result(res.replaced ? "App Updated" : "App Installed", msg);
     } else {
-        ai_copy(msg, (int)sizeof(msg), "Nothing was changed. ");
+        ai_copy(msg, (int)sizeof(msg), res.changed
+                ? "The disk reported an error. Restart NeolyxOS to repair the app. "
+                : "Nothing was changed. ");
+        if (res.changed) app_drawer_scan_apps();
         ai_cat(msg, (int)sizeof(msg), err[0] ? err : nxinstall_strerror(st));
         ai_show_result("Install Failed", msg);
     }
