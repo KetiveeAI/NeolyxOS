@@ -35,6 +35,10 @@
 #                       head); with --virtio-gpu also screen-virtio.ppm,
 #                       the virtio-gpu head
 #   --out DIR           output folder (default: build/qemu-run)
+#   --wait-vm SEC       first wait up to SEC seconds (default 900) until no other
+#                       QEMU runs on this machine: a second VM distorts every
+#                       timing and has run the build machine out of memory.
+#                       After that the run goes on and says so; 0 = no waiting
 #   --no-net            boot without a network card
 #   --virtio-gpu        add a virtio-gpu-pci device next to the default VGA
 #                       (the VGA stays the boot display)
@@ -66,6 +70,7 @@ MEM=4G
 BOOT_TIMEOUT=360
 OUT="$ROOT/build/qemu-run"
 IDLE=0
+WAIT_VM=900
 SHOT=0
 NET=1
 VGPU=0
@@ -88,12 +93,13 @@ while [ $# -gt 0 ]; do
         --run)          [ $# -ge 2 ] || fail "--run needs a program name"; RUNS+=("$2"); shift 2 ;;
         --idle)         [ $# -ge 2 ] || fail "--idle needs seconds"; IDLE="$2"; shift 2 ;;
         --input)        [ $# -ge 2 ] || fail "--input needs NAME:READY:CMDS"; INPUTS+=("$2"); shift 2 ;;
+        --wait-vm)      [ $# -ge 2 ] || fail "--wait-vm needs seconds"; WAIT_VM="$2"; shift 2 ;;
         --screenshot)   SHOT=1; shift ;;
         --out)          [ $# -ge 2 ] || fail "--out needs a folder"; OUT="$2"; shift 2 ;;
         --no-net)       NET=0; shift ;;
         --virtio-gpu)   VGPU=1; shift ;;
         --flag)         [ $# -ge 2 ] || fail "--flag needs a file name"; FLAGS+=("$2"); shift 2 ;;
-        -h|--help)      sed -n '2,35p' "$0"; exit 0 ;;
+        -h|--help)      sed -n '2,/^# Copyright/p' "$0"; exit 0 ;;
         *)              fail "unknown option: $1 (see --help)" ;;
     esac
 done
@@ -103,6 +109,7 @@ is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 is_uint "$CPUS" && [ "$CPUS" -ge 1 ] && [ "$CPUS" -le 16 ] || fail "--cpus must be 1..16"
 is_uint "$BOOT_TIMEOUT" && [ "$BOOT_TIMEOUT" -ge 10 ] || fail "--boot-timeout must be >= 10"
 is_uint "$IDLE" || fail "--idle must be a whole number of seconds"
+is_uint "$WAIT_VM" || fail "--wait-vm must be a whole number of seconds"
 case "$MEM" in *[!0-9MG]*|'') fail "--mem must look like 1024M or 4G" ;; esac
 [ -f "$IMAGE" ] || fail "image not found: $IMAGE (run ./build_all.sh and ./rebuild_image.sh)"
 for r in "${RUNS[@]}"; do
@@ -195,6 +202,16 @@ summary cpus "$CPUS"
 summary mem "$MEM"
 summary virtio_gpu "$VGPU"
 summary flags "\"${FLAGS[*]:-}\""
+
+# One VM at a time. The process name is cut to 15 characters by the kernel.
+other_vms() { pgrep -c -x qemu-system-x86; }
+waited=0
+[ "$(other_vms)" -gt 0 ] && [ "$WAIT_VM" -gt 0 ] && log "another QEMU is running; waiting up to ${WAIT_VM} s"
+while [ "$(other_vms)" -gt 0 ] && [ "$waited" -lt "$WAIT_VM" ]; do sleep 1; waited=$((waited + 1)); done
+OTHER_VMS=$(other_vms)
+summary waited_for_vm_s "$waited"
+summary other_vms_at_start "$OTHER_VMS"
+[ "$OTHER_VMS" -gt 0 ] && log "WARNING: $OTHER_VMS other QEMU running; timings are not reliable"
 
 START_NS=$(date +%s%N)
 qemu-system-x86_64 "${ACCEL[@]}" -bios "$OVMF" \
