@@ -3,7 +3,7 @@
  *
  * Thin wrappers over the S3 calls in docs/kernel/proposals/beta-process-abi.md
  * (sections 6 to 8) for the Terminal view: pty.open (60), pty.set_size (61),
- * spawn_ex (17), wait_ex (19), fd.ctl (18). Layouts come from the kernel's
+ * pty.get_mode (64), spawn_ex (17), wait_ex (19), fd.ctl (18). Layouts come from the kernel's
  * public headers (kernel/include/core/nx_pty.h, nx_proc.h, nx_file.h).
  * Every wrapper returns the kernel result unchanged (>= 0, or -errno).
  *
@@ -25,6 +25,7 @@
 #define SYS_WAIT_EX_NR      19
 #define SYS_PTY_OPEN_NR     60
 #define SYS_PTY_SET_SIZE_NR 61
+#define SYS_PTY_GET_MODE_NR 64
 
 static inline int nx_pty_open(int32_t fds[2], uint32_t flags) {
     return (int)syscall2(SYS_PTY_OPEN_NR, (int64_t)fds, (int64_t)flags);
@@ -32,6 +33,11 @@ static inline int nx_pty_open(int32_t fds[2], uint32_t flags) {
 
 static inline int nx_pty_set_size(int fd, const nx_pty_size_t *size) {
     return (int)syscall2(SYS_PTY_SET_SIZE_NR, (int64_t)fd, (int64_t)size);
+}
+
+/* NX_PTY_* mode bits, or -errno */
+static inline int64_t nx_pty_get_mode(int fd) {
+    return syscall1(SYS_PTY_GET_MODE_NR, (int64_t)fd);
 }
 
 static inline int nx_spawn_ex(const nx_spawn_args_t *args) {

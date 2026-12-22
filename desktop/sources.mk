@@ -84,7 +84,7 @@ AREA_WINDOWS_SRC  = shell/stage.c shell/overview.c shell/switcher.c
 # the desktop keeps the launcher (path_view_open_at, SHELL_OPEN handling).
 AREA_PATH_SRC     = lib/nxpath_relay.c shell/files_launcher.c shell/desktop_items.c
 
-AREA_SHELL_SRC    = shell/views/shell_view.c
+AREA_SHELL_SRC    = shell/views/shell_view.c lib/nxterm.c
 
 # Notes (the text editor) runs as its own process (desktop/viewhost/notes);
 # the desktop keeps notes_view_open_file in shell/files_launcher.c.
