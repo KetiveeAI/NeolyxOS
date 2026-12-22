@@ -7,7 +7,9 @@
 #                   that neither it nor nxlibc defines (lists them)
 #   make clean
 #
-# Sources: every .c under src/core, src/formats, src/codecs and src/convert.
+# Sources: every .c under src/core, src/formats, src/codecs, src/codecs/h264
+# and src/convert. The H.264 decoder (src/codecs/h264, NXVIDEO_HAVE_H264) is
+# part of both builds; `make H264=0` leaves it out.
 #
 # Copyright (c) 2025-2026 KetiveeAI
 # SPDX-License-Identifier: MIT
@@ -23,12 +25,19 @@ NM      ?= nm
 
 BUILD := $(NXVIDEO_DIR)/build
 
+H264 ?= 1
+
 SRCS := $(wildcard $(NXVIDEO_DIR)/src/core/*.c $(NXVIDEO_DIR)/src/formats/*.c \
                   $(NXVIDEO_DIR)/src/codecs/*.c $(NXVIDEO_DIR)/src/convert/*.c)
 HDRS := $(wildcard $(NXVIDEO_DIR)/include/nxvideo/*.h $(NXVIDEO_DIR)/src/*.h \
-                   $(NXVIDEO_DIR)/src/*/*.h)
+                   $(NXVIDEO_DIR)/src/*/*.h $(NXVIDEO_DIR)/src/codecs/h264/*.h)
 
 INCLUDES := -I$(NXVIDEO_DIR)/include -I$(NXVIDEO_DIR)/src
+
+ifeq ($(H264),1)
+SRCS     += $(wildcard $(NXVIDEO_DIR)/src/codecs/h264/*.c)
+INCLUDES += -DNXVIDEO_HAVE_H264
+endif
 WARN     := -Wall -Wextra -Werror
 
 # Host: ordinary hosted C11 with stdio (the FILE reader is built).

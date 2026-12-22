@@ -1,4 +1,4 @@
-# nxvideodemo - plays a built-in Motion JPEG clip in a window (NXVideo + libnxwindow)
+# nxvideodemo - plays a built-in Motion JPEG clip and an H.264 clip in a window (NXVideo + libnxwindow)
 #
 # Links nxlibc, libnxwindow and libnxvideo (nxvideo/, `make -C nxvideo neolyx`).
 # clip.avi is turned into clip_data.h with xxd at build time; make_clip.sh
@@ -41,7 +41,10 @@ nxvideo:
 clip_data.h: clip.avi
 	xxd -i clip.avi > $@.tmp && mv $@.tmp $@
 
-nxvideodemo.o: nxvideodemo.c clip_data.h
+clip_h264_data.h: clip_h264.mp4
+	xxd -i clip_h264.mp4 > $@.tmp && mv $@.tmp $@
+
+nxvideodemo.o: nxvideodemo.c clip_data.h clip_h264_data.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(TARGET): $(OBJS) libc nxwindow nxvideo
@@ -49,4 +52,4 @@ $(TARGET): $(OBJS) libc nxwindow nxvideo
 	@echo "Built: $(TARGET)"
 
 clean:
-	rm -f $(OBJS) $(TARGET) clip_data.h clip_data.h.tmp
+	rm -f $(OBJS) $(TARGET) clip_data.h clip_data.h.tmp clip_h264_data.h clip_h264_data.h.tmp
