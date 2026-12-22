@@ -30,10 +30,18 @@ static int g_checks, g_failed;
 static char   g_file[NXACCT_FILE_MAX * 2];
 static size_t g_file_len;
 static int    g_exists, g_read_error;
+static char   g_bak[NXACCT_FILE_MAX * 2];       /* the backup copy */
+static size_t g_bak_len;
+static int    g_bak_exists;
 static char   g_log[65536];
 
 int nxsec_file_read(const char *path, void *buf, size_t cap, size_t *len) {
     *len = 0;
+    if (strcmp(path, NXACCT_BACKUP_PATH) == 0 && g_bak_exists && g_bak_len <= cap) {
+        memcpy(buf, g_bak, g_bak_len);
+        *len = g_bak_len;
+        return NXSEC_IO_OK;
+    }
     if (strcmp(path, NXACCT_PATH) != 0 || !g_exists) return NXSEC_IO_NOT_FOUND;
     if (g_read_error) return NXSEC_IO_ERROR;
     if (g_file_len > cap) return NXSEC_IO_TOO_LARGE;
@@ -42,8 +50,13 @@ int nxsec_file_read(const char *path, void *buf, size_t cap, size_t *len) {
     return NXSEC_IO_OK;
 }
 int nxsec_file_write(const char *path, const void *buf, size_t len) {
-    (void)path;
     if (len >= sizeof(g_file)) return NXSEC_IO_ERROR;
+    if (strcmp(path, NXACCT_BACKUP_PATH) == 0) {
+        memcpy(g_bak, buf, len);
+        g_bak_len = len;
+        g_bak_exists = 1;
+        return NXSEC_IO_OK;
+    }
     memcpy(g_file, buf, len);
     g_file[len] = '\0';
     g_file_len = len;
@@ -68,7 +81,7 @@ static uint64_t tick(void) { return g_now++; }
 static const char *PW = "Neolyx-Beta7";
 
 static void make_account(const char *pw) {
-    g_exists = g_read_error = 0;
+    g_exists = g_read_error = g_bak_exists = 0;
     g_file_len = 0;
     nxpw_policy_t p;
     nxpw_policy_defaults(&p);
@@ -214,7 +227,7 @@ static void test_checking(void) {
     CHECK(!run(&lf) && lf.failures == 1);
 }
 
-/* Missing, unreadable and corrupt stores never unlock. */
+/* Missing, unreadable and corrupt stores never unlock without a good backup. */
 static void test_bad_stores(void) {
     lf_t lf;
     for (int when = 0; when < 2; when++) {              /* before the lock; before the check */
@@ -223,6 +236,7 @@ static void test_bad_stores(void) {
             lf_init(&lf);
             if (when) CHECK(lf_lock(&lf) == 0);
             else { CHECK(lf_lock(&lf) == 0); CHECK(attempt(&lf, PW)); }
+            g_bak_exists = 0;
             char keep[sizeof(g_file)];
             size_t keep_len = g_file_len;
             memcpy(keep, g_file, sizeof(keep));
@@ -258,15 +272,55 @@ static void test_bad_stores(void) {
     /* another account's file must not open this session */
     make_account(PW);
     locked(&lf);
-    g_exists = 0;
+    g_exists = g_bak_exists = 0;
     CHECK(nxacct_create_first("mallory", "M", "Other-Pass9", 11, "", entropy) == NXACCT_OK);
     CHECK(!attempt(&lf, "Other-Pass9"));
     CHECK(lf.state == LF_ENTRY && strcmp(lf.acct.name, "asha") == 0);
 
     /* no account at all: nothing could unlock it, so it does not lock */
-    g_exists = 0;
+    g_exists = g_bak_exists = 0;
     lf_init(&lf);
     CHECK(lf_lock(&lf) == -1 && lf.state == LF_OPEN);
+}
+
+/* A bad main file with a good backup: the password is still asked for, only
+ * the right one opens, and it repairs the main file. */
+static void test_backup(void) {
+    lf_t lf;
+    for (int when = 0; when < 3; when++) {      /* before the lock; before the check; at boot */
+        for (int bad = 0; bad < 3; bad++) {
+            make_account(PW);
+            char keep[sizeof(g_file)];
+            size_t keep_len = g_file_len;
+            memcpy(keep, g_file, sizeof(keep));
+            if (when == 1) locked(&lf);
+            if (bad == 0) g_exists = 0;
+            if (bad == 1) g_file[g_file_len / 2] ^= 1;
+            if (bad == 2) g_read_error = 1;
+            if (when == 0) locked(&lf);
+            if (when == 2) {
+                nxacct_info_t a;
+                int n = 0, st = nxacct_list(&a, 1, &n);
+                CHECK(lf_boot_decide(st, n, LF_MARKER_ACCOUNT) == LF_BOOT_SIGN_IN);
+                lf_boot(&lf, LF_BOOT_SIGN_IN, &a, st);
+            }
+            CHECK(lf.state == LF_ENTRY && strcmp(lf.acct.name, "asha") == 0);
+            if (when != 1) CHECK(lf.message && !lf.message_is_error);
+            lf_submit(&lf, g_now);                      /* empty */
+            CHECK(lf.state == LF_ENTRY);
+            CHECK(!attempt(&lf, "wrong") && lf.failures == 1);
+            /* a wrong password repairs nothing */
+            CHECK(bad == 0 ? !g_exists : bad == 1 ? memcmp(g_file, keep, keep_len) != 0 : g_read_error);
+            CHECK(attempt(&lf, PW));
+            if (bad != 2) CHECK(g_exists && g_file_len == keep_len && memcmp(g_file, keep, keep_len) == 0);
+        }
+    }
+    /* an account from before there was a backup gets one at the next unlock */
+    make_account(PW);
+    g_bak_exists = 0;
+    locked(&lf);
+    CHECK(!lf.message && !attempt(&lf, "wrong") && !g_bak_exists);
+    CHECK(attempt(&lf, PW) && g_bak_exists && g_bak_len == g_file_len && memcmp(g_bak, g_file, g_bak_len) == 0);
 }
 
 static lf_marker_t marker(const char *s) { return lf_marker_parse(s, strlen(s)); }
@@ -330,7 +384,7 @@ static void test_steps(void) {
  * is 600,000 hash rounds, and the groups share nothing. */
 int main(void) {
     static void (*const tests[])(void) = { test_passwords, test_charset_and_length, test_waits, test_checking,
-                                           test_bad_stores, test_boot, test_steps };
+                                           test_bad_stores, test_backup, test_boot, test_steps };
     enum { N = sizeof(tests) / sizeof(tests[0]) };
     int failed = 0;
     for (int i = 0; i < N; i++) {

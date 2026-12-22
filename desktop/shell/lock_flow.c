@@ -26,6 +26,12 @@ static void enter(lf_t *lf) {
     say(lf, 0, 0);
 }
 
+/* Ask for the password after the store was read. */
+static void enter_loaded(lf_t *lf) {
+    enter(lf);
+    if (nxacct_using_backup()) say(lf, "Using the backup of a damaged account file.", 0);
+}
+
 static void block(lf_t *lf, int status) {
     wipe_password(lf);
     lf->state = LF_BLOCKED;
@@ -66,7 +72,7 @@ int lf_lock(lf_t *lf) {
     if (lf->state != LF_OPEN) return 0;
     int rc = load_account(lf);
     if (rc == NXACCT_ERR_NOT_FOUND && !lf->acct.name[0]) return -1;
-    if (rc == NXACCT_OK) enter(lf);
+    if (rc == NXACCT_OK) enter_loaded(lf);
     else block(lf, rc);
     return 0;
 }
@@ -96,6 +102,8 @@ static int finish(lf_t *lf, int rc, uint64_t now_ms) {
     case NXACCT_OK:
         lf->failures = 0;
         lf->state = LF_OPEN;
+        /* The password was right whatever this says; it logs a failure. */
+        (void)nxacct_sync_copies();
         say(lf, 0, 0);
         return 1;
     case NXACCT_ERR_DENIED: {
@@ -130,7 +138,7 @@ void lf_submit(lf_t *lf, uint64_t now_ms) {
     if (!lf) return;
     if (lf->state == LF_BLOCKED) {
         int rc = load_account(lf);
-        if (rc == NXACCT_OK) enter(lf);
+        if (rc == NXACCT_OK) enter_loaded(lf);
         else block(lf, rc);
         return;
     }
@@ -211,7 +219,7 @@ void lf_boot(lf_t *lf, lf_boot_t what, const nxacct_info_t *acct, int store_stat
     if (what == LF_BOOT_SETUP || what == LF_BOOT_DESKTOP) return;
     if (what == LF_BOOT_SIGN_IN && acct && acct->name[0]) {
         lf->acct = *acct;
-        enter(lf);
+        enter_loaded(lf);
         return;
     }
     block(lf, store_status == NXACCT_OK ? NXACCT_ERR_NOT_FOUND : store_status);

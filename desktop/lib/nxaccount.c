@@ -35,6 +35,7 @@ typedef struct {
  * time: the desktop is single-threaded. */
 static acct_db_t g_db;
 static char      g_text[NXACCT_FILE_MAX + 1];
+static int       g_from_backup;     /* the last db_load used the backup */
 
 /* ============ Small helpers ============ */
 
@@ -339,12 +340,12 @@ static int db_parse(size_t len) {
     return NXACCT_OK;
 }
 
-/* Load the file into g_db. NXACCT_OK, NOT_FOUND, IO or CORRUPT. g_text is
+/* Load one copy into g_db. NXACCT_OK, NOT_FOUND, IO or CORRUPT. g_text is
  * wiped before return. */
-static int db_load(void) {
+static int load_file(const char *path) {
     size_t len = 0;
     db_wipe();
-    int rc = nxsec_file_read(NXACCT_PATH, g_text, NXACCT_FILE_MAX, &len);
+    int rc = nxsec_file_read(path, g_text, NXACCT_FILE_MAX, &len);
     if (rc == NXSEC_IO_NOT_FOUND) { text_wipe(); return NXACCT_ERR_NOT_FOUND; }
     if (rc == NXSEC_IO_TOO_LARGE) { text_wipe(); return NXACCT_ERR_CORRUPT; }
     if (rc != NXSEC_IO_OK) { text_wipe(); return NXACCT_ERR_IO; }
@@ -353,6 +354,33 @@ static int db_load(void) {
     text_wipe();
     if (rc != NXACCT_OK) db_wipe();
     return rc;
+}
+
+/* Load the store: the main file, or the backup when that one is no good.
+ * With no good copy the answer is the main file's status, except that a bad
+ * backup next to a missing main file is reported: there was an account, so
+ * this must not look like a new computer. */
+static int db_load(void) {
+    g_from_backup = 0;
+    int rc = load_file(NXACCT_PATH);
+    if (rc == NXACCT_OK) return rc;
+    int b = load_file(NXACCT_BACKUP_PATH);
+    if (b == NXACCT_OK && g_db.n > 0) {
+        g_from_backup = 1;
+        acct_log("WARNING: using the backup copy, account file is unusable: ", nxacct_status_str(rc));
+        return NXACCT_OK;
+    }
+    db_wipe();
+    if (b == NXACCT_OK) b = NXACCT_ERR_CORRUPT;     /* a store without accounts is never written */
+    return rc == NXACCT_ERR_NOT_FOUND ? b : rc;
+}
+
+/* Write g_db to one copy. g_text is wiped before return. */
+static int save_file(const char *path) {
+    size_t len = db_serialize();
+    int io = len ? nxsec_file_write(path, g_text, len) : NXSEC_IO_ERROR;
+    text_wipe();
+    return io == NXSEC_IO_OK ? NXACCT_OK : NXACCT_ERR_IO;
 }
 
 /* ============ Public ============ */
@@ -421,7 +449,9 @@ int nxacct_create_first(const char *name, const char *full_name,
 
     /* Read it back through the parser: what is on disk must load. */
     rc = db_load();
-    int found = rc == NXACCT_OK && g_db.n == 1 && a_streq(g_db.rec[0].info.name, name);
+    int found = rc == NXACCT_OK && !g_from_backup && g_db.n == 1 && a_streq(g_db.rec[0].info.name, name);
+    if (found && save_file(NXACCT_BACKUP_PATH) != NXACCT_OK)
+        acct_log("WARNING: no backup copy yet, cannot write ", NXACCT_BACKUP_PATH);
     db_wipe();
     if (!found) {
         acct_log("create failed: saved file does not load: ", nxacct_status_str(rc == NXACCT_OK ? NXACCT_ERR_CORRUPT : rc));
@@ -512,6 +542,46 @@ int nxacct_list(nxacct_info_t *out, int max, int *count) {
     *count = n;
     db_wipe();
     return NXACCT_OK;
+}
+
+int nxacct_using_backup(void) { return g_from_backup; }
+
+/* Load one copy and take the SHA-256 of its text, to compare the two. */
+static int copy_digest(const char *path, uint8_t *digest) {
+    int rc = load_file(path);
+    if (rc != NXACCT_OK) return rc;
+    size_t len = db_serialize();
+    if (g_db.n == 0 || len == 0) rc = NXACCT_ERR_CORRUPT;
+    else if (nxc_sha256(g_text, len, digest) != NXC_OK) rc = NXACCT_ERR_CRYPTO;
+    text_wipe();
+    return rc;
+}
+
+int nxacct_sync_copies(void) {
+    uint8_t dm[NXC_SHA256_DIGEST_LEN], db[NXC_SHA256_DIGEST_LEN];
+    int m = copy_digest(NXACCT_PATH, dm);
+    int b = copy_digest(NXACCT_BACKUP_PATH, db);
+    int same = m == NXACCT_OK && b == NXACCT_OK && nxc_ct_equal(dm, db, sizeof(dm));
+    nxc_memzero(dm, sizeof(dm));
+    nxc_memzero(db, sizeof(db));
+    int rc;
+    if (same) {
+        rc = NXACCT_OK;
+    } else if (m == NXACCT_OK) {
+        rc = load_file(NXACCT_PATH);
+        if (rc == NXACCT_OK) rc = save_file(NXACCT_BACKUP_PATH);
+        acct_log(rc == NXACCT_OK ? "backup copy written: " : "ERROR: cannot write the backup copy: ",
+                 NXACCT_BACKUP_PATH);
+    } else if (b == NXACCT_OK && (m == NXACCT_ERR_NOT_FOUND || m == NXACCT_ERR_CORRUPT)) {
+        rc = save_file(NXACCT_PATH);                /* g_db still holds the backup */
+        acct_log(rc == NXACCT_OK ? "account file repaired from the backup copy: "
+                                 : "ERROR: cannot repair the account file: ", NXACCT_PATH);
+    } else {
+        rc = m;
+        acct_log("ERROR: account file not repaired: ", nxacct_status_str(m));
+    }
+    db_wipe();
+    return rc;
 }
 
 const char *nxacct_status_str(int s) {

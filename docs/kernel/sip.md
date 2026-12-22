@@ -37,7 +37,7 @@ recursive one. The full table is `g_default_rules` in `sip.c`.
 
 `/System/Security` holds `accounts.nlc`, the account store written by the
 desktop (`desktop/lib/nxaccount.c`: names and PBKDF2-HMAC-SHA-256 password
-hashes, never passwords). Its rules:
+hashes, never passwords), and `accounts-backup.nlc`, its backup copy. Its rules:
 
 | Path | Flags |
 |------|-------|
