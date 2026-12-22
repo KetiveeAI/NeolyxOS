@@ -351,10 +351,25 @@ static inline int nx_fb_flip_rects(const void *backbuffer, const nx_fb_rect_t *r
     return (int)syscall3(SYS_FB_FLIP_RECTS, (int64_t)backbuffer, (int64_t)rects, (int64_t)count);
 }
 
-/* Set cursor position (kernel cursor compositor) */
+/* Set the pointer position and visibility (kernel cursor). Returns 0, or
+ * NX_CURSOR_SOFTWARE (nx_fb.h) once the hardware cursor nx_cursor_image
+ * set up is gone: draw your own cursor again. */
 #define SYS_CURSOR_SET 128
 static inline int nx_cursor_set(int x, int y, int visible) {
     return (int)syscall3(SYS_CURSOR_SET, (int64_t)x, (int64_t)y, (int64_t)visible);
+}
+
+/* Give the hardware cursor a picture (NXGPU G3.3, system processes only):
+ * w x h premultiplied ARGB words (each side 1..NX_CURSOR_MAX_DIM), hot spot
+ * (hx, hy) inside it. 0 = the hardware cursor shows it at the
+ * nx_cursor_set position (stop drawing your own); a negative errno
+ * (-ENODEV, or -ENOSYS on an older kernel) = keep drawing your own.
+ * pixels NULL = back to the kernel arrow. */
+#define SYS_CURSOR_IMAGE 168
+static inline int nx_cursor_image(const uint32_t *pixels, uint32_t w, uint32_t h,
+                                  uint32_t hx, uint32_t hy) {
+    return (int)syscall3(SYS_CURSOR_IMAGE, (int64_t)(uintptr_t)pixels,
+                         (int64_t)NX_CURSOR_SIZE(w, h), (int64_t)NX_CURSOR_HOT(hx, hy));
 }
 
 /* Poll for input events */

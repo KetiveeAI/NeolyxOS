@@ -158,7 +158,7 @@
 #define SYS_DEBUG_PRINT         127 /* void sys_debug_print(const char* msg) - Print to serial */
 
 /* ============ Cursor Syscalls (kernel cursor compositor) ============ */
-#define SYS_CURSOR_SET          128 /* int sys_cursor_set(int x, int y, int visible) */
+#define SYS_CURSOR_SET          128 /* int sys_cursor_set(int x, int y, int visible); 0, or NX_CURSOR_SOFTWARE (core/nx_fb.h) */
 
 /* --- S1: Window server, input and display security (129) --- */
 
@@ -200,6 +200,8 @@
 /* --- S1: Window server, input and display security (157-167) --- */
 
 /* --- S9: Platform and boot (168-175: display backend, GPU) --- */
+/* NXGPU G3.3 hardware cursor; constants in core/nx_fb.h */
+#define SYS_CURSOR_IMAGE        168 /* int sys_cursor_image(const uint32_t *pixels, uint32_t size, uint32_t hot) */
 
 /* 176-255: unallocated; ask S10 (docs/kernel/syscall-registry.md) */
 
