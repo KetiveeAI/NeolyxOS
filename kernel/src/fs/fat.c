@@ -160,42 +160,60 @@ uint32_t fat_get_next_cluster(fat_mount_t *fat, uint32_t cluster) {
 }
 
 /*
- * fat_alloc_cluster - Take the first free cluster and mark it end-of-chain
- * in every FAT copy. Returns 0 when none is free or the FAT cannot be
- * written. Reads each FAT sector once and starts at free_hint.
+ * fat_take_cluster - Take the first free cluster and mark it end-of-chain
+ * in every FAT copy. Reads each FAT sector once and starts at free_hint:
+ * every cluster below it is in use, so there is nothing to wrap around to.
+ * Returns VFS_OK with *out set, VFS_ERR_NO_SPACE when no cluster is free, or
+ * VFS_ERR_IO (logged) when a FAT sector cannot be read or written. A sector
+ * that cannot be read ends the search: its clusters are neither free nor
+ * used as far as anyone knows, and a full disk must not be reported for it.
  */
-uint32_t fat_alloc_cluster(fat_mount_t *fat) {
-    uint8_t buffer[FAT_SECTOR_SIZE];
-    if (!fat || fat->bytes_per_sector < 4 || fat->bytes_per_sector > FAT_SECTOR_SIZE) return 0;
+static int fat_take_cluster(fat_mount_t *fat, uint32_t *out) {
+    uint32_t table[FAT_SECTOR_SIZE / 4];
+    *out = 0;
+    if (!fat || fat->bytes_per_sector < 4 || fat->bytes_per_sector > FAT_SECTOR_SIZE) return VFS_ERR_INVALID;
     
     uint32_t per_sector = fat->bytes_per_sector / 4;
-    uint32_t end = fat->total_clusters + 2;
+    /* A damaged boot sector may claim more clusters than the FAT has entries */
+    uint64_t end = (uint64_t)fat->total_clusters + 2;
+    uint64_t entries = (uint64_t)fat->fat_sectors * per_sector;
+    if (end > entries) end = entries;
     uint32_t loaded = 0xFFFFFFFFu;
-    int all_read = 1;       /* a skipped sector may hold free clusters: keep the hint */
     
     uint32_t cluster = fat->free_hint < 2 ? 2 : fat->free_hint;
-    while (cluster < end) {
+    for (; cluster < end; cluster++) {
         uint32_t sector = cluster / per_sector;
         if (sector != loaded) {
-            if (fat_read_sector(fat->device, fat->fat_start + sector, buffer) != 0) {
-                all_read = 0;
-                cluster = (sector + 1) * per_sector;
-                continue;
+            if (fat_read_sector(fat->device, fat->fat_start + sector, table) != 0) {
+                serial_puts("[FAT] ERROR: cannot read the FAT to find a free cluster\n");
+                return VFS_ERR_IO;
             }
             loaded = sector;
         }
-        
-        uint32_t entry = ((uint32_t *)buffer)[cluster % per_sector] & 0x0FFFFFFF;
-        if (entry == FAT32_FREE) {
-            if (fat_set_entry(fat, cluster, 0x0FFFFFFF) != 0) return 0;
-            if (all_read) fat->free_hint = cluster + 1;
-            return cluster;
+        if ((table[cluster % per_sector] & 0x0FFFFFFF) == FAT32_FREE) {
+            if (fat_set_entry(fat, cluster, 0x0FFFFFFF) != 0) {
+                serial_puts("[FAT] ERROR: cannot mark a cluster as used\n");
+                return VFS_ERR_IO;
+            }
+            fat->free_hint = cluster + 1;
+            *out = cluster;
+            return VFS_OK;
         }
-        cluster++;
     }
     
-    if (all_read) fat->free_hint = end;
-    return 0;  /* No free clusters */
+    fat->free_hint = cluster;   /* full: the next search ends at once */
+    return VFS_ERR_NO_SPACE;
+}
+
+/*
+ * fat_alloc_cluster - Allocate a cluster, 0 on failure.
+ * Also 0 when the disk fails (logged); code that must tell an I/O error from
+ * a full disk uses fat_take_cluster().
+ */
+uint32_t fat_alloc_cluster(fat_mount_t *fat) {
+    uint32_t cluster = 0;
+    if (fat_take_cluster(fat, &cluster) != VFS_OK) return 0;
+    return cluster;
 }
 
 /* FAT sectors read at once when counting free clusters */
@@ -365,22 +383,29 @@ static int fat_set_entry(fat_mount_t *fat, uint32_t cluster, uint32_t value) {
     return 0;
 }
 
-/* Allocate a cluster, link it after @prev (0 = none) and zero it. */
-static uint32_t fat_alloc_linked(fat_mount_t *fat, uint32_t prev, uint8_t *scratch) {
-    uint32_t c = fat_alloc_cluster(fat);
-    if (c < 2) return 0;
+/*
+ * Allocate a cluster, zero it (when @scratch is given) and link it after
+ * @prev (0 = none). Returns VFS_OK with *out set, VFS_ERR_NO_SPACE when the
+ * disk is full or VFS_ERR_IO when it fails.
+ */
+static int fat_alloc_linked(fat_mount_t *fat, uint32_t prev, uint8_t *scratch, uint32_t *out) {
+    uint32_t c = 0;
+    *out = 0;
+    int rc = fat_take_cluster(fat, &c);
+    if (rc != VFS_OK) return rc;
     if (scratch) {
         fat_memset(scratch, 0, fat->bytes_per_cluster);
         if (fat_write_cluster(fat, c, scratch) != 0) {
             fat_set_entry(fat, c, FAT32_FREE);
-            return 0;
+            return VFS_ERR_IO;
         }
     }
     if (prev >= 2 && fat_set_entry(fat, prev, c) != 0) {
         fat_set_entry(fat, c, FAT32_FREE);
-        return 0;
+        return VFS_ERR_IO;
     }
-    return c;
+    *out = c;
+    return VFS_OK;
 }
 
 /* ============ Node Helpers ============ */
@@ -688,11 +713,12 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
     /* Get or allocate first cluster */
     uint32_t first_cluster = (uint32_t)(uintptr_t)node->private_data;
     if (first_cluster < 2) {
-        first_cluster = fat_alloc_linked(fat, 0, cluster_buffer);
-        if (first_cluster < 2) {
-            serial_puts("[FAT] Write error: no free clusters\n");
+        int rc = fat_alloc_linked(fat, 0, cluster_buffer, &first_cluster);
+        if (rc != VFS_OK) {
+            serial_puts(rc == VFS_ERR_NO_SPACE ? "[FAT] Write error: no free clusters\n"
+                                               : "[FAT] Write error: cannot allocate a cluster\n");
             kfree(cluster_buffer);
-            return VFS_ERR_NO_SPACE;
+            return rc;
         }
         node->private_data = (void *)(uintptr_t)first_cluster;
     }
@@ -707,8 +733,8 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
     for (uint32_t i = 0; i < skip_clusters; i++) {
         uint32_t next = 0;
         if (fat_next_cluster(fat, current_cluster, &next) != VFS_OK) { result = VFS_ERR_IO; goto out; }
-        if (next < 2) next = fat_alloc_linked(fat, current_cluster, cluster_buffer);
-        if (next < 2) { result = VFS_ERR_NO_SPACE; goto out; }
+        if (next < 2) result = fat_alloc_linked(fat, current_cluster, cluster_buffer, &next);
+        if (result != VFS_OK) goto out;
         current_cluster = next;
     }
     
@@ -735,8 +761,8 @@ static int64_t fat_vfs_write(vfs_node_t *node, const void *buffer, uint64_t offs
         if (bytes_written < size) {
             uint32_t next = 0;
             if (fat_next_cluster(fat, current_cluster, &next) != VFS_OK) { result = VFS_ERR_IO; break; }
-            if (next < 2) next = fat_alloc_linked(fat, current_cluster, cluster_buffer);
-            if (next < 2) { result = VFS_ERR_NO_SPACE; break; }
+            if (next < 2) result = fat_alloc_linked(fat, current_cluster, cluster_buffer, &next);
+            if (result != VFS_OK) break;
             current_cluster = next;
         }
     }
@@ -854,13 +880,13 @@ static int fat_grow(fat_mount_t *fat, vfs_node_t *node, uint64_t size, uint8_t *
     
     uint32_t head = 0, tail = 0;
     for (uint32_t i = have; i < need; i++) {
-        uint32_t c = fat_alloc_linked(fat, tail, scratch);
-        if (c < 2) {
-            /* There was room, so this is a disk error */
+        uint32_t c = 0;
+        rc = fat_alloc_linked(fat, tail, scratch, &c);
+        if (rc != VFS_OK) {
             if (head && fat_free_chain(fat, head) != 0) {
                 serial_puts("[FAT] Truncate: undo failed (clusters leaked)\n");
             }
-            return VFS_ERR_IO;
+            return rc;
         }
         if (!head) head = c;
         tail = c;
@@ -1076,8 +1102,8 @@ static int fat_dir_find_slots(fat_mount_t *fat, uint32_t dir_cluster, uint32_t c
         if (next < 2) {
             /* The zeroed cluster must be on the media before the chain
              * reaches it: old data would read as directory entries */
-            next = fat_alloc_linked(fat, 0, buf);
-            if (next < 2) return VFS_ERR_NO_SPACE;
+            int rc = fat_alloc_linked(fat, 0, buf, &next);
+            if (rc != VFS_OK) return rc;
             if (fat_barrier(fat) != VFS_OK || fat_set_entry(fat, cluster, next) != 0) {
                 fat_set_entry(fat, next, FAT32_FREE);
                 return VFS_ERR_IO;
@@ -1239,8 +1265,8 @@ static int fat_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type,
     uint32_t data_cluster = 0;
     if (type == VFS_DIRECTORY) {
         entry.attr = FAT_ATTR_DIRECTORY;
-        data_cluster = fat_alloc_linked(fat, 0, buf);
-        if (data_cluster < 2) { kfree(buf); return VFS_ERR_NO_SPACE; }
+        rc = fat_alloc_linked(fat, 0, buf, &data_cluster);
+        if (rc != VFS_OK) { kfree(buf); return rc; }
         /* "." and ".." entries; ".." is 0 when the parent is the root */
         fat_dirent_t *de = (fat_dirent_t *)buf;
         fat_memset(buf, 0, fat->bytes_per_cluster);

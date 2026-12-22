@@ -84,3 +84,6 @@ desktop/apps/Installer.app   bin/installer   /apps/Installer
 
 # --- S1: only system processes reach the screen, the cursor and global input ---
 tests/userland/sectest       sectest     /apps/sectest
+
+# --- FAT: a 300 KB file is written to the system disk, read back and deleted, twice ---
+tests/userland/bigwrite      bigwrite    /apps/bigwrite

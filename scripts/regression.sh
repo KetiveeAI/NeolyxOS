@@ -63,7 +63,7 @@ log() { echo "[REGRESSION] $*"; }
 # checks are done and its window is open.
 TESTS=(
     memprobe:60
-    fdtest:120 shmtest:120 ipc_test:120 fbtest:120 sectest:120 classtest:300
+    fdtest:120 bigwrite:120 shmtest:120 ipc_test:120 fbtest:120 sectest:120 classtest:300
     nettest:240 tlstest:240
     wintest:300 nxwtest:300
     nxgpudemo:300
