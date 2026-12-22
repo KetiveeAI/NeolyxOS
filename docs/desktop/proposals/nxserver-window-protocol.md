@@ -434,6 +434,15 @@ is shown in the status line.
   refusal, busy server, bad count, unterminated title, timeout, close and
   force close sent, refusal event, a stray reply dropped.
 
+## Protocol 1.3: cursor shapes and the text clipboard (implemented 2026-12-22)
+
+`WIN_SET_CURSOR` (0x0107), `CLIP_SET` (0x010A), `CLIP_GET` (0x010B),
+`CLIP_DATA` (0x0208) and `CLIP_CHANGED` (0x0209). The spec, the rules and what
+was built are in `display-security-and-protocol-1.1.md` (B1, B2 and "B1 and B2
+as implemented"). `NXW_PROTO_MINOR` is 3; a 1.3 request on an older connection
+is a violation, and older clients never get the two new events. 0x0108 and
+0x0109 stay reserved for translucent content.
+
 ## Work plan (one PR each, tested in QEMU, merged before the next)
 
 1. **Kernel:** `fb.flip_rects` (148), `nx_fb.h`, ABI 1.2, and a userland test

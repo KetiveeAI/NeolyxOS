@@ -171,8 +171,10 @@ static int read_and_compare(nxw_window_t *w, const char *want, uint32_t bytes) {
     return -NXW_ETIMEDOUT;
 }
 
+static int32_t g_x = NXW_POS_AUTO, g_y = NXW_POS_AUTO;     /* centred: the pointer starts there */
+
 static nxw_window_t *open_window(const char *title, uint32_t color) {
-    nxw_window_desc_t d = { title, 360, 240, NXW_POS_AUTO, NXW_POS_AUTO, 0 };
+    nxw_window_desc_t d = { title, 360, 240, g_x, g_y, 0 };
     nxw_window_t *w = 0;
     int r = nxw_window_create(&d, &w);
     check(r == 0 && w, "window created", r);
@@ -268,7 +270,7 @@ static void child(void) {
     if (!w) return;
     int r = nxw_window_set_cursor(w, NXW_CURSOR_POINTER);
     check(r == 0, "sets a cursor shape", r);
-    check(wait_active(1, REPLY_MS), "is the active window", g_state);
+    check(wait_active(1, REPLY_MS), "is the active window", 0);
     nxw_event_t e;
     if (g_n_changed == 0) wait_type(&e, NXW_EV_CLIP_CHANGED, REPLY_MS);
     check(g_changed == TEXT_A_BYTES, "learns the length when it becomes active", g_changed);
@@ -296,7 +298,7 @@ static void parent(void) {
     if (!w) return;
     int r = nxw_window_set_cursor(w, NXW_CURSOR_TEXT);
     check(r == 0, "sets a cursor shape", r);
-    check(wait_active(1, REPLY_MS), "is the active window", g_state);
+    check(wait_active(1, REPLY_MS), "is the active window", 0);
     refused(nxw_clipboard_set_text(w, "no", 2), NXW_OP_CLIP_SET, -NXW_EPERM, "may not copy before any key");
 
     say("ready for copy");
@@ -311,7 +313,7 @@ static void parent(void) {
     int pid = nx_spawn("/apps/cliptest", (char *const *)argv, SPAWN_WAITABLE);
     check(pid > 0, "child started", pid);
     if (pid <= 0) return;
-    check(wait_active(0, 10000), "goes to the background", g_state);
+    check(wait_active(0, 10000), "goes to the background", 0);
     r = read_and_compare(w, g_text_a, TEXT_A_BYTES);
     check(r == -NXW_EPERM, "may not read in the background", r);
     refused(nxw_clipboard_set_text(w, "evil", 4), NXW_OP_CLIP_SET, -NXW_EPERM, "may not write in the background");
@@ -319,7 +321,7 @@ static void parent(void) {
     int status = -1;
     syscall2(SYS_WAIT_NR, pid, (int64_t)(uintptr_t)&status);
     check(status == 0, "child passed", status);
-    check(wait_active(1, REPLY_MS), "is active again", g_state);
+    check(wait_active(1, REPLY_MS), "is active again", 0);
     say("ready for the second paste");
     if (!wait_ctrl_key(SC_V)) { check(0, "no second Ctrl+V came", 0); return; }
     r = read_and_compare(w, TEXT_B, TEXT_B_BYTES);
@@ -349,6 +351,8 @@ void _start(long argc, char **argv) {
     int r = nxw_connect(&info);
     check(r == 0 && info.proto_minor >= 3, "the window server speaks 1.3", r == 0 ? info.proto_minor : r);
     if (r == 0) {
+        g_x = ((int32_t)info.screen_w - 360) / 2;
+        g_y = ((int32_t)info.screen_h - 240) / 2;
         if (is_child) child();
         else parent();
         nxw_disconnect();

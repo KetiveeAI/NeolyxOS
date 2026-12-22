@@ -368,3 +368,18 @@ negotiated less than 1.2. `nxw_window_list` waits up to 2 s for its reply
 returns once sent; a refusal arrives as `NXW_EV_ERROR` with op
 `NXW_OP_WINDOW_CLOSE_OTHER`.
 
+## Addition: protocol 1.3 calls (API 1.3, 2026-12-22)
+
+```c
+int nxw_window_set_cursor(nxw_window_t *w, uint32_t shape);
+int nxw_clipboard_set_text(nxw_window_t *w, const char *text, uint32_t bytes);
+int nxw_clipboard_get_text(nxw_window_t *w);
+```
+
+All three return `-NXW_ENOTSUP` without sending anything when the server
+negotiated less than 1.3. The text asked for arrives as `NXW_EV_CLIPBOARD`: it
+is read-only, not NUL-terminated and valid until the next `nxw_poll_event` or
+`nxw_wait_event`. `NXW_EV_CLIP_CHANGED` gives the length when the clipboard
+changes or the window becomes active. The server accepts clipboard requests
+only from the active window within a second of a key or button event sent to
+it; a refusal arrives as `NXW_EV_ERROR`. Call them while handling the event.

@@ -30,7 +30,8 @@ in [Verification](#verification).
 | `thread_local` | **missing**: the link fails with a message | section 11 |
 | iostreams, `<sstream>`, `<fstream>`, `<regex>`, `<filesystem>`, `<locale>`, `<format>` | **missing** (headers compile, the compiled library parts do not exist) | section 11 |
 | Window, XRGB8888 buffer, present, resize, close, keys, pointer, wheel, focus | verified in QEMU (window, present, keys, pointer, close) | section 10 |
-| Clipboard, cursor shapes, popups, drag and drop | **missing** (protocol numbers reserved) | section 11 |
+| Text clipboard, cursor shapes | available (window protocol 1.3, 2026-12-22) | `docs/desktop/proposals/libnxwindow.md` |
+| Popups, drag and drop, other clipboard formats | **missing** | section 11 |
 | Heap | 64 MiB per process (`brk`) | section 7 |
 | `mmap`/`munmap` | approved (syscalls 11, 12), not implemented | section 7 |
 | `mprotect`, executable memory | **missing**: the JavaScript JIT must be compiled out | section 7 |
@@ -440,9 +441,10 @@ or input method yet.
 
 ### Not in the protocol yet
 
-Clipboard (message numbers `0x0208`-`0x0209` reserved), cursor shapes (the
-desktop draws one arrow), popup and menu surfaces, drag and drop,
+Popup and menu surfaces, drag and drop, clipboard formats other than text,
 translucent windows, scale factor (assume 1). Each needs a protocol proposal.
+Cursor shapes and the text clipboard are in protocol 1.3 (libnxwindow
+`nxw_window_set_cursor`, `nxw_clipboard_set_text`, `nxw_clipboard_get_text`).
 
 ## 11. What is missing
 
@@ -474,7 +476,7 @@ protocol change, which needs an `[ABI]` proposal and the owner's sign-off
 | 6 | **`mprotect`/executable memory, NX bit** | no JIT | Later item: ABI and `EFER.NXE`. Not a blocker: Zepra builds ZepraScript with the JIT off (`ZEPRA_ENABLE_JIT=0`) and the interpreter is enough for the first runs. |
 | 7 | **C99 math and `long double` math** in nxlibc (`acosh`, `asinh`, `atanh`, `expm1` exists, `erf`, `tgamma`, `fma`, `rint`, `nearbyint`, `remainder`, `nextafter`, `logb`, `*l` forms) | `std::acosh` etc. absent (JavaScript `Math` needs several) | nxlibc work on the existing extended-precision kernels; then re-run `sdk/cxx/tools/gen_have_list.sh` and drop the two `C99_MATH` lines in `c++config.h`. |
 | 8 | **Wide characters**, UTF-8 multibyte | no `std::wstring`, `wchar_t` streams | nxlibc `wchar.h` functions, then turn `_GLIBCXX_USE_WCHAR_T` back on. |
-| 9 | **Clipboard, cursor shapes, popups, Unicode text input** | copy/paste, link cursors, menus, non-ASCII typing | Window protocol proposals (S1). |
+| 9 | **Popups, Unicode text input** (clipboard and cursor shapes: done, protocol 1.3) | menus, non-ASCII typing | Window protocol proposals (S1). |
 | 10 | **Image decoders** | the OS has none for web formats (NXCanvas reads NXIB only) | Zepra brings its own decoders, built against nxlibc. |
 | 11 | **Networking, DNS, TLS** | | Network workstream (sockets exist; `net.resolve` and TLS are in progress). |
 | 12 | **Per-user directories, environment** | profile location is a convention (section 9) | A user-directory API from the desktop or the kernel. |
