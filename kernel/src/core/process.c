@@ -1373,6 +1373,9 @@ int32_t process_wait(int32_t pid, int *status) {
     if (!self || self == idle_process) return -1;
 
     uint64_t flags = irq_save();
+    /* A child that is already dead (proc.kill) wakes nobody again: make it
+     * collectable now, or the loop below would sleep forever */
+    reap_dead();
     for (;;) {
         int has_child = 0;
 
