@@ -2,3 +2,5 @@ nxvideodemo
 *.o
 clip_data.h
 clip_data.h.tmp
+clip_h264_data.h
+clip_h264_data.h.tmp

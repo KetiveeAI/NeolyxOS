@@ -89,7 +89,11 @@ nxvideo_decoder_t nxvideo_decoder_create(nxvideo_codec_t codec, const nxvideo_de
     (void)config;   /* every field is documented as ignored */
     /* Only codecs whose packets describe themselves can do without a
      * stream description. */
-    if (codec != NXVIDEO_CODEC_MJPEG) return NULL;
+    if (codec != NXVIDEO_CODEC_MJPEG
+#ifdef NXVIDEO_HAVE_H264
+        && codec != NXVIDEO_CODEC_H264      /* Annex B: parameter sets travel in the stream */
+#endif
+        ) return NULL;
     memset(&st, 0, sizeof st);
     st.type = NXVIDEO_MEDIA_VIDEO;
     st.codec = codec;

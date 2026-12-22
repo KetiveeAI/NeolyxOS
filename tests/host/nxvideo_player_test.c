@@ -172,12 +172,20 @@ static void test_api_basics(void) {
     CHECK(nxvideo_player_open_memory(p, junk, sizeof junk) == NXVIDEO_ERROR_FORMAT);
     CHECK(nxvideo_player_open_reader(p, NULL) == NXVIDEO_ERROR_INVALID);
 
-    /* H.264 has no decoder yet: refused, and the message names the codec */
-    CHECK(nxvideo_player_open(p, DATA_DIR "avi_h264.avi") == NXVIDEO_ERROR_UNSUPPORTED);
-    CHECK(strstr(nxvideo_player_last_error(p), "H.264") != NULL ||
-          strstr(nxvideo_player_last_error(p), "h264") != NULL ||
-          strstr(nxvideo_player_last_error(p), "H264") != NULL);
-    CHECK(nxvideo_player_state(p) == NXVIDEO_STATE_STOPPED);
+    if (nxvideo_has_h264()) {
+        /* built with the H.264 decoder (NXVIDEO_HAVE_H264): the file opens.
+         * Decoding it is covered by nxvideo_h264_test. */
+        CHECK(nxvideo_player_open(p, DATA_DIR "avi_h264.avi") == NXVIDEO_SUCCESS);
+        CHECK(nxvideo_player_state(p) == NXVIDEO_STATE_STOPPED);
+        nxvideo_player_close(p);
+    } else {
+        /* built without it: refused, and the message names the codec */
+        CHECK(nxvideo_player_open(p, DATA_DIR "avi_h264.avi") == NXVIDEO_ERROR_UNSUPPORTED);
+        CHECK(strstr(nxvideo_player_last_error(p), "H.264") != NULL ||
+              strstr(nxvideo_player_last_error(p), "h264") != NULL ||
+              strstr(nxvideo_player_last_error(p), "H264") != NULL);
+        CHECK(nxvideo_player_state(p) == NXVIDEO_STATE_STOPPED);
+    }
 
     CHECK(nxvideo_player_set_volume(p, -0.1f) == NXVIDEO_ERROR_INVALID);
     CHECK(nxvideo_player_set_volume(p, NAN) == NXVIDEO_ERROR_INVALID);
