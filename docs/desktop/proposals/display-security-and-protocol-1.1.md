@@ -14,9 +14,11 @@
 
 Status: **Part A (A1 to A6) approved by the project owner on 2026-12-22 and
 implemented**: owner decisions 1 (supervisor-only framebuffer mapping) and 2
-(`fb.map` returns 1 instead of an address), as written. **Part B (cursor
-shapes, clipboard, translucent content; decisions 3 and 4) has not been put
-to the owner. It is not approved and not implemented.**
+(`fb.map` returns 1 instead of an address), as written. **Part B: B1 (cursor
+shapes) and B2 (text clipboard, with decision 3: active window and recent
+input only) approved for the beta on 2026-12-22, not implemented yet. B3
+(translucent content and the opaque region, decision 4) is deferred until
+after the beta.**
 Stream: S1, window server, input and display security.
 Audited against `main` at 18512d2 (2026-11-01). Part A was audited again at
 1381f85 (2026-12-22); see "Part A as implemented". The "Why" section
@@ -385,8 +387,8 @@ After sign-off:
 
 ## Decisions for the owner
 
-Decisions 1 and 2: **approved as written, 2026-12-22**. Decisions 3 and 4 have
-not been put to the owner.
+Decisions 1, 2 and 3: **approved, 2026-12-22**. Decision 4: **deferred until
+after the beta** (2026-12-22).
 
 1. **Part A as written**, including the supervisor-only framebuffer mapping
    (memory layout). Recommended: yes. Without A1, A2 is only a speed bump,
