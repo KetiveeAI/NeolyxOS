@@ -21,7 +21,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open), #83 (Settings expanded, still in the desktop) | #92 (Text Editor and Task Manager) | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and needs proc.list/info/kill (S3 PR 5) to list and end processes; 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
 | S3 | Kernel process, file and terminal syscalls | In progress | #49, #86 | #58, #88 | mmap/munmap (11, 12) merged in #86; pipe, spawn_ex, wait_ex and PTY 60 to 65 in #88; still to do: ftruncate, fsync, statfs, then the FILEIO flag |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | #86 | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
-| S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY; next: file commands (`ls`, `cat`, `cp`), history and arrow keys |
+| S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY, with file commands (`ls cat cp mv rm mkdir rmdir`), line editing and session history (in review); next: large file writes freeze the machine (FAT free-cluster search, kernel), then tab completion and wildcards |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66 | nxhttp (`lib/nxhttp`) | Root store on the image: owner decision D5 (nxhttp takes the roots from the caller) |
 | S7 | Signed packages and app store | In progress | | packages: signing, install, Installer | Store client; flush installs with `nx_fsync` (merged in #87) |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository |
@@ -35,7 +35,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 |-----|--------|-------|
 | C library (stdio, stdlib, string, time) | S4 | In progress (2026-12-07) |
 | mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress (pipe and spawn_ex in review with the shell) |
-| Userspace shell in Terminal (PTY) | S3, S5 | In progress (pipe, spawn_ex, wait_ex, PTY 60 to 65, `/bin/nxsh` and Terminal in review) |
+| Userspace shell in Terminal (PTY) | S3, S5 | In progress (shell on a PTY merged; file commands, line editing and history in review) |
 | HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` in review (host test, `tlstest` in QEMU 2026-12-07); no root store on the image (D5) |
 | Signed packages, real store client, Store app | S7 | In progress (signed packages and installing; no store yet) |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files, Text Editor, Task Manager; Settings left) |
