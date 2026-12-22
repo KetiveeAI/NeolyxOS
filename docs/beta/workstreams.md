@@ -27,7 +27,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66, #79, #93 (`lib/nxhttp`), #95 (root certificates on the image) | | Update channel for the shipped roots; revocation checks |
 | S7 | Signed packages and app store | In progress | #78, #89, #98 (installs survive a power cut), #99 (store proposal, not approved) | | Store client: 10 owner decisions in `docs/desktop/proposals/store-client.md`, then the code |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository (checked again 2026-12-22) |
-| S9 | Platform and boot | Waiting on owner | #50, #63, #87, #90 | | D7 (RAM above 4 GB) and D8 (loader without gnu-efi). Not waiting on the owner: FAT writes that freeze the machine (ops #604), and the committed `boot/BOOTX64.EFI` is older than `boot/main.c` (ops #30) |
+| S9 | Platform and boot | In progress | #50, #63, #87, #90 | | Build D7 (RAM above 4 GB, Option A) and D8 (loader without gnu-efi), both approved by the owner 2026-12-22. Also open: FAT writes that freeze the machine (ops #604), and the committed `boot/BOOTX64.EFI` is older than `boot/main.c` (ops #30) |
 | S10 | Release, CI and integration | In progress | #51, #59, #60, #66, #85 | | Low-end and normal regression both pass on 1381f85 (`report/2026-12-22-regression.md`); next: the freeze on 2027-01-31, then the RC1 image and release notes (`docs/beta/rc1-checklist.md`) |
 | N | Networking | Waiting on owner | #43, #45, #46, #47, #79, #80 | | Beta ABI networking calls are merged and registered (#79: `sock.poll`, `net.resolve`, `random.get`); owner review of the network stack design (#80) |
 
@@ -44,8 +44,8 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Only the window server may touch the screen and global input | S1 | Done (#96, #101): framebuffer mapped for the kernel only, `fb.*`, `cursor.*`, `input.*` and `nxgame.*` refused for apps; `sectest` in QEMU on GOP and virtio-gpu, before the merge with #103 |
 | CI on every PR and a QEMU boot smoke test | S10 | Done (#60); flaky wintest crash check rewritten in #85 (ops #29) |
 | Low-end VM performance runs (1 CPU, 1 GiB) | S10 | Done: first recorded result 2026-12-22, all tests passed (`report/2026-12-22-regression.md`) |
-| RAM above 4 GB | S9 | Waiting on owner (decision D7, `docs/kernel/proposals/beta-memory-layout.md`) |
-| Bootloader without gnu-efi (from-scratch rule) | S9 | Waiting on owner (decision D8, `docs/kernel/proposals/beta-loader-without-gnu-efi.md`); `boot/Makefile` still links gnu-efi |
+| RAM above 4 GB | S9 | Not started; design approved by the owner 2026-12-22 (D7, Option A, `docs/kernel/proposals/beta-memory-layout.md`). The code its section 4 describes was never pushed and was not found in the repository, so it has to be written again |
+| Bootloader without gnu-efi (from-scratch rule) | S9 | Not started; design approved by the owner 2026-12-22 (D8, `docs/kernel/proposals/beta-loader-without-gnu-efi.md`); `boot/Makefile` still links gnu-efi |
 | Shutdown powers off and flushes files | S9 | Done in QEMU (`scripts/qemu_power_test.sh`); not tried on real hardware |
 | AHCI command timeout is reported as success (report 2026-12-02, item 1) | S9 | Done (#90): a timeout, error interrupt or ERR/DF status returns an error, is logged and resets the port; FAT, NXFS and the file syscalls return `-EIO`; ATA and NVMe fixed the same way. `ahci_cmd_test`, QEMU fault-injection run |
 | `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Done (#90): `sysinfo_t` zeroed and strings terminated; same leak fixed in `fb.info`, `fb.map` and `nxgame.get_buffer` |
@@ -67,7 +67,7 @@ later ones on 2026-12-22. States checked 2026-12-22.
 | 2026-11-15 | M1: libc core in use, crypto vectors pass, first apps out of process | Done 2026-11-10: nxlibc #61, Wycheproof vectors #57, Calculator #68 and Files #69 |
 | 2026-11-29 | M2 (alpha): shell in Terminal, HTTPS fetch, signed install from a local file | Done 2026-12-07, 8 days late: HTTPS #79 and #93, shell #88, signed install #89 |
 | 2026-12-06 | Feature freeze (first date) | Missed: not declared; moved to 2027-01-31 |
-| 2026-12-28 | Owner decisions in `docs/beta/rc1-checklist.md` | In progress: dates and scope decided 2026-12-22; the rest are open |
+| 2026-12-28 | Owner decisions in `docs/beta/rc1-checklist.md` | In progress: dates, scope, D7 and D8 decided 2026-12-22; the rest are open |
 | 2027-01-31 | Feature freeze (bug fixes only after this) | Not started; was 2026-12-06 |
 | 2027-02-14 | RC1 image | Not started; was 2026-12-20 |
 | 2027-02-21 | RC2 image, owner go/no-go | Not started; was 2026-12-27 |
@@ -90,7 +90,7 @@ The beta waits for:
 USB (S8) is not in this beta. Cursor shapes and the text clipboard, approved
 for the beta on 2026-12-22, go in only if they are merged by the freeze.
 
-Choosing this scope does not approve the designs. D7, D8 and the store's
+The owner approved the D7 and D8 designs later on 2026-12-22. The store's
 10 decisions (#99) still need the owner's answers before that work can start.
 
 The freeze date is a planning target, not a forecast: nobody has estimated the

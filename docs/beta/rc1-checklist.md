@@ -42,8 +42,8 @@ decision), **Unknown** (not verified).
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
 | 21 | The store client and Store app work | Open | Not on `main`; proposal in #99, waiting for decision 11 | S7 |
 | 22 | Settings runs as its own process | Open | Still inside the desktop process on `main` | S2 |
-| 23 | RAM above 4 GB is safe to use | Open | Waiting for decision 3 (D7) | S9 |
-| 24 | The loader builds without gnu-efi | Open | `boot/Makefile` still links gnu-efi; waiting for decision 4 (D8) | S9 |
+| 23 | RAM above 4 GB is safe to use | Open | Not started; D7 approved 2026-12-22, Option A | S9 |
+| 24 | The loader builds without gnu-efi | Open | `boot/Makefile` still links gnu-efi; D8 approved 2026-12-22, not started | S9 |
 
 ## 2. Owner decisions still open
 
@@ -51,8 +51,8 @@ decision), **Unknown** (not verified).
 |---|----------|----------------|-------------------------------------|
 | 1 | Milestone dates and scope: **decided 2026-12-22**, option B in `docs/beta/workstreams.md` (freeze 2027-01-31, RC1 2027-02-14, RC2 2027-02-21, beta 2027-02-25) | Nothing now | Answered |
 | 2 | Display security: **decided 2026-12-22** for Part A, cursor shapes and text clipboard; translucent windows wait until after the beta. #96 and #101 are merged | Nothing now | Answered |
-| 3 | D7: RAM above 4 GB (`docs/kernel/proposals/beta-memory-layout.md`) | Safe use of machines with more than about 3 GB. The page allocator can hand out memory the kernel has not mapped, and the kernel then stops | In scope for this beta, so the freeze slips or the owner drops it and the beta states a memory limit |
-| 4 | D8: loader without gnu-efi (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | The from-scratch rule, and building the loader on this machine | In scope for this beta, so the freeze slips or the owner drops it and RC1 uses the gnu-efi loader built by CI |
+| 3 | D7: RAM above 4 GB: **decided 2026-12-22**, Option A (`docs/kernel/proposals/beta-memory-layout.md`) | Nothing now; the work is item 23. Until then the page allocator can hand out memory the kernel has not mapped, and the kernel then stops | Answered |
+| 4 | D8: loader without gnu-efi: **decided 2026-12-22**, as proposed (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | Nothing now; the work is item 24 | Answered |
 | 5 | USB keyboard, mouse and boot stick (S8, paused; due about 2026-12-01) | Use on PCs without PS/2 input, and starting from a stick with a working disk | The beta is for VMs only |
 | 6 | Who may read files under `/System` (SIP read policy, ops #184) | Today any app can read them, except `/System/Security` | The beta ships that way and must say so |
 | 7 | Where the signing key backup goes (ops #218) | Item 18 | The key stays a single copy |

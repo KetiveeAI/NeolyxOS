@@ -1,9 +1,9 @@
 # Proposal: use RAM above 4 GB (memory layout for the beta, S9)
 
-Status: **proposal.** No kernel code changes with this document. It asks
-for owner decision D7 and is part of the Beta ABI batch (D2, 2026-11-06).
-Option A is implemented and tested on the S9 branch, held back until D7 is
-decided (section 4). Stream: S9 of
+Status: **approved by the owner on 2026-12-22 (D7): Option A.** Not on `main`
+yet. The implementation described in section 4 was never pushed, and it was
+not found in the repository on 2026-12-22. The dates below are the original
+ones. Part of the Beta ABI batch (D2, 2026-11-06). Stream: S9 of
 `/mnt/project-files/beta-plan/parallel-workstreams.md`.
 Checked against: `main` at c1b2f63 (PR #49), plus PR #50 (PCI 64-bit BARs).
 
