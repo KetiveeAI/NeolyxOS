@@ -80,4 +80,37 @@ uint8_t *virtio_gpu_display_target(uint32_t *pitch_out);
  */
 int virtio_gpu_display_flush(const virtio_gpu_bbox_t *damage);
 
+/* ============ Hardware cursor (G3.3) ============ */
+
+/** virtio_gpu_cursor_active - 1 while a cursor picture is defined on the
+ * active virtio display (0 after a fallback). */
+int virtio_gpu_cursor_active(void);
+
+/**
+ * virtio_gpu_cursor_define - Make @img the hardware cursor.
+ * @img:    CURSOR_HW_DIM x CURSOR_HW_DIM straight-alpha 0xAARRGGBB words
+ *          (core/cursor_image.h); copied, so it may be reused at once
+ * @hot_x, @hot_y: hot spot inside the picture (below CURSOR_HW_DIM)
+ * @x, @y:  pointer position (clamped to the screen)
+ * @visible: show it now (1) or keep it hidden (0)
+ *
+ * Needs the display to be active (the first call creates the 64 x 64 cursor
+ * resource and its backing). Copies the picture, TRANSFER_TO_HOST_2D on the
+ * control queue, then UPDATE_CURSOR on the cursor queue, each awaited with
+ * the 100 ms bound. Returns VIRTIO_OK, VIRTIO_E_INVAL (not active, bad
+ * argument; nothing sent) or a negative code after a device failure: then
+ * the display has fallen back to the GOP framebuffer, as for a failed flush.
+ */
+int virtio_gpu_cursor_define(const uint32_t *img, uint32_t hot_x, uint32_t hot_y,
+                             int32_t x, int32_t y, int visible);
+
+/**
+ * virtio_gpu_cursor_move - Move, show or hide the defined cursor.
+ * Sends UPDATE_CURSOR when @visible changed, MOVE_CURSOR when only the
+ * (clamped) position changed, and nothing when neither did. Returns
+ * VIRTIO_OK, VIRTIO_E_INVAL when no cursor is defined, or a negative code
+ * after a device failure (fallen back, as above).
+ */
+int virtio_gpu_cursor_move(int32_t x, int32_t y, int visible);
+
 #endif /* NEOLYX_VIRTIO_GPU_H */

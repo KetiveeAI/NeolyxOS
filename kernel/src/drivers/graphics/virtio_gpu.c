@@ -1,5 +1,6 @@
 /*
- * NeolyxOS virtio-gpu driver (NXGPU phases G3.1 probe, G3.2 2D display)
+ * NeolyxOS virtio-gpu driver (NXGPU phases G3.1 probe, G3.2 2D display,
+ * G3.3 hardware cursor)
  *
  * See include/drivers/virtio_gpu.h and
  * docs/desktop/proposals/virtio-gpu-display.md. Off unless the loader found
@@ -22,6 +23,7 @@
 #include <stdint.h>
 #include "drivers/virtio_gpu.h"
 #include "drivers/virtio_pci.h"
+#include "core/cursor_image.h"
 #include "mm/pmm.h"
 
 extern void serial_puts(const char *s);
@@ -37,11 +39,19 @@ extern uint32_t g_framebuffer_pitch;
 #define VGPU_CMD_TIMEOUT_MS   100u
 #define VGPU_QUEUE_WANTED     16u
 
-/* Request at the start of the buffer page, response at RESP_OFF */
+/* Control queue: request at the start of the buffer page, response at
+ * RESP_OFF. Cursor queue: its own request and response slots, so a cursor
+ * command never overwrites a control request. */
 #define VGPU_REQ_OFF          0u
 #define VGPU_RESP_OFF         1024u
+#define VGPU_CUR_REQ_OFF      2048u
+#define VGPU_CUR_RESP_OFF     3072u
+#define VGPU_CUR_RESP_CAP     64u
 
 #define VGPU_RESOURCE_ID      1u
+#define VGPU_CURSOR_RES_ID    2u
+#define VGPU_CURSOR_BYTES     (CURSOR_HW_PIXELS * 4u)
+#define VGPU_CURSOR_PAGES     ((VGPU_CURSOR_BYTES + VIRTQ_PAGE_SIZE - 1u) / VIRTQ_PAGE_SIZE)
 #define VGPU_SCANOUT          0u
 #define VGPU_IDENTITY_LIMIT   0x100000000ull
 
@@ -76,6 +86,16 @@ typedef struct {
     uint64_t           flushes;
     uint64_t           flush_us_total;
     uint64_t           flush_us_max;
+    /* G3.3 hardware cursor */
+    uint64_t           cursor_backing;  /* CURSOR_HW_DIM square, B8G8R8A8 */
+    int                cursor_created;  /* resource 2 exists with its backing */
+    int                cursor_no_mem;   /* backing allocation failed: never retried */
+    int                cursor_defined;  /* a picture was sent with UPDATE_CURSOR */
+    int                cursor_shown;
+    uint32_t           cursor_x, cursor_y, cursor_hot_x, cursor_hot_y;
+    uint64_t           cursor_moves;
+    uint64_t           cursor_us_total;
+    uint64_t           cursor_us_max;
 } vgpu_t;
 
 static vgpu_t g;    /* one device; probe runs once at boot */
@@ -90,14 +110,18 @@ static void vgpu_teardown(vgpu_t *p) {
     p->active = 0;
     p->ready = 0;
     p->dead = 1;
+    p->cursor_defined = 0;
+    p->cursor_shown = 0;
     if (!p->vd.opened) return;
     if (virtio_pci_reset(&p->vd) == VIRTIO_OK) {
         if (p->ctrl.page)   pmm_free_pages(p->ctrl.page, 1);
         if (p->cursor.page) pmm_free_pages(p->cursor.page, 1);
         if (p->buf_page)    pmm_free_pages(p->buf_page, 1);
         if (p->backing)     pmm_free_pages(p->backing, (size_t)p->backing_pages);
-        p->ctrl.page = p->cursor.page = p->buf_page = p->backing = 0;
+        if (p->cursor_backing) pmm_free_pages(p->cursor_backing, VGPU_CURSOR_PAGES);
+        p->ctrl.page = p->cursor.page = p->buf_page = p->backing = p->cursor_backing = 0;
         p->backing_pages = 0;
+        p->cursor_created = 0;
         virtio_pci_close(&p->vd);
         serial_puts(TAG "device reset, pages freed\n");
         return;
@@ -303,8 +327,8 @@ uint8_t *virtio_gpu_display_target(uint32_t *pitch_out) {
 }
 
 /*
- * Copy the backing store (the last complete frame, cursor included) to the
- * GOP framebuffer, so the screen is right the moment virtio is switched
+ * Copy the backing store (the last complete frame; the cursor too unless
+ * it was the hardware cursor) to the GOP framebuffer, so the screen is right the moment virtio is switched
  * off, whatever the caller passed. Only reads the backing store, which the
  * device also only reads, so it is safe before the reset.
  */
@@ -380,6 +404,193 @@ int virtio_gpu_display_flush(const virtio_gpu_bbox_t *damage) {
     if (g.flushes == 1 || g.flushes == 10 || g.flushes == 100 || g.flushes == 1000 ||
         g.flushes % 10000 == 0) {
         vgpu_log_stats();
+    }
+    return VIRTIO_OK;
+}
+
+/* ============ Hardware cursor (G3.3) ============ */
+
+/*
+ * Send the cursor request already encoded at VGPU_CUR_REQ_OFF on the
+ * cursor queue and wait for the device to take it. The cursor queue has no
+ * status answer (QEMU returns the buffer with 0 bytes written), so only
+ * the completion and its length (checked by virtq_poll) are validated.
+ */
+static int vgpu_cursor_cmd(vgpu_t *p, uint32_t req_len, uint64_t *us_out) {
+    if (req_len == 0) return VIRTIO_E_INVAL;
+    int rc = virtq_submit(&p->cursor.vq, p->buf_page + VGPU_CUR_REQ_OFF, req_len,
+                          p->buf_page + VGPU_CUR_RESP_OFF, VGPU_CUR_RESP_CAP);
+    if (rc != VIRTIO_OK) return rc;
+    virtio_pci_notify(&p->vd, &p->cursor);
+    uint32_t got = 0;
+    return virtio_pci_wait(&p->vd, &p->cursor, VGPU_CMD_TIMEOUT_MS, &got, us_out);
+}
+
+/* Log a cursor failure and fall back to the GOP framebuffer */
+static int vgpu_cursor_fail(vgpu_t *p, const char *what, int rc) {
+    serial_puts(TAG "ERROR: cursor ");
+    serial_puts(what);
+    serial_puts(": ");
+    serial_puts(vgpu_errstr(rc));
+    serial_puts("; falling back to the GOP framebuffer for the rest of this boot\n");
+    vgpu_fall_back(p);
+    return rc < 0 ? rc : VIRTIO_E_DEVICE;
+}
+
+/* Clamp a pointer position to the screen */
+static uint32_t vgpu_clamp(int32_t v, uint32_t size) {
+    if (v < 0 || size == 0) return 0;
+    return (uint32_t)v >= size ? size - 1u : (uint32_t)v;
+}
+
+/* First use: the 64 x 64 B8G8R8A8 resource and its zeroed backing */
+static int vgpu_cursor_create(vgpu_t *p, const char **what) {
+    uint8_t *req = (uint8_t *)(uintptr_t)p->buf_page + VGPU_REQ_OFF;
+    const uint32_t cap = VGPU_RESP_OFF - VGPU_REQ_OFF;
+    *what = "RESOURCE_CREATE_2D";
+    int rc = vgpu_cmd_nodata(p, virtio_gpu_encode_resource_create_2d_format(
+                                    req, cap, VGPU_CURSOR_RES_ID, VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM,
+                                    CURSOR_HW_DIM, CURSOR_HW_DIM),
+                             1, 0);
+    if (rc != VIRTIO_OK) return rc;
+
+    /* No memory is not a device fault: the display stays, the caller keeps
+     * the software cursor (the device never saw these pages) */
+    *what = "backing";
+    uint64_t pg = pmm_alloc_pages(VGPU_CURSOR_PAGES);
+    if (pg == 0) return VIRTIO_E_NOMEM;
+    if (pg + VGPU_CURSOR_PAGES * VIRTQ_PAGE_SIZE > VGPU_IDENTITY_LIMIT) {
+        pmm_free_pages(pg, VGPU_CURSOR_PAGES);
+        *what = "backing outside the identity map";
+        return VIRTIO_E_NOMEM;
+    }
+    p->cursor_backing = pg;
+    uint8_t *b = (uint8_t *)(uintptr_t)p->cursor_backing;
+    for (uint32_t i = 0; i < VGPU_CURSOR_PAGES * VIRTQ_PAGE_SIZE; i++) b[i] = 0;
+
+    *what = "RESOURCE_ATTACH_BACKING";
+    rc = vgpu_cmd_nodata(p, virtio_gpu_encode_attach_backing(req, cap, VGPU_CURSOR_RES_ID, p->cursor_backing,
+                                                             VGPU_CURSOR_PAGES * VIRTQ_PAGE_SIZE,
+                                                             CURSOR_HW_DIM, CURSOR_HW_DIM),
+                         1, 0);
+    if (rc != VIRTIO_OK) return rc;
+    p->cursor_created = 1;
+    serial_puts(TAG "cursor resource ");
+    virtio_log_dec(VGPU_CURSOR_RES_ID);
+    serial_puts(": 64x64 B8G8R8A8, backing at ");
+    virtio_log_hex(p->cursor_backing, 16);
+    serial_puts("\n");
+    return VIRTIO_OK;
+}
+
+int virtio_gpu_cursor_active(void) {
+    return g.active && g.cursor_defined;
+}
+
+int virtio_gpu_cursor_define(const uint32_t *img, uint32_t hot_x, uint32_t hot_y,
+                             int32_t x, int32_t y, int visible) {
+    if (!g.active || !img || hot_x >= CURSOR_HW_DIM || hot_y >= CURSOR_HW_DIM) return VIRTIO_E_INVAL;
+    vgpu_t *p = &g;
+    if (p->cursor_no_mem) return VIRTIO_E_NOMEM;
+    const char *what = "setup";
+    int rc;
+    if (!p->cursor_created && (rc = vgpu_cursor_create(p, &what)) != VIRTIO_OK) {
+        if (rc == VIRTIO_E_NOMEM && p->cursor_backing == 0) {
+            serial_puts(TAG "cursor ");
+            serial_puts(what);
+            serial_puts(": out of memory; display stays, cursor stays in software\n");
+            p->cursor_no_mem = 1;   /* resource 2 exists now: a retry would be refused */
+            return rc;
+        }
+        return vgpu_cursor_fail(p, what, rc);
+    }
+
+    /* The device only reads the backing during TRANSFER_TO_HOST_2D, which
+     * is not in flight now (one request at a time, each awaited) */
+    uint32_t *dst = (uint32_t *)(uintptr_t)p->cursor_backing;
+    for (uint32_t i = 0; i < CURSOR_HW_PIXELS; i++) dst[i] = img[i];
+
+    uint8_t *req = (uint8_t *)(uintptr_t)p->buf_page + VGPU_REQ_OFF;
+    const virtio_gpu_rect_t all = {0, 0, CURSOR_HW_DIM, CURSOR_HW_DIM};
+    rc = vgpu_cmd_nodata(p, virtio_gpu_encode_transfer_to_host_2d(req, VGPU_RESP_OFF - VGPU_REQ_OFF,
+                                                                 VGPU_CURSOR_RES_ID, &all,
+                                                                 CURSOR_HW_DIM, CURSOR_HW_DIM),
+                         1, 0);
+    if (rc != VIRTIO_OK) return vgpu_cursor_fail(p, "TRANSFER_TO_HOST_2D", rc);
+
+    uint32_t cx = vgpu_clamp(x, p->width), cy = vgpu_clamp(y, p->height);
+    uint8_t *creq = (uint8_t *)(uintptr_t)p->buf_page + VGPU_CUR_REQ_OFF;
+    uint64_t us = 0;
+    rc = vgpu_cursor_cmd(p, virtio_gpu_encode_cursor(creq, VGPU_CUR_RESP_OFF - VGPU_CUR_REQ_OFF,
+                                                     VIRTIO_GPU_CMD_UPDATE_CURSOR, VGPU_SCANOUT, cx, cy,
+                                                     visible ? VGPU_CURSOR_RES_ID : 0u, hot_x, hot_y),
+                         &us);
+    if (rc != VIRTIO_OK) return vgpu_cursor_fail(p, "UPDATE_CURSOR", rc);
+
+    p->cursor_defined = 1;
+    p->cursor_shown = visible ? 1 : 0;
+    p->cursor_x = cx;
+    p->cursor_y = cy;
+    p->cursor_hot_x = hot_x;
+    p->cursor_hot_y = hot_y;
+    serial_puts(TAG "cursor picture defined, hot spot ");
+    virtio_log_dec(hot_x);
+    serial_puts(",");
+    virtio_log_dec(hot_y);
+    serial_puts(visible ? ", shown" : ", hidden");
+    serial_puts(", UPDATE_CURSOR ");
+    virtio_log_dec(us);
+    serial_puts(" us\n");
+    return VIRTIO_OK;
+}
+
+static void vgpu_log_cursor_stats(void) {
+    serial_puts(TAG "cursor move ");
+    virtio_log_dec(g.cursor_moves);
+    serial_puts(": average ");
+    virtio_log_dec(g.cursor_us_total / g.cursor_moves);
+    serial_puts(" us, max ");
+    virtio_log_dec(g.cursor_us_max);
+    serial_puts(" us; frame flushes so far ");
+    virtio_log_dec(g.flushes);
+    serial_puts("\n");
+}
+
+int virtio_gpu_cursor_move(int32_t x, int32_t y, int visible) {
+    if (!g.active || !g.cursor_defined) return VIRTIO_E_INVAL;
+    vgpu_t *p = &g;
+    uint32_t cx = vgpu_clamp(x, p->width), cy = vgpu_clamp(y, p->height);
+    int show = visible ? 1 : 0;
+    uint32_t type;
+    if (show != p->cursor_shown) {
+        type = VIRTIO_GPU_CMD_UPDATE_CURSOR;    /* QEMU loads the picture again on show */
+    } else if (show && (cx != p->cursor_x || cy != p->cursor_y)) {
+        type = VIRTIO_GPU_CMD_MOVE_CURSOR;
+    } else {
+        return VIRTIO_OK;                       /* nothing changed on screen */
+    }
+
+    uint8_t *creq = (uint8_t *)(uintptr_t)p->buf_page + VGPU_CUR_REQ_OFF;
+    uint64_t us = 0;
+    int rc = vgpu_cursor_cmd(p, virtio_gpu_encode_cursor(creq, VGPU_CUR_RESP_OFF - VGPU_CUR_REQ_OFF,
+                                                         type, VGPU_SCANOUT, cx, cy,
+                                                         show ? VGPU_CURSOR_RES_ID : 0u,
+                                                         p->cursor_hot_x, p->cursor_hot_y),
+                             &us);
+    if (rc != VIRTIO_OK) {
+        return vgpu_cursor_fail(p, type == VIRTIO_GPU_CMD_MOVE_CURSOR ? "MOVE_CURSOR" : "UPDATE_CURSOR", rc);
+    }
+    p->cursor_shown = show;
+    p->cursor_x = cx;
+    p->cursor_y = cy;
+    if (type == VIRTIO_GPU_CMD_MOVE_CURSOR) {
+        p->cursor_moves++;
+        p->cursor_us_total += us;
+        if (us > p->cursor_us_max) p->cursor_us_max = us;
+        if (p->cursor_moves == 1 || p->cursor_moves == 10 || p->cursor_moves == 100 ||
+            p->cursor_moves == 1000 || p->cursor_moves % 10000 == 0) {
+            vgpu_log_cursor_stats();
+        }
     }
     return VIRTIO_OK;
 }

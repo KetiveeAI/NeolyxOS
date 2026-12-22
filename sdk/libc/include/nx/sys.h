@@ -142,6 +142,7 @@ extern "C" {
 #define NXSYS_MEM_PRESSURE_OPEN  154
 #define NXSYS_MEM_PRESSURE_READ  155
 #define NXSYS_MEM_STATS          156
+#define NXSYS_CURSOR_IMAGE       168    /* NXGPU G3.3, system processes only */
 
 /* ============ ABI query (0) ============ */
 
@@ -427,6 +428,16 @@ typedef struct {
 
 #define NXSYS_FB_RECTS_MAX 64
 
+/* cursor.image (168): a width x height picture of premultiplied 0xAARRGGBB
+ * words for the hardware cursor; 0 = it shows it (stop drawing your own),
+ * -ENODEV or -ENOSYS = no hardware cursor. pixels NULL = back to the
+ * kernel arrow. cursor.set then returns NXSYS_CURSOR_SOFTWARE once that
+ * hardware cursor is gone (draw your own again). */
+#define NXSYS_CURSOR_MAX_DIM     64u
+#define NXSYS_CURSOR_SIZE(w, h)  ((uint32_t)(w) | ((uint32_t)(h) << 16))
+#define NXSYS_CURSOR_HOT(x, y)   ((uint32_t)(x) | ((uint32_t)(y) << 16))
+#define NXSYS_CURSOR_SOFTWARE    1
+
 long nxsys_fb_map(nxsys_fb_info_t *info);        /* address of the framebuffer */
 long nxsys_fb_info(nxsys_fb_info_t *info);
 long nxsys_fb_flip(const void *backbuffer);
@@ -499,6 +510,7 @@ long nxsys_chan_send(nxsys_handle_t h, const nxsys_chan_msg_t *msg);
 long nxsys_chan_recv(nxsys_handle_t h, nxsys_chan_msg_t *msg);
 long nxsys_obj_wait(nxsys_wait_item_t *items, uint32_t count, uint64_t timeout_ms);
 long nxsys_fb_flip_rects(const void *backbuffer, const nxsys_fb_rect_t *rects, uint32_t count);
+long nxsys_cursor_image(const uint32_t *pixels, uint32_t size, uint32_t hot);
 long nxsys_handle_dup(nxsys_handle_t h, uint32_t rights);
 long nxsys_port_listen(const char *name, uint32_t flags);
 long nxsys_port_connect(const char *name, uint32_t flags);

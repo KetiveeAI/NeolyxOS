@@ -2,10 +2,15 @@
 
 Status: **approved by the project owner (PR #72, 2026-11-29). G3.1 (probe)
 and G3.2 (2D display with GOP fallback) are implemented; see "G3.1 as built"
-and "G3.2 as built" at the end. G3.3 and G3.4 are not started.**
+and "G3.2 as built" at the end. G3.3 (hardware cursor) was amended on
+2026-12-22, when the owner chose to add one syscall, `cursor.image` (168),
+and is implemented; see "G3.3 amendment" and "G3.3 as built". G3.4 is not
+started.**
 It touches the kernel, the display path
-and the boot sequence, which `CLAUDE.md` lists as "ask before acting". The
-design adds **no syscall and changes no syscall number or signature**.
+and the boot sequence, which `CLAUDE.md` lists as "ask before acting".
+G3.1 and G3.2 add no syscall and change no syscall number or signature;
+G3.3 adds `cursor.image` and gives `cursor.set` a return value of 1 in one
+new case (both described in "G3.3 amendment").
 Parent plan: [nxgpu-architecture.md](nxgpu-architecture.md), phase G3.
 Audited against `main` at 5824072 (2026-11-29). Everything marked *measured*
 was run on 2026-11-29 with the QEMU on this machine; everything marked
@@ -99,7 +104,13 @@ mechanism is switched on** (see rollout):
 built-in arrow as a 64x64 cursor resource (`UPDATE_CURSOR`, with the hot spot),
 and each later call sends `MOVE_CURSOR`. `fb.flip` then no longer draws the
 cursor into the frame. The CPU cost of moving the pointer drops to one tiny
-command. No ABI change.
+command.
+
+*Amended 2026-12-22:* the desktop hides the kernel arrow and draws its own
+anti-aliased cursor into every frame, so the plan above alone would never
+be used by the desktop. G3.3 also adds `cursor.image` (syscall 168), which
+lets the window server hand the kernel its own cursor picture. See
+"G3.3 amendment".
 
 ### 4. Timing, honestly
 
@@ -184,7 +195,7 @@ Each step ends in a pull request and is merged before the next.
 | --- | --- | --- |
 | **G3.1** | Transport and probe only: find the device, negotiate features, set up both queues, send `GET_DISPLAY_INFO`, log it, reset. No change to the display, off unless the flag file is present | Boots to the desktop as before; log shows the device, its features and the display size; without the device or the flag nothing changes; `scripts/qemu_run.sh` fdtest and wintest pass |
 | **G3.2** | 2D resource, scanout and the flip path, with the fallback | The desktop appears on the virtio head, the screen capture matches the GOP capture; `fbtest` and `nxgpudemo` pass; a forced timeout falls back to GOP and the desktop keeps working; flush latency logged |
-| **G3.3** | Cursor queue | Pointer moves with no frame copy (counted in the log); cursor image matches the fallback arrow |
+| **G3.3** | Cursor queue, and `cursor.image` (amended 2026-12-22) | Pointer moves with no frame copy (counted in the log); cursor image matches the fallback arrow; the desktop's own cursor is the hardware cursor, and after a forced fallback the desktop draws it again |
 | **G3.4** | Make it the default when the device is present (needs owner agreement after soak) | The CI image boots both ways |
 
 Host tests (`tests/host/`): the virtqueue ring logic and command encoding against
@@ -385,5 +396,154 @@ Not verified: the loader half (flag file to bit 2) end to end, as in G3.1
 checked only in the host test. Kernel text drawn on the GOP after the
 switch, such as a panic screen, does not appear on the virtio head; the VGA
 head still shows it.
+
+## G3.3 amendment (2026-12-22, owner decision)
+
+Asked whether the desktop's own cursor should use the hardware cursor, the
+owner chose a new syscall over "the desktop switches to the kernel arrow"
+and over "kernel only, as first planned". This section is the spec for it.
+
+### `cursor.image` (syscall 168, S9 block, system processes only)
+
+```c
+int cursor.image(const uint32_t *pixels, uint32_t size, uint32_t hot);
+/* size = width | height << 16, each 1..64; hot = hot_x | hot_y << 16,
+ * hot_x < width, hot_y < height. pixels: width * height words, row by row,
+ * no padding, premultiplied 0xAARRGGBB (the desktop's surface format). */
+```
+
+- Returns 0: the hardware cursor now shows this picture at the
+  `cursor.set` position, hot spot on the pointer, shown only while
+  `cursor.set`'s `visible` is 1. The caller must stop drawing its own
+  cursor into frames.
+- `-ENODEV`: no hardware cursor (virtio display off, never started or
+  already fallen back). The caller keeps drawing its own cursor. An older
+  kernel answers `-ENOSYS`, which the caller treats the same way. No ABI
+  flag is used: the answer itself tells the caller everything, and only
+  five flags are left.
+- `-EPERM` (not a system process; checked first, logged rate-limited),
+  `-EINVAL` (size or hot spot out of range, or high bits set), `-EFAULT`
+  (pixels not the caller's readable memory), `-EIO` (the device failed;
+  the display has fallen back to GOP).
+- `pixels == 0`: stop using the caller's picture; the kernel arrow is the
+  hardware cursor again. Returns 0.
+
+The kernel copies the picture (at most 16 KiB) and converts it to
+straight alpha, which the host's cursor plane takes. One picture at a
+time, for the whole system: the window server owns the pointer.
+
+### `cursor.set` (128): one new return value
+
+Unchanged for every existing caller: it stores the position and
+visibility and returns 0. New: once a `cursor.image` picture was
+accepted, if the virtio display later falls back to GOP, `cursor.set`
+returns 1 (`NX_CURSOR_SOFTWARE` in `nx_fb.h`) from then on, until the next
+successful `cursor.image`. That tells the window server to draw its own
+cursor again. A caller that never called `cursor.image` never sees 1.
+
+### Kernel behaviour
+
+- While the virtio display is active, the kernel arrow is uploaded as a
+  64x64 cursor resource the first time `cursor.set` or `fb.flip` runs, and
+  `fb.flip` stops drawing the arrow into the frame. `fb.flip` with no frame
+  (pointer moved only) then sends nothing but the cursor command.
+- `cursor.set` sends `MOVE_CURSOR` only when the position changed, and
+  `UPDATE_CURSOR` when visibility changed. The position is clamped to the
+  screen. Each command waits for the device (bounded, 100 ms) on the cursor
+  queue; a timeout falls back to GOP exactly as a failed flush does.
+- Moves, their round trips and the number of frame flushes are logged at
+  moves 1, 10, 100, 1000 and every 10000, so "the pointer moved with no frame
+  copy" can be read from the log.
+- After a fallback the kernel draws its arrow into frames again (for
+  `fb.flip` users) and `cursor.set` answers 1 to the window server.
+
+### Desktop behaviour
+
+`nxui` tries `cursor.image` once with its pre-rendered 32x32 cursor (hot
+spot 4,3). On 0 it stops drawing the cursor and calls `cursor.set` every
+tick (the kernel ignores repeats), so pointer moves damage nothing. On 1
+from `cursor.set` it hides the kernel cursor, draws its own again and
+damages the cursor box.
+
+### Not covered
+
+QEMU's `screendump` captures the scanout without the cursor plane, so the
+cursor picture is checked by a host test (the uploaded arrow equals the
+arrow the kernel draws in software, pixel for pixel; the premultiplied to
+straight conversion) and by QEMU's own trace of the cursor commands, not by
+a screen capture.
+
+## G3.3 as built (2026-12-22)
+
+Files: `kernel/src/core/nx_cursor.c` (new; `cursor.set`, `cursor.image`, the
+software arrow and the hardware cursor state, moved out of `syscall.c`),
+`kernel/include/core/nx_cursor.h` (kernel-internal), `kernel/include/core/cursor_image.h`
+(the arrow bitmap and the picture conversions, no kernel dependencies),
+cursor functions in `virtio_gpu.c` and encoders in `virtio_proto.c`,
+`cursor.image` constants in `nx_fb.h`, syscall 168 in `syscall_table.def`
+and `syscall.h`, wrappers in nxlibc (`nxsys_cursor_image`) and
+`desktop/include/nxsyscall.h` (`nx_cursor_image`), and the desktop's switch
+in `nxui.c` and `desktop_shell.c`.
+
+- **Cursor resource.** Resource 2, 64x64 `B8G8R8A8`, four pages below
+  4 GB, created on the first cursor use. A picture is copied into it, sent
+  with `TRANSFER_TO_HOST_2D` on the control queue, then `UPDATE_CURSOR` on
+  the cursor queue. The cursor queue has its own request and response slots
+  in the command page. QEMU returns cursor buffers with 0 bytes written, so
+  only the completion and its length are checked.
+- **`MOVE_CURSOR` carries the resource id.** QEMU takes visibility from it
+  on every cursor command (the spec says MOVE only uses the position), so
+  sending 0 there would hide the pointer.
+- **Failures.** A cursor command that times out or completes wrongly falls
+  back to GOP exactly as a failed flush does. Running out of memory for the
+  cursor's pages keeps the virtio display and the software cursor, and is
+  never retried (resource 2 already exists then).
+- **Premultiplied in, straight out.** `cursor.image` takes the desktop's
+  own surface format; the kernel converts it, since QEMU's cursor plane
+  takes straight alpha.
+
+Measured in QEMU 10.2 with KVM on 2026-12-22, test kernels as in G3.2
+(`VIRTIO_GPU_TEST`), with 24 pointer moves sent through the QEMU monitor
+while `ticker` ran:
+
+```
+[VIRTIO-GPU] cursor resource 2: 64x64 B8G8R8A8, backing at 0000000012756000
+[CURSOR] hardware cursor: kernel arrow; pointer moves copy no frame
+[CURSOR] cursor.image 32x32 hot 4,3 from PID 1: hardware cursor
+[NXUI] cursor: hardware cursor
+[VIRTIO-GPU] cursor move 1: average 32 us, max 32 us; frame flushes so far 1088
+[VIRTIO-GPU] cursor move 10: average 36 us, max 76 us; frame flushes so far 1315
+```
+
+QEMU's own trace (`-d trace:virtio_gpu_update_cursor`) showed the hidden
+definitions, one `update` with resource 2 when the desktop showed the
+pointer at 640,400, then one `move` per pointer move.
+
+| Gate | Result |
+| --- | --- |
+| Pointer moves with no frame copy, counted in the log | **Met in the kernel:** a move is one `MOVE_CURSOR` (32 to 76 us round trip), the cursor is never drawn into a frame, and `fb.flip` with no frame flushes nothing. **Not met by the desktop as a whole:** see below |
+| Cursor image matches the fallback arrow | Host test: the uploaded picture composited over a background equals the software arrow pixel for pixel. Not checked on screen: `screendump` leaves the cursor plane out (the virtio-head capture has no arrow, as expected) |
+| The desktop's cursor is the hardware cursor | Yes (`[NXUI] cursor: hardware cursor`, hot spot 4,3, QEMU trace) |
+| After a forced fallback the desktop draws it again | Yes: flush 300 timed out, then `[CURSOR] hardware cursor gone` and `[NXUI] cursor: hardware cursor gone; drawing it into frames again`; the GOP capture shows the desktop's own arrow at the pointer, identical to the normal image; ticker, fbtest, nxgpudemo, fdtest and wintest passed afterwards |
+| Normal image, device present (probe off) | ticker, fbtest, nxgpudemo, fdtest, wintest pass; `[NXUI] cursor: drawn into frames`; no cursor commands in the QEMU trace |
+| Forced image, device present | the same five pass |
+| Both kernels without the device | fbtest, fdtest pass; desktop draws its own cursor |
+| Host tests (`--werror`) | 39 pass; `cursor_image_test` 120 checks (nx_cursor.c against a fake driver: privilege, arguments, fallback, no retry), `virtio_proto_test` 560296 checks, libc ABI check 95 syscalls |
+
+**Why the desktop still copies frames when the pointer moves.** The
+window-protocol spec (Decision 3, approved 2026-11-01) has the desktop
+redraw the whole screen for one second (`SETTLE_MS`) after any input,
+pointer motion included, so hover effects are drawn. That rule, not the
+cursor, makes the frames: during the moves both the hardware-cursor image
+and the normal image drew 185 to 217 full frames per 300 ticks. The
+hardware cursor removes the cursor's own drawing and damage; making a bare
+pointer move draw nothing needs hover-aware damage in the desktop, which
+changes that approved spec, so it is left for the owner.
+
+Not verified: the kernel arrow shown on screen by the hardware cursor (no
+test program uses `fb.flip` with `cursor.set`; it was defined, hidden, on
+every forced boot, then replaced by the desktop's picture); a cursor-queue
+timeout in QEMU (only host-tested; it uses the same fallback as a flush);
+the loader flag path (ops #30, as before).
 
 Copyright (c) 2025-2026 KetiveeAI

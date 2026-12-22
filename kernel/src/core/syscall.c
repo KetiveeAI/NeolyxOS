@@ -18,6 +18,7 @@
 #include "core/acpi_power.h"
 #include "core/nx_power.h"
 #include "drivers/virtio_gpu.h"
+#include "core/nx_cursor.h"
 
 /* ============ External Dependencies ============ */
 
@@ -777,78 +778,8 @@ extern uint32_t g_framebuffer_width;
 extern uint32_t g_framebuffer_height;
 extern uint32_t g_framebuffer_pitch;
 
-/* ============ KERNEL CURSOR COMPOSITOR ============ */
-/* Cursor is drawn by kernel AFTER fb_flip - never overwritten by userspace */
-/* This mirrors macOS/Windows hardware cursor isolation */
-
-static volatile int32_t g_cursor_x = 100;
-static volatile int32_t g_cursor_y = 100;
-static volatile int g_cursor_visible = 1;
-
-/* High-contrast cursor bitmap (21x17) - white fill, black outline */
-static const uint8_t kernel_cursor_data[21][17] = {
-    {1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
-    {1,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
-    {1,2,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0},
-    {1,2,3,2,1,0,0,0,0,0,0,0,0,0,0,0,0},
-    {1,2,3,3,2,1,0,0,0,0,0,0,0,0,0,0,0},
-    {1,2,3,3,3,2,1,0,0,0,0,0,0,0,0,0,0},
-    {1,2,3,3,3,3,2,1,0,0,0,0,0,0,0,0,0},
-    {1,2,3,3,3,3,3,2,1,0,0,0,0,0,0,0,0},
-    {1,2,3,3,3,3,3,3,2,1,0,0,0,0,0,0,0},
-    {1,2,3,3,3,3,3,3,3,2,1,0,0,0,0,0,0},
-    {1,2,3,3,3,3,3,3,3,3,2,1,0,0,0,0,0},
-    {1,2,3,3,3,3,3,3,3,3,3,2,1,0,0,0,0},
-    {1,2,3,3,3,3,3,2,2,2,2,2,1,0,0,0,0},
-    {1,2,3,3,3,2,3,3,2,1,0,0,0,0,0,0,0},
-    {1,2,3,3,2,1,2,3,3,2,1,0,0,0,0,0,0},
-    {1,2,3,2,1,0,1,2,3,3,2,1,0,0,0,0,0},
-    {1,2,2,1,0,0,0,1,2,3,3,2,1,0,0,0,0},
-    {1,2,1,0,0,0,0,1,2,3,3,2,1,0,0,0,0},
-    {1,1,0,0,0,0,0,0,1,2,3,2,1,0,0,0,0},
-    {0,0,0,0,0,0,0,0,1,2,2,1,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0},
-};
-
-/* Draw the fallback cursor into a screen of the framebuffer's size at
- * @base with row pitch @pitch (the GOP framebuffer or the virtio backing) */
-static void kernel_draw_cursor_on(uint8_t *base, uint32_t pitch) {
-    if (!g_cursor_visible || !base) return;
-    /* NOTE: Debug prints removed - hot path (every frame) */
-    
-    uint32_t *fb = (uint32_t *)base;
-    uint32_t pitch_px = pitch / 4;
-    
-    for (int row = 0; row < 21; row++) {
-        int py = g_cursor_y + row;
-        if (py < 0 || py >= (int32_t)g_framebuffer_height) continue;
-        
-        for (int col = 0; col < 17; col++) {
-            int px = g_cursor_x + col;
-            if (px < 0 || px >= (int32_t)g_framebuffer_width) continue;
-            
-            uint8_t pix = kernel_cursor_data[row][col];
-            uint32_t color = 0;
-            switch (pix) {
-                case 1:
-                case 2: color = 0xFF000000; break;  /* BLACK outline */
-                case 3: color = 0xFFFFFFFF; break;  /* WHITE fill */
-                default: continue;
-            }
-            fb[py * pitch_px + px] = color;
-        }
-    }
-}
-
-/* Syscall: Set cursor position from userspace */
-int64_t sys_cursor_set_impl(uint64_t x, uint64_t y, uint64_t visible, uint64_t a4, uint64_t a5) {
-    (void)a4; (void)a5;
-    g_cursor_x = (int32_t)x;
-    g_cursor_y = (int32_t)y;
-    g_cursor_visible = (int)visible;
-    return 0;
-}
-/* ============ END KERNEL CURSOR COMPOSITOR ============ */
+/* The kernel cursor (cursor.set, cursor.image, the software arrow and the
+ * hardware cursor) is in core/nx_cursor.c */
 
 int64_t sys_fb_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
@@ -950,14 +881,20 @@ int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4
     
     /*
      * NXGPU G3.2: while the virtio-gpu display is active the frame goes to
-     * its backing store (pitch width * 4, the back buffer's own layout), the
-     * cursor is drawn there and the changed area (the whole screen, or only
-     * the cursor box when no frame is passed) is flushed. If the flush fails
-     * the driver copies this frame, cursor included, to the GOP framebuffer
-     * and switches itself off, so there is nothing left to do here.
+     * its backing store (pitch width * 4, the back buffer's own layout) and
+     * the changed area is flushed. G3.3: the pointer is the hardware cursor
+     * there, so no arrow is drawn into the frame, and a call with no frame
+     * (the pointer moved) flushes nothing. Without a hardware cursor the
+     * arrow is drawn into the backing store and, with no frame, only its box
+     * is flushed. If the flush fails the driver copies this frame to the GOP
+     * framebuffer and switches itself off, so there is nothing left to do.
      */
     uint32_t vpitch = 0;
     uint8_t *vt = virtio_gpu_display_target(&vpitch);
+    if (vt) {
+        nx_cursor_hw_sync();            /* may define the arrow, or fall back */
+        if (!virtio_gpu_display_active()) vt = 0;
+    }
     if (vt && g_framebuffer_width && g_framebuffer_height) {
         virtio_gpu_bbox_t damage;
         virtio_gpu_bbox_reset(&damage);
@@ -971,18 +908,15 @@ int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4
                 ((uint32_t *)vt)[bytes / 4 - 1] = ((const uint32_t *)src_ptr)[bytes / 4 - 1];
             }
             virtio_gpu_bbox_add(&damage, 0, 0, g_framebuffer_width, g_framebuffer_height);
-        } else if (g_cursor_visible) {
-            /* No frame: only the cursor area changed (clipped to the screen) */
-            int64_t x0 = g_cursor_x, y0 = g_cursor_y, x1 = x0 + 17, y1 = y0 + 21;
-            if (x0 < 0) x0 = 0;
-            if (y0 < 0) y0 = 0;
-            if (x1 > (int64_t)g_framebuffer_width) x1 = g_framebuffer_width;
-            if (y1 > (int64_t)g_framebuffer_height) y1 = g_framebuffer_height;
-            if (x0 < x1 && y0 < y1) {
-                virtio_gpu_bbox_add(&damage, (uint32_t)x0, (uint32_t)y0, (uint32_t)x1, (uint32_t)y1);
+        } else {
+            /* No frame: only the software arrow's box changed (nothing at all
+             * with the hardware cursor) */
+            uint32_t x0, y0, x1, y1;
+            if (nx_cursor_software_box(&x0, &y0, &x1, &y1)) {
+                virtio_gpu_bbox_add(&damage, x0, y0, x1, y1);
             }
         }
-        kernel_draw_cursor_on(vt, vpitch);
+        nx_cursor_draw_software(vt, vpitch);
         (void)virtio_gpu_display_flush(&damage);
         return 0;
     }
@@ -1054,7 +988,7 @@ int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4
     }
     
     /* ========== KERNEL CURSOR COMPOSITOR ========== */
-    kernel_draw_cursor_on((uint8_t *)g_framebuffer_addr, g_framebuffer_pitch);
+    nx_cursor_draw_software((uint8_t *)g_framebuffer_addr, g_framebuffer_pitch);
     /* ============================================== */
     
     return 0;
