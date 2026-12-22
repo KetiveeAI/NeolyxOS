@@ -11,6 +11,7 @@
 
 static int      g_abi_queried;
 static uint16_t g_abi_flags;
+static int      g_errno_abi = -1;       /* see __nxc_errno_abi */
 
 uint16_t nxsys_abi_flags(void) {
     if (!g_abi_queried) {
@@ -31,8 +32,22 @@ int nxsys_abi_has(uint16_t flag) {
 }
 
 /*
- * Kernels before the FILEIO flag (stream S3) are not uniform about file
- * errors (kernel/src/core/syscall.c):
+ * Does every file syscall return -errno, and does rmdir take directories
+ * only (files go to unlink)? The kernel made both changes in the same step
+ * that added dup (14) and unlink (27), before it sets the FILEIO flag (the
+ * flag waits for the whole group). So where the flag is missing, ask for
+ * dup itself: dup(-1) is -EBADF there and -ENOSYS on older kernels, and
+ * changes nothing either way.
+ */
+int __nxc_errno_abi(void) {
+    if (g_errno_abi < 0) {
+        g_errno_abi = nxsys_abi_has(NXSYS_ABI_FLAG_FILEIO) || nxsys_dup(-1) != -ENOSYS;
+    }
+    return g_errno_abi;
+}
+
+/*
+ * Kernels before that step are not uniform about file errors:
  *
  *   open, stat, chdir, getcwd, close   -errno only
  *   read, write, seek                  -EBADF (-9), -EFAULT (-14), or a
@@ -70,7 +85,7 @@ static int plain_errno(long rc) {
 
 int nxsys_file_errno(long rc, int num) {
     if (rc >= 0) return 0;
-    if (nxsys_abi_has(NXSYS_ABI_FLAG_FILEIO)) {
+    if (__nxc_errno_abi()) {
         return plain_errno(rc);         /* the kernel promises -errno */
     }
     switch (num) {

@@ -20,7 +20,7 @@
  *     desktop's headers. tests/host/libc_abi_check.c compares every size,
  *     offset, number and constant with the kernel headers.
  *
- * File syscalls on kernels without NXSYS_ABI_FLAG_FILEIO return some
+ * File syscalls on kernels older than dup and unlink (14, 27) return some
  * failures as raw VFS codes (-1 .. -12) rather than -errno. Use
  * nxsys_file_errno(rc, NXSYS_<call>) to turn any file-syscall result into
  * an errno value; the ISO C layer does this already.
@@ -260,7 +260,11 @@ long nxsys_stat(const char *path, nxsys_stat_t *st);
 /* Lists up to count entries of a directory; *nread receives how many */
 long nxsys_readdir(const char *path, nxsys_dirent_t *entries, uint32_t count, uint32_t *nread);
 long nxsys_mkdir(const char *path, uint32_t mode);
-long nxsys_rmdir(const char *path);                      /* a file or an empty directory */
+/* An empty directory (-ENOTDIR for a file). Kernels without nxsys_unlink
+ * (-ENOSYS) remove files with this call too. */
+long nxsys_rmdir(const char *path);
+long nxsys_unlink(const char *path);                     /* a file; -EISDIR for a directory */
+long nxsys_dup(int fd);                                  /* lowest free descriptor from 3 up */
 long nxsys_chdir(const char *path);
 long nxsys_getcwd(char *buf, size_t size);               /* length without the NUL */
 long nxsys_rename(const char *oldpath, const char *newpath);

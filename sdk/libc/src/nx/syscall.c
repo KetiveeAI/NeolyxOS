@@ -108,6 +108,8 @@ long nxsys_readdir(const char *path, nxsys_dirent_t *entries, uint32_t count, ui
     return sc5(NXSYS_READDIR, P(path), P(entries), (long)count, P(nread), 0);
 }
 long nxsys_mkdir(const char *path, uint32_t mode) { return sc2(NXSYS_MKDIR, P(path), (long)mode); }
+long nxsys_dup(int fd) { return sc1(NXSYS_DUP, fd); }
+long nxsys_unlink(const char *path) { return sc1(NXSYS_UNLINK, P(path)); }
 long nxsys_rmdir(const char *path) { return sc1(NXSYS_RMDIR, P(path)); }
 long nxsys_chdir(const char *path) { return sc1(NXSYS_CHDIR, P(path)); }
 long nxsys_getcwd(char *buf, size_t size) { return sc2(NXSYS_GETCWD, P(buf), (long)size); }

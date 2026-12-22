@@ -794,7 +794,19 @@ int remove(const char *path) {
         errno = EINVAL;
         return -1;
     }
-    return (int)__nxc_file_ret(nxsys_rmdir(path), NXSYS_RMDIR) < 0 ? -1 : 0;
+    /* A file, or an empty directory. Older kernels have no unlink; their
+     * rmdir removes both. */
+    int num = NXSYS_RMDIR;
+    long r = -EISDIR;
+    if (__nxc_errno_abi()) {
+        num = NXSYS_UNLINK;
+        r = nxsys_unlink(path);
+    }
+    if (r == -EISDIR) {
+        num = NXSYS_RMDIR;
+        r = nxsys_rmdir(path);
+    }
+    return (int)__nxc_file_ret(r, num) < 0 ? -1 : 0;
 }
 
 int rename(const char *oldpath, const char *newpath) {
