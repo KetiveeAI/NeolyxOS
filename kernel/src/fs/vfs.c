@@ -380,6 +380,20 @@ vfs_node_t *vfs_resolve(const char *path) {
     return node;
 }
 
+/*
+ * @node was just written or resized: bring every other open node of the
+ * same file up to date. Without this a second handle would keep the old
+ * size and, after a truncate, a cluster chain that is no longer the file's.
+ */
+static void vfs_refresh_open(const vfs_node_t *node) {
+    if (!node || node->inode == 0 || !node->ops || !node->ops->refresh) return;
+    for (int i = 0; i < VFS_MAX_OPEN_FILES; i++) {
+        vfs_node_t *o = open_files[i].node;
+        if (!o || o == node) continue;
+        if (o->mount == node->mount && o->inode == node->inode) node->ops->refresh(o, node);
+    }
+}
+
 vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
     int dummy;
     if (!err) err = &dummy;
@@ -476,9 +490,11 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
             serial_puts(path);
             serial_puts("\n");
             if (node->ops && node->ops->close) node->ops->close(node);
+            vfs_refresh_open(node);
             *err = VFS_ERR_IO;
             return NULL;
         }
+        vfs_refresh_open(node);
     }
     
     file->node = node;
@@ -545,8 +561,47 @@ int64_t vfs_write(vfs_file_t *file, const void *buffer, uint64_t size) {
             file->node->size = file->offset;
         }
     }
+    /* Also after an error: a partial write may have extended the file */
+    vfs_refresh_open(file->node);
     
     return written;
+}
+
+int vfs_truncate(vfs_file_t *file, uint64_t size) {
+    if (!file || !file->node) return VFS_ERR_INVALID;
+    if (!(file->mode & VFS_O_WRONLY)) return VFS_ERR_PERM;
+    vfs_node_t *node = file->node;
+    if (node->type != VFS_FILE) return VFS_ERR_INVALID;
+    if (!node->ops || !node->ops->truncate) return VFS_ERR_READ_ONLY;
+    
+    int rc = node->ops->truncate(node, size);
+    /* Also after an error, so no handle disagrees with the others */
+    vfs_refresh_open(node);
+    if (rc != VFS_OK) {
+        serial_puts("[VFS] Truncate failed: ");
+        serial_puts(node->name);
+        serial_puts("\n");
+    }
+    return rc;
+}
+
+int vfs_statfs(const char *path, vfs_statfs_t *out) {
+    if (!path || !out) return VFS_ERR_INVALID;
+    vfs_node_t *node = vfs_resolve(path);
+    if (!node) return VFS_ERR_NOT_FOUND;
+    vfs_mount_t *m = node->mount ? node->mount : vfs_find_mount(path);
+    if (!m || !m->root || !m->fs_type) return VFS_ERR_NOT_FOUND;
+    
+    vfs_memset(out, 0, sizeof(*out));
+    vfs_strcpy(out->fs_type, m->fs_type->name, (int)sizeof(out->fs_type));
+    vfs_strcpy(out->mount_path, m->path, (int)sizeof(out->mount_path));
+    if (m->fs_type->statfs) return m->fs_type->statfs(m, out);
+    
+    /* Drivers without the hook (ramfs, ntfs) cannot count their space;
+     * they are read-only when no file can be created or resized. */
+    out->free_blocks = VFS_FREE_UNKNOWN;
+    out->read_only = !m->root->ops || (!m->root->ops->create && !m->root->ops->truncate);
+    return VFS_OK;
 }
 
 int64_t vfs_seek(vfs_file_t *file, int64_t offset, int whence) {

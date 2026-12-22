@@ -9,8 +9,11 @@
  *
  *   1. abi.query reports NX_ABI_FLAG_RANDOM and NX_ABI_FLAG_NET;
  *      random.get rejects bad arguments and two reads differ.
- *   2. The embedded root store (the test root from gen_pki.sh plus the
- *      build host's CA bundle, if it had one) loads with nxt_roots_load.
+ *   2. The embedded test root (gen_pki.sh) loads with nxt_roots_load, and
+ *      the roots shipped on the image (NXH_ROOTS_PATH) load with
+ *      nxh_neolyx_load_roots; a buffer too small for the file fails with
+ *      an empty store. Local checks use the test root, real sites only
+ *      the shipped roots.
  *   3. Local server (tls_server.py on the host, 10.0.2.2:8443; SKIP when
  *      nothing listens): a good handshake and GET; the same server
  *      refused for the wrong host name and with an empty trust store.
@@ -330,6 +333,33 @@ static int load_roots(void) {
     return n > 0;
 }
 
+/* The roots shipped on the image: what every real program uses */
+static uint8_t g_sys_buf[NXH_ROOTS_FILE_MAX];
+static nxt_x509_cert g_sys_roots[NXH_ROOTS_MAX];
+static nxt_trust_store g_sys_store;
+
+static int load_system_roots(void) {
+    nxh_neolyx nx;
+    nxt_roots_report rep;
+    int small = nxh_neolyx_load_roots(&nx, g_sys_buf, 4096, g_sys_roots, NXH_ROOTS_MAX,
+                                      &g_sys_store, &rep);
+    verdict(small == NXH_ERR_ARG && g_sys_store.count == 0, 1);
+    out_str("shipped roots, 4 KiB buffer refused: "); out_str(nxh_err_str(small));
+    flush();
+
+    uint64_t t0 = now_ms();
+    int rc = nxh_neolyx_load_roots(&nx, g_sys_buf, sizeof(g_sys_buf), g_sys_roots, NXH_ROOTS_MAX,
+                                   &g_sys_store, &rep);
+    uint64_t dt = now_ms() - t0;
+    verdict(rc == NXH_OK && g_sys_store.count > 100 && rep.dropped == 0, 1);
+    out_str("shipped roots: "); out_str(nxh_err_str(rc)); out_str(", ");
+    out_dec((int64_t)g_sys_store.count); out_str(" loaded, "); out_dec((int64_t)rep.skipped);
+    out_str(" skipped, errno "); out_dec(nx.last_errno); out_str(", ");
+    out_dec((int64_t)dt); out_str(" ms");
+    flush();
+    return rc == NXH_OK;
+}
+
 static const uint8_t QEMU_HOST[4] = { 10, 0, 2, 2 };
 static int g_local_up;
 
@@ -377,7 +407,7 @@ static void check_site(const char *host) {
         flush();
         return;
     }
-    fetch(host, addrs[0], 443, &g_store, &res);
+    fetch(host, addrs[0], 443, &g_sys_store, &res);
     report_fetch("site", host, &res, 1);
 }
 
@@ -479,16 +509,21 @@ static void check_nxhttp(void) {
         report_http(rc == NXH_ERR_TLS && g_hresp.tls_rc == NXT_TLS_ERR_CERTIFICATE &&
                     g_hresp.tls_info.cert_error == NXT_X509_ERR_UNKNOWN_ISSUER,
                     "local untrusted root refused", rc, ms);
+        /* The shipped store must not trust the test root */
+        rc = http_get("https://10.0.2.2:8443/", &g_sys_store, 0, &ms);
+        report_http(rc == NXH_ERR_TLS && g_hresp.tls_rc == NXT_TLS_ERR_CERTIFICATE &&
+                    g_hresp.tls_info.cert_error == NXT_X509_ERR_UNKNOWN_ISSUER,
+                    "local test root refused by the shipped roots", rc, ms);
     } else {
         out_str("[TLSTEST] SKIP nxhttp local checks: no server on 10.0.2.2:8443");
         flush();
     }
 
-    rc = http_get("https://example.com/", &g_store, 1, &ms);
+    rc = http_get("https://example.com/", &g_sys_store, 1, &ms);
     report_http(rc == NXH_OK && g_hresp.status == 200 && g_sink_bytes > 0, "https://example.com/", rc, ms);
-    rc = http_get("http://example.com/", &g_store, 1, &ms);
+    rc = http_get("http://example.com/", &g_sys_store, 1, &ms);
     report_http(rc == NXH_OK && g_hresp.status == 200 && g_sink_bytes > 0, "http://example.com/", rc, ms);
-    rc = http_get("https://google.com/", &g_store, 1, &ms);
+    rc = http_get("https://google.com/", &g_sys_store, 1, &ms);
     report_http(rc == NXH_OK && g_hresp.redirects >= 1 && g_hresp.status == 200 && g_sink_bytes > 0,
                 "https://google.com/", rc, ms);
 }
@@ -498,7 +533,8 @@ void _start(void) {
     flush();
 
     check_abi_and_random();
-    if (load_roots()) {
+    int roots_ok = load_roots();
+    if (load_system_roots() && roots_ok) {
         check_local_server();
         check_site("example.com");
         check_site("www.google.com");

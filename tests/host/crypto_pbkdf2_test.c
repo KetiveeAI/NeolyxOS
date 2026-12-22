@@ -115,6 +115,23 @@ int main(int argc, char **argv) {
             CHECK(rc == NXC_OK && memcmp(alt, want, want_len) == 0, "%s via nxc_pbkdf2_sha512", k->name);
         }
 
+        /* The resumable form gives the first block, whatever the step size. */
+        size_t dl = nxc_hash_digest_len(k->alg);
+        size_t first = want_len < dl ? want_len : dl;
+        static const uint32_t steps[] = { 1, 7, 1000, 0xffffffffu };
+        for (size_t q = 0; q < sizeof(steps) / sizeof(steps[0]); q++) {
+            if (steps[q] < 1000 && k->iter > 4096) continue;
+            nxc_pbkdf2_ctx pc;
+            uint32_t left = 0;
+            rc = nxc_pbkdf2_begin(&pc, k->alg, k->pw, k->pw_len, k->salt, k->salt_len, k->iter);
+            CHECK(rc == NXC_OK, "%s begin", k->name);
+            do rc = nxc_pbkdf2_step(&pc, steps[q], &left); while (rc == NXC_OK && left);
+            memset(alt, 0, sizeof(alt));
+            CHECK(rc == NXC_OK && nxc_pbkdf2_finish(&pc, alt, first) == NXC_OK && memcmp(alt, want, first) == 0,
+                  "%s in steps of %u", k->name, steps[q]);
+            CHECK(all_zero((const uint8_t *)&pc, sizeof(pc)), "%s: finish wipes the context", k->name);
+        }
+
         /* Every shorter output is a prefix (only cheap cases). */
         if (k->iter <= 4096) {
             for (size_t n = 1; n < want_len; n += 7) {
@@ -145,6 +162,27 @@ int main(int argc, char **argv) {
     memset(out, 0xEE, sizeof(out));
     CHECK(nxc_pbkdf2_sha256("p", 1, "s", 1, NXC_PBKDF2_MAX_ITERATIONS + 1u, out, sizeof(out)) == NXC_ERR_LENGTH &&
           all_zero(out, sizeof(out)), "an iteration count above the cap is refused");
+
+    /* Resumable form: out of order or bad arguments never give a key. */
+    {
+        nxc_pbkdf2_ctx pc;
+        uint32_t left = 9;
+        memset(&pc, 0, sizeof(pc));
+        CHECK(nxc_pbkdf2_step(&pc, 1, &left) == NXC_ERR_STATE && left == 0, "step before begin is refused");
+        memset(out, 0xEE, sizeof(out));
+        CHECK(nxc_pbkdf2_finish(&pc, out, 32) == NXC_ERR_STATE && all_zero(out, 32), "finish before begin is refused");
+        CHECK(nxc_pbkdf2_begin(&pc, NXC_HASH_SHA256, "p", 1, "s", 1, 5) == NXC_OK &&
+              nxc_pbkdf2_step(&pc, 3, &left) == NXC_OK && left == 1, "steps count down");
+        memset(out, 0xEE, sizeof(out));
+        CHECK(nxc_pbkdf2_finish(&pc, out, 32) == NXC_ERR_STATE && all_zero(out, 32), "an early finish is refused");
+        CHECK(all_zero((const uint8_t *)&pc, sizeof(pc)), "an early finish wipes the context");
+        CHECK(nxc_pbkdf2_begin(&pc, NXC_HASH_SHA256, "p", 1, "s", 1, 1) == NXC_OK &&
+              nxc_pbkdf2_step(&pc, 1, &left) == NXC_OK && left == 0, "one iteration");
+        CHECK(nxc_pbkdf2_finish(&pc, out, 33) == NXC_ERR_LENGTH, "more than one block is refused");
+        CHECK(nxc_pbkdf2_begin(&pc, NXC_HASH_SHA256, "p", 1, "s", 1, 0) == NXC_ERR_ARG, "begin: zero iterations");
+        CHECK(nxc_pbkdf2_begin(&pc, NXC_HASH_NONE, "p", 1, "s", 1, 1) == NXC_ERR_ARG, "begin: unknown hash");
+        CHECK(nxc_pbkdf2_begin(NULL, NXC_HASH_SHA256, "p", 1, "s", 1, 1) == NXC_ERR_ARG, "begin: NULL context");
+    }
 
     /* Empty password and empty salt are legal inputs. */
     uint8_t e1[32], e2[32];

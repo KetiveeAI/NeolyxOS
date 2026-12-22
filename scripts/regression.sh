@@ -63,7 +63,7 @@ log() { echo "[REGRESSION] $*"; }
 # checks are done and its window is open.
 TESTS=(
     memprobe:60
-    fdtest:120 shmtest:120 ipc_test:120 fbtest:120 classtest:300
+    fdtest:120 shmtest:120 ipc_test:120 fbtest:120 sectest:120 classtest:300
     nettest:240 tlstest:240
     wintest:300 nxwtest:300
     nxgpudemo:300
@@ -79,7 +79,9 @@ TESTS=(
 # Keyboard and pointer input for tests that need it (qemu_run.sh --input).
 # cxxhello: three keys and a click in its window (centred under the
 # pointer), then a click on its close button (209,-200 from there).
+# sectest: a key and pointer movement (and back) that it must not see.
 INPUTS=(
+    "sectest:[SECTEST] polling for input:sendkey a;mouse_move 40 30;mouse_move -40 -30;sendkey b"
     "cxxhello:[CXXHELLO] ready for input:sendkey h;sendkey i;sendkey x;mouse_move 12 8;mouse_button 1;mouse_button 0;mouse_move 100 -100;mouse_move 109 -100;mouse_button 1;mouse_button 0"
 )
 

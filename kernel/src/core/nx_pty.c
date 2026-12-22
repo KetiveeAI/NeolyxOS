@@ -98,6 +98,12 @@ static uint32_t end_job(uint32_t job, int code) {
     return n;
 }
 
+uint32_t nx_pty_count(void) {
+    uint32_t n = 0;
+    for (int i = 0; i < NX_PTY_MAX; i++) if (g_ptys[i]) n++;
+    return n;
+}
+
 static void free_pty(nx_pty_t *t) {
     if (t->index >= 0 && t->index < NX_PTY_MAX && g_ptys[t->index] == t) g_ptys[t->index] = NULL;
     nx_stream_page_free(t->in_page);

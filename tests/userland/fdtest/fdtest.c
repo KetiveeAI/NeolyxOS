@@ -25,6 +25,10 @@
  *  10. Files in /tmp: create, O_EXCL, write/read, append, unlink refused
  *      while open (-EBUSY), unlink, relative names, rename.
  *  11. exec closes fds marked close-on-exec and keeps the others.
+ *  12. ftruncate: grow with zeros, shrink, bytes that were cut off do not
+ *      come back, two fds on one file agree, no space, bad fds and lengths.
+ *  13. statfs: type, sizes and mount path, free blocks follow a file's
+ *      size, bad pointers and sizes.
  *
  * Needs /apps/fdtest (this program) and a /tmp directory on the boot disk.
  *
@@ -58,11 +62,13 @@
 #define SYS_STAT        25
 #define SYS_FSTAT       26
 #define SYS_UNLINK      27
+#define SYS_FTRUNCATE   28
 #define SYS_MKDIR       31
 #define SYS_RMDIR       32
 #define SYS_CHDIR       33
 #define SYS_GETCWD      34
 #define SYS_RENAME      35
+#define SYS_STATFS      37
 #define SYS_DEBUG_PRINT 127
 
 #define SPAWN_WAITABLE  0x1
@@ -96,6 +102,9 @@
 #define ENOTDIR         20
 #define EISDIR          21
 #define EINVAL          22
+#define EFAULT          14
+#define EFBIG           27
+#define ENOSPC          28
 #define EMFILE          24
 
 #define FD_MAX          64      /* NX_FD_MAX */
@@ -114,6 +123,16 @@ typedef struct {
     uint64_t st_mtime;
     uint64_t st_ctime;
 } stat_t;
+
+/* statfs (core/nx_file.h) */
+#define STATFS_READONLY 0x1
+typedef struct {
+    uint32_t size, version, block_size, flags;
+    uint64_t total_blocks, free_blocks;
+    char fs_type[16];
+    char mount_path[64];
+} statfs_t;
+_Static_assert(sizeof(statfs_t) == 112, "nx_statfs_t v1 is 112 bytes");
 
 static const char *const SELF_PATH = "/apps/fdtest";
 static const char *const TMP_FILE = "/tmp/fdtest.txt";
@@ -491,6 +510,127 @@ static void test_tmp_files(void) {
     sc1(SYS_CHDIR, (int64_t)"/");
 }
 
+/* 1 when bytes [from, to) of the file behind fd are all v */
+static int bytes_are(int64_t fd, int64_t from, int64_t to, uint8_t v) {
+    static uint8_t buf[4096];
+    if (sc3(SYS_SEEK, fd, from, 0) != from) return 0;
+    while (from < to) {
+        int64_t want = to - from < (int64_t)sizeof(buf) ? to - from : (int64_t)sizeof(buf);
+        int64_t got = read_n(fd, buf, want);
+        if (got <= 0) return 0;
+        for (int64_t i = 0; i < got; i++) if (buf[i] != v) return 0;
+        from += got;
+    }
+    return 1;
+}
+
+static int64_t fd_size(int64_t fd) {
+    stat_t st;
+    int64_t r = sc2(SYS_FSTAT, fd, (int64_t)&st);
+    return r == 0 ? (int64_t)st.st_size : r;
+}
+
+static void test_ftruncate(void) {
+    static uint8_t block[10000];
+    for (uint32_t i = 0; i < sizeof(block); i++) block[i] = 'A';
+    sc1(SYS_UNLINK, (int64_t)TMP_FILE);
+    int64_t fd = open_path(TMP_FILE, O_RDONLY | O_WRONLY | O_CREATE | O_TRUNC);
+    check(fd >= FD_FIRST, "ftruncate: test file", fd);
+    if (fd < 0) return;
+
+    int64_t r = sc2(SYS_FTRUNCATE, fd, 5000);
+    check(r == 0 && fd_size(fd) == 5000 && bytes_are(fd, 0, 5000, 0), "ftruncate: grow an empty file, zeros", r);
+    sc3(SYS_SEEK, fd, 0, 0);
+    r = sc3(SYS_WRITE, fd, (int64_t)block, sizeof(block));
+    check(r == (int64_t)sizeof(block) && fd_size(fd) == 10000, "ftruncate: write 10000 bytes", r);
+    r = sc2(SYS_FTRUNCATE, fd, 1000);
+    check(r == 0 && fd_size(fd) == 1000, "ftruncate: shrink to 1000", fd_size(fd));
+    check(sc3(SYS_SEEK, fd, 0, 1) == 10000, "ftruncate: the offset does not move", 0);
+    uint8_t b[4];
+    r = read_n(fd, b, 4);
+    check(r == 0, "ftruncate: reading past the new end is end of file", r);
+    r = sc2(SYS_FTRUNCATE, fd, 70000);
+    check(r == 0 && fd_size(fd) == 70000, "ftruncate: grow to 70000", fd_size(fd));
+    check(bytes_are(fd, 0, 1000, 'A'), "ftruncate: the kept bytes are intact", 0);
+    check(bytes_are(fd, 1000, 70000, 0), "ftruncate: cut-off bytes do not come back", 0);
+    r = sc2(SYS_FTRUNCATE, fd, 70000);
+    check(r == 0 && fd_size(fd) == 70000, "ftruncate: same length", r);
+
+    /* A second fd on the same file sees the change, and writes through it
+     * land in the same file */
+    int64_t fd2 = open_path(TMP_FILE, O_RDONLY | O_WRONLY);
+    check(fd2 > 0 && fd_size(fd2) == 70000, "ftruncate: second fd", fd2);
+    r = sc2(SYS_FTRUNCATE, fd, 0);
+    check(r == 0 && fd_size(fd2) == 0, "ftruncate: second fd sees length 0", fd_size(fd2));
+    r = write_s(fd2, "second");
+    check(r == 6 && fd_size(fd) == 6, "ftruncate: first fd sees the second fd's write", fd_size(fd));
+    sc1(SYS_CLOSE, fd2);
+    sc1(SYS_CLOSE, fd);
+    check(stat_size(TMP_FILE) == 6, "ftruncate: length on disk", stat_size(TMP_FILE));
+
+    /* Refusals */
+    fd = open_path(TMP_FILE, O_RDONLY);
+    r = sc2(SYS_FTRUNCATE, fd, 0);
+    check((r == -EBADF || r == -EINVAL) && stat_size(TMP_FILE) == 6, "ftruncate: read-only fd refused", r);
+    sc1(SYS_CLOSE, fd);
+    r = sc2(SYS_FTRUNCATE, 50, 0);
+    check(r == -EBADF, "ftruncate: closed fd refused", r);
+    r = sc2(SYS_FTRUNCATE, -1, 0);
+    check(r == -EBADF, "ftruncate: negative fd refused", r);
+    fd = open_path(TMP_FILE, O_WRONLY);
+    r = sc2(SYS_FTRUNCATE, fd, (int64_t)0x100000000LL);
+    check(r == -EFBIG && fd_size(fd) == 6, "ftruncate: above 4 GB on FAT32 is -EFBIG", r);
+    r = sc2(SYS_FTRUNCATE, fd, -1);
+    check((r == -EFBIG || r == -EINVAL) && fd_size(fd) == 6, "ftruncate: huge length refused", r);
+    statfs_t s;
+    s.size = sizeof(s);
+    if (sc2(SYS_STATFS, (int64_t)"/tmp", (int64_t)&s) == 0) {
+        uint64_t more = (s.free_blocks + 10) * s.block_size;
+        if (more < 0xFFFFFFFFull) {
+            r = sc2(SYS_FTRUNCATE, fd, (int64_t)more);
+            check(r == -ENOSPC && fd_size(fd) == 6, "ftruncate: more than is free is -ENOSPC", r);
+        }
+    }
+    sc1(SYS_CLOSE, fd);
+    sc1(SYS_UNLINK, (int64_t)TMP_FILE);
+}
+
+static void test_statfs(void) {
+    statfs_t s, t;
+    uint8_t *raw = (uint8_t *)&s;
+    for (uint32_t i = 0; i < sizeof(s); i++) raw[i] = 0xAA;
+    s.size = sizeof(s);
+    int64_t r = sc2(SYS_STATFS, (int64_t)"/tmp", (int64_t)&s);
+    check(r == 0 && s.size == 112 && s.version == 1, "statfs: filled", r);
+    if (r != 0) return;
+    check(streq(s.fs_type, "fat32") && streq(s.mount_path, "/"), "statfs: fat32 mounted at /", 0);
+    check(s.block_size >= 512 && s.total_blocks > 0 && s.free_blocks <= s.total_blocks && !(s.flags & STATFS_READONLY),
+          "statfs: sizes", (int64_t)s.free_blocks);
+
+    int64_t fd = open_path(TMP_FILE, O_WRONLY | O_CREATE | O_TRUNC);
+    r = sc2(SYS_FTRUNCATE, fd, 100000);
+    uint64_t blocks = (100000 + s.block_size - 1) / s.block_size;
+    t.size = sizeof(t);
+    int64_t r2 = sc2(SYS_STATFS, (int64_t)TMP_FILE, (int64_t)&t);
+    check(r == 0 && r2 == 0 && t.free_blocks + blocks == s.free_blocks, "statfs: free space fell by the file's size",
+          (int64_t)(s.free_blocks - t.free_blocks));
+    sc1(SYS_CLOSE, fd);
+    sc1(SYS_UNLINK, (int64_t)TMP_FILE);
+    r = sc2(SYS_STATFS, (int64_t)"/", (int64_t)&t);
+    check(r == 0 && t.free_blocks == s.free_blocks, "statfs: and came back after unlink", (int64_t)t.free_blocks);
+
+    t.size = 40;
+    r = sc2(SYS_STATFS, (int64_t)"/", (int64_t)&t);
+    check(r == -EINVAL, "statfs: size below v1 refused", r);
+    r = sc2(SYS_STATFS, (int64_t)"/", 0x10);
+    check(r == -EFAULT, "statfs: bad buffer refused", r);
+    r = sc2(SYS_STATFS, 0, (int64_t)&s);
+    check(r == -EFAULT, "statfs: NULL path refused", r);
+    s.size = sizeof(s);
+    r = sc2(SYS_STATFS, (int64_t)"/tmp/no-such-file", (int64_t)&s);
+    check(r == -ENOENT, "statfs: missing path", r);
+}
+
 /* ============ Parent ============ */
 
 void _start(long argc, char **argv) {
@@ -567,6 +707,10 @@ void _start(long argc, char **argv) {
     /* 9-10 */
     test_cwd();
     test_tmp_files();
+
+    /* 12-13 */
+    test_ftruncate();
+    test_statfs();
 
     /* 11. exec keeps fds without close-on-exec and closes the others */
     status = run_helper(SELF_PATH, "exec1");

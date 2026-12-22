@@ -6,9 +6,9 @@ Testing is in VMs only until about 2026-12-01 (owner decision, 2026-11-01);
 no later decision about real hardware is recorded in this repository.
 **Plan:** each stream owns its own folders and its own syscall block
 (`docs/kernel/syscall-registry.md`). ABI changes go to the owner in batches.
-**Last checked:** 2026-12-22 against `main` at 057d868 (PR #94), the code,
-`docs/STATUS.md` and the nine pull requests open that evening (#95 to #103).
-#103 was merged later that evening; the test results do not cover it.
+**Last checked:** 2026-12-22 against `main` at 057d868 (PR #94), the code and
+`docs/STATUS.md`. #95 to #103 were merged later that evening and the rows below
+say so; the regression results do not cover them.
 Claims marked "not verified" were not checked. What RC1 needs, item by item: `docs/beta/rc1-checklist.md`.
 
 Each stream edits only its own row, in the same PR as the work. `State` is
@@ -19,13 +19,13 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 
 | Stream | Area | State | Merged PRs | Open PRs | Next step |
 |--------|------|-------|------------|----------|-----------|
-| S1 | Window server, input and display security | In progress | #44, #48, #55 | #96, then #101 | Part A (screen, cursor and global input for system processes only) was approved 2026-12-22 and is in review; on `main` any app can still use all of them. Then cursor shapes (B1) and text clipboard (B2) |
-| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open), #83 (Settings expanded, still in the desktop), #91 (Setup creates the account), #92 (Text Editor and Task Manager) | | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and needs proc.list/info/kill (S3 PR 5) to list and end processes; 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
-| S3 | Kernel process, file and terminal syscalls | In progress | #49, #58, #86, #88 | #100 | mmap/munmap (11, 12) merged in #86; pipe, spawn_ex, wait_ex and PTY 60 to 65 in #88; proc.*, ftruncate and statfs are in review (#100); then the rest of the FILEIO group |
+| S1 | Window server, input and display security | In progress | #44, #48, #55, #96, #101, #103 | | Part A of `docs/desktop/proposals/display-security-and-protocol-1.1.md` is merged (#96, #101): screen, cursor and global input for system processes only. Next: cursor shapes (B1) and text clipboard (B2), approved for the beta 2026-12-22; translucent content (B3) is deferred until after the beta |
+| S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open), #83 (Settings expanded, still in the desktop), #91 (Setup creates the account), #92 (Text Editor and Task Manager) | | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and lists and ends processes through proc.list/info/kill (#100); 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
+| S3 | Kernel process, file and terminal syscalls | In progress | #49, #58, #86, #88, #100 | | Every S3 number is registered and Task Manager uses proc.*; still to do before the FILEIO flag: `exec` environment and argument limits (section 4.4) and `obj.wait` on fds (4.5); nxlibc wrappers for 28, 37 and 51 to 56 |
 | S4 | nxlibc, the NeolyxOS C library | In progress | #61, #67, #86, #94 | | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
-| S5 | Shell, commands and Terminal | In progress | #88 | #102 | `/bin/nxsh` runs in each Terminal tab on a PTY; file commands, line editing and history are in review (#102) |
-| S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66, #79, #93 (`lib/nxhttp`) | #95 | Root certificates on the image are in review (#95; D5 decided 2026-12-22: the Mozilla list) |
-| S7 | Signed packages and app store | In progress | #78, #89 | #98, #99 (proposal) | Installs that survive a power cut are in review (#98); the store client needs 10 owner decisions (#99) |
+| S5 | Shell, commands and Terminal | In progress | #88, #102 | | `/bin/nxsh` runs in each Terminal tab on a PTY, with file commands (`ls cat cp mv rm mkdir rmdir`), line editing and session history; next: tab completion and wildcards |
+| S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66, #79, #93 (`lib/nxhttp`), #95 (root certificates on the image) | | Update channel for the shipped roots; revocation checks |
+| S7 | Signed packages and app store | In progress | #78, #89, #98 (installs survive a power cut), #99 (store proposal, not approved) | | Store client: 10 owner decisions in `docs/desktop/proposals/store-client.md`, then the code |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository (checked again 2026-12-22) |
 | S9 | Platform and boot | Waiting on owner | #50, #63, #87, #90 | | D7 (RAM above 4 GB) and D8 (loader without gnu-efi). Not waiting on the owner: FAT writes that freeze the machine (ops #604), and the committed `boot/BOOTX64.EFI` is older than `boot/main.c` (ops #30) |
 | S10 | Release, CI and integration | In progress | #51, #59, #60, #66, #85 | | Low-end and normal regression both pass on 1381f85 (`report/2026-12-22-regression.md`); next: the freeze on 2027-01-31, then the RC1 image and release notes (`docs/beta/rc1-checklist.md`) |
@@ -36,12 +36,12 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Gap | Stream | State |
 |-----|--------|-------|
 | C library (stdio, stdlib, string, time) | S4 | In progress: merged (#61, #67, large blocks on mmap #86, `remove()` fixed #94) |
-| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | Done (#58, #86, #88) |
-| Userspace shell in Terminal (PTY) | S3, S5 | Done (#88); file commands in review (#102) |
-| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` merged (#93); root certificates in review (#95) |
-| Signed packages, real store client, Store app | S7 | In progress: signed packages, installing and Installer merged (#89); power-cut safety in review (#98); no store client or Store app, proposal in #99 |
+| mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress: all calls are registered (#58, #86, #88, #100); `exec` environment and `obj.wait` on fds left |
+| Userspace shell in Terminal (PTY) | S3, S5 | Done (#88); file commands, line editing and history (#102) |
+| HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client and HTTP/1.1 client `lib/nxhttp` merged (#93); the Mozilla root list ships on the image (#95, `config/root-store/`); no revocation checks |
+| Signed packages, real store client, Store app | S7 | In progress: signed packages, installing and Installer (#89), power-cut safety (#98) merged; no store client or Store app, the proposal (#99) waits for the owner |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files, Text Editor, Task Manager; Settings left) |
-| Only the window server may touch the screen and global input | S1 | In review (#96, #101); approved by the owner 2026-12-22 |
+| Only the window server may touch the screen and global input | S1 | Done (#96, #101): framebuffer mapped for the kernel only, `fb.*`, `cursor.*`, `input.*` and `nxgame.*` refused for apps; `sectest` in QEMU on GOP and virtio-gpu, before the merge with #103 |
 | CI on every PR and a QEMU boot smoke test | S10 | Done (#60); flaky wintest crash check rewritten in #85 (ops #29) |
 | Low-end VM performance runs (1 CPU, 1 GiB) | S10 | Done: first recorded result 2026-12-22, all tests passed (`report/2026-12-22-regression.md`) |
 | RAM above 4 GB | S9 | Waiting on owner (decision D7, `docs/kernel/proposals/beta-memory-layout.md`) |
@@ -50,8 +50,8 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | AHCI command timeout is reported as success (report 2026-12-02, item 1) | S9 | Done (#90): a timeout, error interrupt or ERR/DF status returns an error, is logged and resets the port; FAT, NXFS and the file syscalls return `-EIO`; ATA and NVMe fixed the same way. `ahci_cmd_test`, QEMU fault-injection run |
 | `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Done (#90): `sysinfo_t` zeroed and strings terminated; same leak fixed in `fb.info`, `fb.map` and `nxgame.get_buffer` |
 | First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | Done (#91): with PBKDF2 hashes in `/System/Security`, SIP SECRET rule, Try Again on failure; QEMU-verified 2026-12-07 |
-| The lock screen and sign-in check the password | Accounts | In review (#97); `main` has no password check |
-| Writing more than a few KB to the system disk freezes the desktop (FAT cluster search; ops #604) | S9 | In progress since 2026-12-22, in its own session. Measured 2026-12-22 by the Terminal session: 8 KB of a 111 KB file in about 25 s |
+| The lock screen and sign-in check the password | Accounts | Done (#97, `docs/desktop/lock-screen.md`). Waiting on owner: whether a damaged account file gets a recovery path (today it stays locked) |
+| Writing more than a few KB to the system disk freezes the desktop (FAT cluster search; ops #604) | S9 | In progress since 2026-12-22, in its own session. Measured 2026-12-22 by the Terminal session: 8 KB of a 111 KB file in about 25 s. #100 since reads each FAT sector once per search; whether the freeze is gone is not verified |
 | USB keyboard, mouse and boot stick | S8 | Paused |
 | License text matches file headers | Owner | Waiting on owner: they do not match. 392 tracked files say `SPDX-License-Identifier: MIT`; `LICENSE` forbids redistribution |
 | Fonts that may not be redistributed are in the public repository | Owner | Waiting on owner (ops #600): 144 of the 256 files in `desktop/apps/FontManager.app/resources/fonts` carry Microsoft's "any other use is prohibited" terms |
@@ -81,7 +81,7 @@ alternative.
 
 The beta waits for:
 
-- the open pull requests #95 to #98 and #100 to #102;
+- a regression run that covers #95 to #103 (merged 2026-12-22);
 - a fix for the FAT writes that freeze the desktop (ops #604);
 - the store client and Store app (S7);
 - Settings as its own process (S2);

@@ -15,8 +15,12 @@
  *     installed one is untouched;
  *   - an update replaces the old copy; a failure half way leaves the old
  *     copy exactly as it was and no staging folder behind;
- *   - leftovers of an interrupted install are cleaned up;
+ *   - every file system call of an install fails in turn, once and for
+ *     good, and stops in turn as a crash would: the app is always whole;
+ *   - leftovers of an interrupted install are cleaned up, by the next
+ *     install and by nxinstall_recover;
  *   - every outcome is logged.
+ * Power cuts on the real FAT driver: tests/host/install_powercut_test.c.
  *
  * Copyright (c) 2025-2026 KetiveeAI
  */
@@ -32,6 +36,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <ftw.h>
+#include <dirent.h>
 #include <sys/stat.h>
 
 #include "nxpkg.h"
@@ -146,11 +151,24 @@ static int build_signed(uint16_t prog_mode, uint16_t icon_mode, const char *mani
 typedef struct {
     int fail_write_at;      /* fail the Nth write_file (1-based), 0 = never */
     int fail_rename_at;     /* fail the Nth rename, 0 = never */
+    int fail_flush_at;      /* fail the Nth flush, 0 = never */
+    int fail_op_at;         /* fail the Nth changing call of any kind, 0 = never */
+    int fail_ops;           /* how many calls from there on fail */
+    int ops;
     int writes;
     int renames;
+    int flushes;
     int logs;
     char last_log[NXINSTALL_LOG_MAX];
 } fsctx_t;
+
+/* Count a call that changes the disk; 1 when it must fail */
+static int op_fails(void *ctx) {
+    fsctx_t *f = ctx;
+    if (!f) return 0;
+    f->ops++;
+    return f->fail_op_at && f->ops >= f->fail_op_at && f->ops - f->fail_op_at < f->fail_ops;
+}
 
 static int cb_kind(void *ctx, const char *path) {
     (void)ctx;
@@ -161,18 +179,19 @@ static int cb_kind(void *ctx, const char *path) {
 }
 
 static int cb_mkdir(void *ctx, const char *path) {
-    (void)ctx;
+    if (op_fails(ctx)) return -1;
     return mkdir(path, 0755) == 0 ? 0 : -1;
 }
 
 static int cb_write(void *ctx, const char *path, const uint8_t *data, uint32_t size, int exec) {
     fsctx_t *f = ctx;
     f->writes++;
+    if (op_fails(ctx)) return -1;
     if (f->fail_write_at && f->writes == f->fail_write_at) return -1;
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, exec ? 0755 : 0644);
     if (fd < 0) return -1;
     ssize_t put = size ? write(fd, data, size) : 0;
-    int ok = (put == (ssize_t)size) && fsync(fd) == 0;
+    int ok = put == (ssize_t)size;
     if (close(fd) != 0) ok = 0;
     return ok ? 0 : -1;
 }
@@ -192,6 +211,7 @@ static long cb_read(void *ctx, const char *path, uint8_t *buf, uint32_t cap) {
 static int cb_rename(void *ctx, const char *from, const char *to) {
     fsctx_t *f = ctx;
     f->renames++;
+    if (op_fails(ctx)) return -1;
     if (f->fail_rename_at && f->renames == f->fail_rename_at) return -1;
     struct stat st;
     if (lstat(to, &st) == 0) return -1;      /* the NeolyxOS rule: target must not exist */
@@ -204,10 +224,35 @@ static int rm_one(const char *p, const struct stat *sb, int flag, struct FTW *ft
 }
 
 static int cb_remove_tree(void *ctx, const char *path) {
-    (void)ctx;
     struct stat st;
     if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
+    if (op_fails(ctx)) return -1;
     return nftw(path, rm_one, 16, FTW_DEPTH | FTW_PHYS) == 0 ? 0 : -1;
+}
+
+static int cb_flush(void *ctx, const char *path) {
+    fsctx_t *f = ctx;
+    f->flushes++;
+    if (op_fails(ctx)) return -1;
+    if (f->fail_flush_at && f->flushes == f->fail_flush_at) return -1;
+    struct stat st;
+    return lstat(path, &st) == 0 ? 0 : -1;     /* the path must exist */
+}
+
+static int cb_find(void *ctx, const char *dir, const char *prefix, uint32_t skip, char *name, uint32_t cap) {
+    (void)ctx;
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    int found = 0;
+    struct dirent *e;
+    while (!found && (e = readdir(d)) != NULL) {
+        if (strncmp(e->d_name, prefix, strlen(prefix)) != 0 || strlen(e->d_name) >= cap) continue;
+        if (skip > 0) { skip--; continue; }
+        strcpy(name, e->d_name);
+        found = 1;
+    }
+    closedir(d);
+    return found;
 }
 
 static void cb_log(void *ctx, const char *line) {
@@ -223,7 +268,8 @@ static char root[512];
 
 static void fs_reset(void) {
     memset(&fsc, 0, sizeof(fsc));
-    FS = (nxinstall_fs_t){ &fsc, cb_kind, cb_mkdir, cb_write, cb_read, cb_rename, cb_remove_tree, cb_log };
+    FS = (nxinstall_fs_t){ &fsc, cb_kind, cb_mkdir, cb_write, cb_read, cb_rename, cb_remove_tree,
+                          cb_flush, cb_find, cb_log };
 }
 
 static int path_kind(const char *rel) {
@@ -452,6 +498,199 @@ static void test_install(void) {
     CHECK(install(&r, err) == NXINSTALL_ERR_CONFLICT, "folder without a manifest is not replaced");
 }
 
+static void put_text(const char *rel, const char *text) {
+    char p[1024];
+    snprintf(p, sizeof(p), "%s/%s", root, rel);
+    FILE *f = fopen(p, "w");
+    if (f) { fputs(text, f); fclose(f); }
+}
+
+static void make_folder(const char *rel) {
+    char p[1024];
+    snprintf(p, sizeof(p), "%s/%s", root, rel);
+    mkdir(p, 0755);
+}
+
+static nxinstall_status_t recover(uint32_t *repaired, uint32_t *failed) {
+    return nxinstall_recover(root, &FS, scratch, repaired, failed);
+}
+
+/* 0 = no such app, 1 = @a, 2 = @b (every file checked by size), -1 = other */
+static int which_version(const char *a, const char *b) {
+    if (path_kind("Steps.app") == NXINSTALL_KIND_NONE) return 0;
+    if (!file_equals("Steps.app/bin/hello", prog, PROG_SIZE) ||
+        path_kind("Steps.app/README.md") != NXINSTALL_KIND_FILE ||
+        path_kind("Steps.app/resources/hello.nxi") != NXINSTALL_KIND_FILE ||
+        path_kind("Steps.app/resources/data/deep/x.dat") != NXINSTALL_KIND_FILE) return -1;
+    if (file_equals("Steps.app/manifest.npa", (const uint8_t *)a, strlen(a))) return 1;
+    if (file_equals("Steps.app/manifest.npa", (const uint8_t *)b, strlen(b))) return 2;
+    return -1;
+}
+
+/*
+ * Every changing call of an install fails in turn: only that one (a bad
+ * moment), or that one and all later ones (the disk is gone, which is also
+ * what a crash at that call leaves). First install and update.
+ */
+static void test_every_step(void) {
+    nxinstall_result_t r;
+    char err[NXAPP_ERROR_MAX];
+    char v1[1024], v2[1024], app[1024];
+    static uint8_t pkg1[sizeof(pkg_buf)], pkg2[sizeof(pkg_buf)];
+    snprintf(app, sizeof(app), "%s/Steps.app", root);
+    make_prog(prog, 2, 62, 0);
+    make_manifest("Steps", "1.0.0", "com.example.steps");
+    snprintf(v1, sizeof(v1), "%s", manifest_text);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    memcpy(pkg1, pkg_buf, sizeof(pkg1));
+    size_t len1 = pkg_len;
+    make_manifest("Steps", "2.0.0", "com.example.steps");
+    snprintf(v2, sizeof(v2), "%s", manifest_text);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+    memcpy(pkg2, pkg_buf, sizeof(pkg2));
+    size_t len2 = pkg_len;
+    int others = folder_entries();         /* apps of the earlier tests */
+
+    for (int updating = 0; updating < 2; updating++) {
+        int before = updating ? 1 : 0;
+        int steps = 1, failed_installs = 0;
+        for (int n = 1; n <= steps; n++) {
+            for (int forever = 0; forever < 2; forever++) {
+                fs_reset();
+                cb_remove_tree(NULL, app);
+                if (updating) {
+                    memcpy(pkg_buf, pkg1, sizeof(pkg1));
+                    pkg_len = len1;
+                    CHECK(install(&r, err) == NXINSTALL_OK, "old version installs");
+                }
+                memcpy(pkg_buf, pkg2, sizeof(pkg2));
+                pkg_len = len2;
+                if (n == 1 && !forever) {  /* count the calls of a whole install */
+                    fs_reset();
+                    CHECK(install(&r, err) == NXINSTALL_OK && r.changed == 1, "new version installs");
+                    steps = fsc.ops;
+                    CHECK(fsc.flushes == (updating ? 4 : 2), "every stage is flushed");
+                    cb_remove_tree(NULL, app);
+                    if (updating) {
+                        memcpy(pkg_buf, pkg1, sizeof(pkg1));
+                        pkg_len = len1;
+                        install(&r, err);
+                        memcpy(pkg_buf, pkg2, sizeof(pkg2));
+                        pkg_len = len2;
+                    }
+                }
+                fs_reset();
+                fsc.fail_op_at = n;
+                fsc.fail_ops = forever ? 1000000 : 1;
+                nxinstall_status_t st = install(&r, err);
+                int s = which_version(v1, v2);
+                if (st == NXINSTALL_OK) {
+                    CHECK(s == 2, "reported installed: the new version is there");
+                } else {
+                    failed_installs++;
+                    CHECK(st == NXINSTALL_ERR_IO && err[0] != '\0', "failure reported with a reason");
+                    if (!r.changed) CHECK(s == before, "reported unchanged: it is");
+                    if (!forever) CHECK(!r.changed && s == before, "one failure is undone");
+                }
+                CHECK(s >= 0, "never a partial bundle under the app's name");
+                /* The next start */
+                fs_reset();
+                uint32_t bad = 9;
+                CHECK(recover(NULL, &bad) == NXINSTALL_OK && bad == 0, "recovery succeeds");
+                s = which_version(v1, v2);
+                CHECK(s == before || s == 2, "old version, new version or no app after recovery");
+                CHECK(folder_entries() == others + (s ? 1 : 0), "nothing left after recovery");
+            }
+        }
+        CHECK(failed_installs > steps, "the failures were seen");
+    }
+
+    /* A flush that fails says what happened */
+    for (int n = 1; n <= 3; n++) {
+        fs_reset();
+        cb_remove_tree(NULL, app);
+        memcpy(pkg_buf, pkg1, sizeof(pkg1));
+        pkg_len = len1;
+        install(&r, err);
+        memcpy(pkg_buf, pkg2, sizeof(pkg2));
+        pkg_len = len2;
+        fs_reset();
+        fsc.fail_flush_at = n;
+        CHECK(install(&r, err) == NXINSTALL_ERR_IO, "a failed flush fails the install");
+        CHECK(strstr(err, "the disk could not save") != NULL, "a failed flush is named");
+        CHECK(!r.changed && which_version(v1, v2) == 1, "the old version is kept");
+        CHECK(folder_entries() == others + 1, "nothing left after a failed flush");
+    }
+    cb_remove_tree(NULL, app);
+}
+
+static void test_recover(void) {
+    uint32_t repaired = 9, failed = 9;
+    char mf[1024];
+    int others = folder_entries();
+    fs_reset();
+    CHECK(recover(&repaired, &failed) == NXINSTALL_OK && repaired == 0 && failed == 0, "nothing to recover");
+    CHECK(fsc.ops == 0 && fsc.logs == 0, "nothing touched when there is nothing to do");
+
+    /* Cut between the two renames: the old version comes back */
+    make_manifest("Back", "1.0.0", "com.example.back");
+    snprintf(mf, sizeof(mf), "%s", manifest_text);
+    make_folder(".previous-Back.app");
+    put_text(".previous-Back.app/manifest.npa", mf);
+    make_folder(".staging-Back.app");
+    put_text(".staging-Back.app/manifest.npa", "half");
+    /* Cut in a first install, and in removing an old copy */
+    make_folder(".staging-First.app");
+    make_folder(".staging-First.app/bin");
+    make_folder(".previous-Gone.app");
+    make_folder(".previous-Gone.app/bin");
+    /* Not the installer's: left alone */
+    make_folder(".staging-");
+    make_folder(".staging-x.app.d");
+    fs_reset();
+    CHECK(recover(&repaired, &failed) == NXINSTALL_OK && failed == 0, "recovery succeeds");
+    CHECK(repaired == 3, "three apps repaired");
+    CHECK(file_equals("Back.app/manifest.npa", (const uint8_t *)mf, strlen(mf)), "previous version put back");
+    CHECK(path_kind("First.app") == NXINSTALL_KIND_NONE && path_kind("Gone.app") == NXINSTALL_KIND_NONE, "no partial app appears");
+    CHECK(folder_entries() == others + 3, "only the foreign folders are left");
+    CHECK(strstr(fsc.last_log, "cleaned up an interrupted install") != NULL, "recovery logged");
+
+    /* A previous copy is never removed while the app itself is unreadable */
+    make_folder(".previous-Back.app");
+    put_text(".previous-Back.app/manifest.npa", mf);
+    put_text("Back.app/manifest.npa", "damaged");
+    fs_reset();
+    CHECK(recover(&repaired, &failed) == NXINSTALL_ERR_IO && failed == 1, "damaged app reported");
+    CHECK(file_equals(".previous-Back.app/manifest.npa", (const uint8_t *)mf, strlen(mf)), "its previous copy is kept");
+    /* Nor when it cannot be read itself */
+    {
+        char p[1024];
+        snprintf(p, sizeof(p), "%s/Back.app", root);
+        cb_remove_tree(NULL, p);
+    }
+    put_text(".previous-Back.app/manifest.npa", "damaged");
+    fs_reset();
+    CHECK(recover(&repaired, &failed) == NXINSTALL_ERR_IO && failed == 1, "unreadable previous copy reported");
+    CHECK(path_kind(".previous-Back.app") == NXINSTALL_KIND_DIR, "unreadable previous copy kept");
+
+    /* An app that cannot be repaired does not stop the others */
+    make_folder(".staging-A.app");
+    make_folder(".staging-B.app");
+    fs_reset();
+    fsc.fail_op_at = 1;
+    fsc.fail_ops = 1;
+    CHECK(recover(&repaired, &failed) == NXINSTALL_ERR_IO && repaired == 1 && failed == 2, "the others are repaired");
+
+    /* Arguments, and no install folder yet */
+    fs_reset();
+    CHECK(nxinstall_recover("relative", &FS, scratch, NULL, NULL) == NXINSTALL_ERR_ARG, "relative root refused");
+    CHECK(nxinstall_recover(root, NULL, scratch, NULL, NULL) == NXINSTALL_ERR_ARG, "no callbacks refused");
+    char none[1024];
+    snprintf(none, sizeof(none), "%s-none", root);
+    CHECK(strlen(none) < NXINSTALL_PATH_MAX / 2 && nxinstall_recover(none, &FS, scratch, NULL, &failed) == NXINSTALL_OK &&
+          failed == 0, "no install folder: nothing to do");
+}
+
 static void test_names_and_args(void) {
     CHECK(nxinstall_name_ok("Calculator"), "plain name ok");
     CHECK(nxinstall_name_ok("Archive Pie"), "space inside ok");
@@ -477,7 +716,7 @@ static void test_names_and_args(void) {
     CHECK(nxinstall_package(NULL, 0, root, trusted, 2, &FS, scratch, &r, err) == NXINSTALL_ERR_ARG, "no package refused");
     CHECK(nxinstall_package(pkg_buf, pkg_len, root, trusted, 2, NULL, scratch, &r, err) == NXINSTALL_ERR_ARG, "no callbacks refused");
     nxinstall_fs_t partial = FS;
-    partial.rename = NULL;
+    partial.flush = NULL;
     CHECK(nxinstall_package(pkg_buf, pkg_len, root, trusted, 2, &partial, scratch, &r, err) == NXINSTALL_ERR_ARG, "missing callback refused");
 }
 
@@ -593,6 +832,8 @@ int main(void) {
     test_program_check();
     test_check_package();
     test_install();
+    test_every_step();
+    test_recover();
     test_names_and_args();
     test_signatures();
 

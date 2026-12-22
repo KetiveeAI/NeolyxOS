@@ -3,15 +3,22 @@
  *
  * The userspace command shell that Terminal runs on a PTY. It reads lines
  * from fd 0, writes to fds 1 and 2, and starts programs with spawn_ex so
- * they share the terminal or a pipe. Line editing, echo and Ctrl-C are done
- * by the kernel's PTY line discipline, not here.
+ * they share the terminal or a pipe.
+ *
+ * On a PTY the shell edits its own line (nxsh_edit.c: arrow keys, Home, End,
+ * Delete, history): it turns off the kernel's line editing, echo and Ctrl-C
+ * (pty.set_mode) while it reads a line and turns them back on before it runs
+ * one, so programs always find the terminal as usual. History lives in
+ * memory only and is never written to disk.
  *
  *   nxsh              on a terminal: prompt, read a line, run it, repeat;
  *                     otherwise the same without banner or prompt
  *   nxsh -c 'line'    run one line and exit with its status
  *
  * Language: see nxsh_parse.h (words, quotes, $VAR, |, <, >, >>, 2>, 2>&1).
- * Built-ins: cd, pwd, echo, exit, env, export, unset, help.
+ * Built-ins: cd, pwd, echo, clear, exit, env, export, unset, help. The file
+ * commands (ls, cat, cp, mv, rm, mkdir, rmdir) are programs in /bin
+ * (tests/userland/nxfiles).
  * Programs: a name with "/" is a path (relative to the working folder);
  * other names are looked up in $PATH (default /bin:/apps).
  * Exit statuses: the program's own; 127 not found; 126 cannot run;
@@ -35,6 +42,7 @@
 #include <nx/sys.h>
 
 #include "nxsh_parse.h"
+#include "nxsh_edit.h"
 #include "nxsh_sys.h"
 
 /* ============ Limits ============ */
@@ -63,6 +71,14 @@ static int   g_warned_no_tty = 0;
 static int   g_std_open[3];            /* fds 0-2 are open in this process */
 static int   g_on_pty = 0;             /* fd 0 is a PTY slave */
 static int   g_exit_requested = 0;
+static int   g_nested = 0;             /* started from another nxsh */
+static int   g_can_edit = 0;           /* fd 0 is a PTY and its mode can be changed */
+static uint32_t g_run_mode = 0;        /* PTY mode while programs run */
+static nxsh_hist_t g_hist;
+static nxsh_edit_t g_edit;
+
+/* Tells a shell started from this one that Ctrl-C belongs to its parent. */
+#define NESTED_VAR "NXSH_NESTED"
 
 /* ============ Output ============ */
 
@@ -217,6 +233,8 @@ static void env_init(char **envp) {
         if (!eq) continue;
         if (env_set(e, (size_t)(eq - e), eq + 1) < 0) log_line("skipped a bad environment entry", "");
     }
+    g_nested = env_get(NESTED_VAR) != NULL;
+    env_set(NESTED_VAR, sizeof(NESTED_VAR) - 1, "1");
     if (!env_get("PATH")) env_set("PATH", 4, "/bin:/apps");
     if (!env_get("HOME")) env_set("HOME", 4, "/Users");
     if (!env_get("SHELL")) env_set("SHELL", 5, "/bin/nxsh");
@@ -241,16 +259,21 @@ static int bi_help(int argc, char **argv, int out, int err) {
         "  cd [folder]        change the working folder (default $HOME)\n"
         "  pwd                print the working folder\n"
         "  echo [-n] words    print words\n"
+        "  clear              clear the screen\n"
         "  env                list variables\n"
         "  export NAME=value  set a variable for programs started later\n"
         "  unset NAME         remove a variable\n"
         "  exit [status]      leave the shell\n"
         "  help               this text\n"
+        "File commands (run one with no or wrong arguments for its usage):\n"
+        "  ls  cat  cp  mv  rm  mkdir  rmdir\n"
         "Programs are found in $PATH (" );
     put(out, env_get("PATH") ? env_get("PATH") : "");
     put(out,
         ").\n"
         "Quotes: 'literal'  \"with $VARS\"   Pipes: a | b   Files: < in  > out  >> out  2> err  2>&1\n"
+        "Keys: Left Right Home End Delete edit the line, Up Down bring back earlier lines.\n"
+        "Earlier lines are kept until the shell ends, never saved; start a line with a space to not keep it.\n"
         "$? is the last status. Ctrl-C ends the running program, Ctrl-D on an empty line ends the shell.\n");
     return 0;
 }
@@ -287,6 +310,13 @@ static int bi_echo(int argc, char **argv, int out, int err) {
         if (i + 1 < argc) put(out, " ");
     }
     if (nl) put(out, "\n");
+    return 0;
+}
+
+static int bi_clear(int argc, char **argv, int out, int err) {
+    (void)argv;
+    if (argc > 1) { say_err(err, "clear", NULL, "takes no arguments"); return 2; }
+    put(out, "\x1b[H\x1b[2J");
     return 0;
 }
 
@@ -356,6 +386,7 @@ static const builtin_t g_builtins[] = {
     { "cd",     bi_cd,     1 },
     { "pwd",    bi_pwd,    0 },
     { "echo",   bi_echo,   0 },
+    { "clear",  bi_clear,  0 },
     { "env",    bi_env,    0 },
     { "export", bi_export, 1 },
     { "unset",  bi_unset,  1 },
@@ -598,6 +629,10 @@ static int run_pipeline(nxsh_pipeline_t *pl) {
         if (!job) job = (uint32_t)pid;
     }
 
+    /* Ctrl-C on the terminal ends the job, not the shell. Set before the
+     * built-ins below, which can wait on a program that does not read. */
+    if (job && g_on_pty) nxsh_pty_set_fg(0, job);
+
     /* 5. Built-ins in the pipeline run here, writing into their pipe. */
     for (int i = 0; i < n && ok; i++) {
         stage_t *s = &g_stage[i];
@@ -618,8 +653,7 @@ static int run_pipeline(nxsh_pipeline_t *pl) {
         if (g_stage[i].own_err) close_fd(&g_stage[i].err);
     }
 
-    /* 7. Wait. Ctrl-C on the terminal ends the job, not the shell. */
-    if (job && g_on_pty) nxsh_pty_set_fg(0, job);
+    /* 7. Wait. */
     for (int i = 0; i < n; i++) {
         stage_t *s = &g_stage[i];
         if (s->pid < 0) continue;
@@ -701,21 +735,96 @@ static int read_line(char *line, size_t *len) {
     }
 }
 
-static void prompt(void) {
+/* The prompt text, in out (at least 2 * PATH_MAX_B bytes). */
+static void prompt_text(char *o) {
     char cwd[PATH_MAX_B];
     long n = nxsys_getcwd(cwd, sizeof(cwd));
     if (n < 0) { cwd[0] = '?'; cwd[1] = '\0'; }
     cwd[sizeof(cwd) - 1] = '\0';
     const char *home = env_get("HOME");
     size_t hl = home ? strlen(home) : 0;
-    put(1, "nxsh ");
+    strcpy(o, "nxsh ");                    /* 5 + 1 + PATH_MAX_B + 3 bytes at most */
     if (hl > 1 && strncmp(cwd, home, hl) == 0 && (cwd[hl] == '/' || cwd[hl] == '\0')) {
-        put(1, "~");
-        put(1, cwd + hl);
+        strcat(o, "~");
+        strcat(o, cwd + hl);
     } else {
-        put(1, cwd);
+        strcat(o, cwd);
     }
-    put(1, g_status ? " ! " : " $ ");
+    strcat(o, g_status ? " ! " : " $ ");
+}
+
+/* ============ Editing a line on the terminal ============ */
+
+static void edit_out(void *ctx, const char *s, size_t n) { (void)ctx; put_n(1, s, n); }
+
+static int term_cols(void) {
+    nxsh_pty_size_t sz = { 0, 0, 0, 0 };
+    if (nxsh_pty_get_size(0, &sz) < 0 || sz.cols == 0) return 80;
+    return sz.cols;
+}
+
+/*
+ * Turn single-key input on (editing) or the usual mode back on (a program is
+ * about to run, or the shell ends).
+ *
+ * A shell started from another shell leaves Ctrl-C to the kernel: it is that
+ * shell's foreground job and ends like any other program.
+ */
+static int set_editing(int on) {
+    uint32_t mode = g_run_mode;
+    if (on) {
+        mode = NXSH_PTY_ONLCR | NXSH_PTY_ICRNL;
+        if (g_nested) mode |= NXSH_PTY_ISIG;
+    }
+    long rc = nxsh_pty_set_mode(0, mode);
+    if (rc < 0) log_line("cannot change the terminal mode", "");
+    return rc < 0 ? -1 : 0;
+}
+
+/*
+ * Read one edited line from the PTY. Bytes are read one at a time, so what
+ * was typed ahead for a program stays in the kernel for that program.
+ * @return as read_line, and 3 for Ctrl-C
+ */
+static int edit_line(const char *prompt, char *line, size_t *len) {
+    if (nxsh_edit_begin(&g_edit, &g_hist, prompt, term_cols(), edit_out, NULL) < 0) return -1;
+    for (;;) {
+        unsigned char c;
+        long n = nxsys_read(0, &c, 1);
+        if (n == -EINTR_V || n == -EAGAIN_V) { nxsys_yield(); continue; }
+        if (n < 0) return -1;
+        if (n == 0) return 0;                   /* the terminal is gone */
+        nxsh_edit_resize(&g_edit, term_cols());
+        switch (nxsh_edit_feed(&g_edit, c)) {
+        case NXSH_EDIT_DONE:
+            memcpy(line, g_edit.buf, g_edit.len);
+            *len = g_edit.len;
+            nxsh_hist_add(&g_hist, line, *len);
+            return 1;
+        case NXSH_EDIT_TOO_LONG: return 2;
+        case NXSH_EDIT_CANCEL:   return 3;
+        case NXSH_EDIT_EOF:      return 0;
+        default: break;
+        }
+    }
+}
+
+/* One line for the main loop, edited when the terminal allows it. */
+static int next_line(char *line, size_t *len) {
+    if (!g_on_pty) return read_line(line, len);
+    static char text[2 * PATH_MAX_B];
+    prompt_text(text);
+    if (g_can_edit && set_editing(1) == 0) {
+        int r = edit_line(text, line, len);
+        /* If this fails, programs would run without echo and Ctrl-C */
+        if (set_editing(0) < 0 && r == 1) { put(2, "nxsh: the terminal does not respond; line not run\n"); return -1; }
+        return r;
+    }
+    g_can_edit = 0;                             /* the kernel's line editing still works */
+    put(1, text);
+    int r = read_line(line, len);
+    if (r == 0) put(1, "\n");
+    return r;
 }
 
 /* ============ Entry ============ */
@@ -751,12 +860,17 @@ int main(int argc, char **argv, char **envp) {
     /* Banner and prompt only on a terminal: commands piped in (or read
      * from a file) produce their own output and nothing else. */
     if (g_on_pty) put(1, "NeolyxOS shell. Type 'help' for commands.\n");
+    if (g_on_pty) {
+        long mode = nxsh_pty_get_mode(0);
+        if (mode >= 0) { g_run_mode = (uint32_t)mode; g_can_edit = 1; }
+        nxsh_hist_init(&g_hist);
+    }
     static char line[NXSH_LINE_MAX + 2];
     while (!g_exit_requested) {
-        if (g_on_pty) prompt();
         size_t len = 0;
-        int r = read_line(line, &len);
-        if (r == 0) { if (g_on_pty) put(1, "\n"); break; }   /* Ctrl-D / end of input */
+        int r = next_line(line, &len);
+        if (r == 0) break;                                   /* Ctrl-D / end of input */
+        if (r == 3) { set_status(130); continue; }           /* Ctrl-C */
         if (r < 0) { log_line("input closed", ""); break; }
         if (r == 2) {
             put(2, "nxsh: line too long (1024 bytes at most); ignored\n");
@@ -765,6 +879,7 @@ int main(int argc, char **argv, char **envp) {
         }
         run_line(line, len);
     }
+    nxsh_hist_wipe(&g_hist);
     log_line("exiting", "");
     return g_status;
 }

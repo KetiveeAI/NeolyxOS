@@ -5,14 +5,15 @@
  * snapshot of the process table, system-wide CPU/memory/uptime figures,
  * ending a process and changing its priority.
  *
- * What works today (kernel at the time of writing):
- *   - System memory total/free and uptime: SYS_INFO (50), real data.
+ * Where the data comes from:
+ *   - System memory total/free and uptime: SYS_INFO (50); where memory is
+ *     used: mem.stats (156).
  *   - The caller's own pid/ppid: SYS_GETPID (5) / SYS_GETPPID (6).
- *   - Everything else (process list, per-process CPU and memory, CPU
- *     load, end process, set priority) has no userspace path yet and
- *     returns NXPROC_ERR_UNSUPPORTED (logged once per operation). The
- *     syscalls that would provide it are proposed in
- *     docs/desktop/proposals/taskmgr.md.
+ *   - Process list, CPU load, ending a process, priority: sys.stats and
+ *     proc.* (52-56, docs/kernel/proposals/beta-process-abi.md section 9).
+ *     On a kernel without them (no NX_ABI_FLAG_PROC) these return
+ *     NXPROC_ERR_UNSUPPORTED, logged once per operation.
+ *   - Startup items have no source yet: NXPROC_ERR_UNSUPPORTED.
  *   - Host preview builds (NX_HOST_PREVIEW) answer from a deterministic
  *     demo backend inside nxproc.c so the Task Manager can be designed;
  *     that data never exists in a NeolyxOS build.
@@ -225,13 +226,18 @@ typedef enum {
     NXPROC_END_FORCE    = 1    /* terminate now */
 } nxproc_end_mode_t;
 
-/* End a process. Refuses pid 0, the caller itself and processes flagged
+/* End a process. The kernel decides who may: a system process may end any
+ * app, the Task Manager the desktop started too (NX_SPAWN_GRANT_PROC_ADMIN),
+ * any other program only what it started (NXPROC_ERR_PERMISSION). A pid
+ * that now belongs to another process than in the last snapshot is
+ * NXPROC_ERR_NOT_FOUND. Refuses pid 0, the caller itself and processes flagged
  * NXPROC_F_SYSTEM in the last snapshot (NXPROC_ERR_PROTECTED) before any
  * syscall; the kernel enforces privilege again. Every request is logged. */
 nxproc_status_t nxproc_end(uint32_t pid, nxproc_end_mode_t mode, uint32_t grace_ms);
 
-/* Set scheduling priority (0 highest .. 255 lowest). Raising priority
- * above NXPROC_PRIO_NORMAL needs system privilege in the kernel. */
+/* Set scheduling priority: NXPROC_PRIO_NORMAL, or NXPROC_PRIO_LOW to keep
+ * the process in the background queue whatever has the focus. The kernel
+ * has no level above normal for apps (NXPROC_ERR_INVALID_ARG). */
 nxproc_status_t nxproc_set_priority(uint32_t pid, uint8_t priority);
 
 /* Items the desktop launches at login. Writes at most cap entries. */

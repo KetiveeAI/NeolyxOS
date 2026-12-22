@@ -17,8 +17,9 @@
 #include "core/nx_fdtab.h"
 #include "core/acpi_power.h"
 #include "core/nx_power.h"
-#include "drivers/virtio_gpu.h"
-#include "core/nx_cursor.h"
+#include "drivers/pit.h"
+#include "core/nx_display.h"
+#include "core/nx_procinfo.h"
 
 /* ============ External Dependencies ============ */
 
@@ -418,14 +419,14 @@ int64_t sys_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, 
     sc_strcpy(info.os_name, "NeolyxOS", 32);
     sc_strcpy(info.os_version, "1.0.0", 32);
     sc_strcpy(info.arch, "x86_64", 16);
-    info.uptime_ms = pit_get_ticks();
+    info.uptime_ms = pit_get_ticks() * 1000 / PIT_TICK_RATE;
     
     pmm_stats_t stats;
     pmm_get_stats(&stats);
     info.total_memory = stats.total_memory;
     info.free_memory = stats.free_memory;
     info.num_cpus = 1;
-    info.num_processes = 1;  /* TODO: Get actual count */
+    info.num_processes = nx_proc_count();
     
     if (syscall_copy_to_user((void *)info_ptr, &info, sizeof(info)) != 0) {
         return -EFAULT;
@@ -495,6 +496,8 @@ int64_t sys_shutdown_impl(uint64_t flags, uint64_t a2, uint64_t a3, uint64_t a4,
 }
 
 /* ============ NXGame Bridge Syscalls ============ */
+/* System processes only (core/nx_display.h): sessions take over the screen,
+ * and the handles are global slots with no owner. Games draw in a window. */
 
 /* External NXGame Bridge functions */
 extern int nxgame_init(void);
@@ -507,6 +510,7 @@ extern int nxgame_session_stop(void *session);
 extern int nxgame_gpu_acquire(void *session);
 extern void nxgame_gpu_release(void *session);
 extern void *nxgame_gpu_get_buffer(void *session);
+extern void nxgame_buffer_hide_addresses(void *buffer);
 extern int nxgame_gpu_present(void *session, int wait_vsync);
 extern int nxgame_audio_acquire(void *session, uint32_t sample_rate, uint32_t channels, uint32_t buffer_frames);
 extern void nxgame_audio_release(void *session);
@@ -533,6 +537,7 @@ static void *get_session(int handle) {
 
 int64_t sys_nxgame_create_impl(uint64_t type, uint64_t caps, uint64_t quotas_ptr, uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_CREATE) != 0) return -EPERM;
     
     serial_puts("[SYSCALL] nxgame_create type=");
     serial_dec(type);
@@ -572,6 +577,7 @@ int64_t sys_nxgame_create_impl(uint64_t type, uint64_t caps, uint64_t quotas_ptr
 
 int64_t sys_nxgame_destroy_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_DESTROY) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -585,6 +591,7 @@ int64_t sys_nxgame_destroy_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint6
 
 int64_t sys_nxgame_start_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_START) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -596,6 +603,7 @@ int64_t sys_nxgame_start_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_
 
 int64_t sys_nxgame_stop_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_STOP) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -607,6 +615,7 @@ int64_t sys_nxgame_stop_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t
 
 int64_t sys_nxgame_gpu_acquire_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_GPU_ACQUIRE) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -618,6 +627,7 @@ int64_t sys_nxgame_gpu_acquire_impl(uint64_t handle, uint64_t a2, uint64_t a3, u
 
 int64_t sys_nxgame_gpu_release_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_GPU_RELEASE) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -630,6 +640,7 @@ int64_t sys_nxgame_gpu_release_impl(uint64_t handle, uint64_t a2, uint64_t a3, u
 
 int64_t sys_nxgame_gpu_present_impl(uint64_t handle, uint64_t wait_vsync, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_GPU_PRESENT) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -640,6 +651,7 @@ int64_t sys_nxgame_gpu_present_impl(uint64_t handle, uint64_t wait_vsync, uint64
 }
 
 int64_t sys_nxgame_audio_impl(uint64_t handle, uint64_t cmd, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
+    if (nx_display_require_system(SYS_NXGAME_AUDIO) != 0) return -EPERM;
     void *session = get_session((int)handle);
     if (!session) {
         return -EBADF;
@@ -658,6 +670,7 @@ int64_t sys_nxgame_audio_impl(uint64_t handle, uint64_t cmd, uint64_t arg1, uint
 
 int64_t sys_nxgame_input_impl(uint64_t handle, uint64_t state_ptr, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_INPUT) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -678,6 +691,7 @@ int64_t sys_nxgame_input_impl(uint64_t handle, uint64_t state_ptr, uint64_t a3, 
 
 int64_t sys_nxgame_get_buffer_impl(uint64_t handle, uint64_t buf_info_ptr, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_GET_BUFFER) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -690,14 +704,16 @@ int64_t sys_nxgame_get_buffer_impl(uint64_t handle, uint64_t buf_info_ptr, uint6
     }
     
     /* Copy buffer info to user: 64 bytes, nxgame_buffer_t first, the rest
-     * zero. The kernel struct is smaller than 64 bytes and lives inside the
+     * zero, and without the kernel's addresses (user mode cannot use them).
+     * The kernel struct is smaller than 64 bytes and lives inside the
      * session, so copying 64 bytes straight from it would hand out the
      * session fields that follow it. */
-    uint8_t info[64];
+    _Alignas(8) uint8_t info[64];
     sc_zero(info, sizeof(info));
     uint32_t n = g_nxgame_buffer_size < sizeof(info) ? g_nxgame_buffer_size : (uint32_t)sizeof(info);
     const uint8_t *src = (const uint8_t *)buffer;
     for (uint32_t i = 0; i < n; i++) info[i] = src[i];
+    nxgame_buffer_hide_addresses(info);
     if (syscall_copy_to_user((void *)buf_info_ptr, info, sizeof(info)) != 0) {
         return -EFAULT;
     }
@@ -772,308 +788,9 @@ int64_t sys_closesock_impl(uint64_t fd, uint64_t a2, uint64_t a3, uint64_t a4, u
     return socket_close((int)fd);
 }
 
-/* External framebuffer info from video/fbuffer.c or boot info */
-extern uint64_t g_framebuffer_addr;
-extern uint32_t g_framebuffer_width;
-extern uint32_t g_framebuffer_height;
-extern uint32_t g_framebuffer_pitch;
-
-/* The kernel cursor (cursor.set, cursor.image, the software arrow and the
- * hardware cursor) is in core/nx_cursor.c */
-
-int64_t sys_fb_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)a2; (void)a3; (void)a4; (void)a5;
-    
-    if (syscall_validate_ptr((void *)info_ptr, sizeof(fb_info_t), 1) != 0) {
-        return -EFAULT;
-    }
-    
-    fb_info_t info;
-    sc_zero(&info, sizeof(info));   /* 4 bytes of padding before size */
-    info.base_addr = g_framebuffer_addr;
-    info.width = g_framebuffer_width;
-    info.height = g_framebuffer_height;
-    info.pitch = g_framebuffer_pitch;
-    info.bpp = 32;
-    info.format = 0;  /* BGRA */
-    info.size = (uint64_t)g_framebuffer_pitch * g_framebuffer_height;
-    
-    if (syscall_copy_to_user((void *)info_ptr, &info, sizeof(fb_info_t)) != 0) {
-        return -EFAULT;
-    }
-    
-    serial_puts("[SYSCALL] fb_info: ");
-    serial_dec(info.width);
-    serial_puts("x");
-    serial_dec(info.height);
-    serial_puts("\n");
-    
-    return 0;
-}
-
-int64_t sys_fb_map_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)a2; (void)a3; (void)a4; (void)a5;
-    
-    /*
-     * NXGPU G3.2 (owner decision 2026-11-30): while the virtio-gpu display is
-     * active there is no CPU-visible scanout to hand out; the screen is a
-     * host resource reached only through fb.flip / fb.flip_rects. Refuse,
-     * the same way a future hardware GPU driver will. No caller uses fb.map.
-     */
-    if (virtio_gpu_display_active()) {
-        static uint32_t s_map_refusals = 0;
-        if (s_map_refusals < 4) {
-            s_map_refusals++;
-            serial_puts("[SYSCALL] fb_map: refused (-ENODEV), virtio-gpu display has no mappable scanout\n");
-        }
-        return -ENODEV;
-    }
-
-    /* For now, just return the framebuffer address (already identity mapped) */
-    /* TODO: Properly map into user address space with mmap */
-    
-    if (info_ptr) {
-        if (syscall_validate_ptr((void *)info_ptr, sizeof(fb_info_t), 1) != 0) {
-            return -EFAULT;
-        }
-        
-        fb_info_t info;
-        sc_zero(&info, sizeof(info));   /* 4 bytes of padding before size */
-        info.base_addr = g_framebuffer_addr;
-        info.width = g_framebuffer_width;
-        info.height = g_framebuffer_height;
-        info.pitch = g_framebuffer_pitch;
-        info.bpp = 32;
-        info.format = 0;
-        info.size = (uint64_t)g_framebuffer_pitch * g_framebuffer_height;
-        
-        if (syscall_copy_to_user((void *)info_ptr, &info, sizeof(fb_info_t)) != 0) {
-            return -EFAULT;
-        }
-    }
-    
-    serial_puts("[SYSCALL] fb_map: returning addr 0x");
-    /* Print hex address */
-    uint64_t addr = g_framebuffer_addr;
-    char hex[17];
-    for (int i = 15; i >= 0; i--) {
-        int d = addr & 0xF;
-        hex[i] = d < 10 ? '0' + d : 'A' + d - 10;
-        addr >>= 4;
-    }
-    hex[16] = '\0';
-    serial_puts(hex);
-    serial_puts("\n");
-    
-    return (int64_t)g_framebuffer_addr;
-}
-
-int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)a2; (void)a3; (void)a4; (void)a5;
-    
-    /* The back buffer is linear (width * 4 bytes per row) and must be the
-     * caller's own readable memory */
-    if (src_ptr && syscall_validate_ptr((const void *)src_ptr,
-                                        (uint64_t)g_framebuffer_width * 4 * g_framebuffer_height,
-                                        0) != 0) {
-        return -EFAULT;
-    }
-    
-    /*
-     * NXGPU G3.2: while the virtio-gpu display is active the frame goes to
-     * its backing store (pitch width * 4, the back buffer's own layout) and
-     * the changed area is flushed. G3.3: the pointer is the hardware cursor
-     * there, so no arrow is drawn into the frame, and a call with no frame
-     * (the pointer moved) flushes nothing. Without a hardware cursor the
-     * arrow is drawn into the backing store and, with no frame, only its box
-     * is flushed. If the flush fails the driver copies this frame to the GOP
-     * framebuffer and switches itself off, so there is nothing left to do.
-     */
-    uint32_t vpitch = 0;
-    uint8_t *vt = virtio_gpu_display_target(&vpitch);
-    /* Every call, on either path: defines the hardware arrow while virtio
-     * is active (which may fall back), and returns to the software arrow
-     * once it is not (a fallback in an earlier fb.flip_rects, say) */
-    nx_cursor_hw_sync();
-    if (vt && !virtio_gpu_display_active()) vt = 0;
-    if (vt && g_framebuffer_width && g_framebuffer_height) {
-        virtio_gpu_bbox_t damage;
-        virtio_gpu_bbox_reset(&damage);
-        if (src_ptr) {
-            uint64_t *s64 = (uint64_t *)src_ptr;
-            uint64_t *d64 = (uint64_t *)vt;
-            uint64_t bytes = (uint64_t)vpitch * g_framebuffer_height;
-            uint64_t count = bytes / 8;
-            __asm__ volatile("rep movsq" : "+S"(s64), "+D"(d64), "+c"(count) : : "memory");
-            if (bytes & 4) {    /* odd pixel count: one 32-bit word left */
-                ((uint32_t *)vt)[bytes / 4 - 1] = ((const uint32_t *)src_ptr)[bytes / 4 - 1];
-            }
-            virtio_gpu_bbox_add(&damage, 0, 0, g_framebuffer_width, g_framebuffer_height);
-        } else {
-            /* No frame: only the software arrow's box changed (nothing at all
-             * with the hardware cursor) */
-            uint32_t x0, y0, x1, y1;
-            if (nx_cursor_software_box(&x0, &y0, &x1, &y1)) {
-                virtio_gpu_bbox_add(&damage, x0, y0, x1, y1);
-            }
-        }
-        nx_cursor_draw_software(vt, vpitch);
-        if (virtio_gpu_display_flush(&damage) != VIRTIO_OK) {
-            /* The driver fell back and repainted the GOP framebuffer from the
-             * backing store, which has no arrow while the hardware cursor
-             * drew it: back to the software arrow, drawn there now */
-            nx_cursor_hw_sync();
-            nx_cursor_draw_software((uint8_t *)g_framebuffer_addr, g_framebuffer_pitch);
-        }
-        return 0;
-    }
-
-    /* If userspace provides a back buffer, copy it to front buffer */
-    if (src_ptr && g_framebuffer_addr) {
-        /*
-         * CRITICAL: Userspace backbuffer is linear (width*4 stride).
-         * Hardware framebuffer may have padding (pitch > width*4).
-         * Must do row-by-row copy to handle pitch mismatch.
-         */
-        uint32_t src_stride = g_framebuffer_width * 4;  /* Linear backbuffer stride */
-        uint32_t dst_stride = g_framebuffer_pitch;       /* Hardware framebuffer stride */
-        
-        /*
-         * Both copy paths below read width*4*height bytes from the user
-         * back buffer. Validate the whole source range for read access
-         * before touching it (computed in 64 bits so it cannot wrap).
-         */
-        uint64_t src_size = (uint64_t)g_framebuffer_width * 4ULL *
-                            (uint64_t)g_framebuffer_height;
-        if (syscall_validate_ptr((const void *)src_ptr, (size_t)src_size, 0) != 0) {
-            /* Rate-limited: a misbehaving client may call this every frame */
-            static uint32_t s_flip_rejects = 0;
-            if (s_flip_rejects < 8) {
-                s_flip_rejects++;
-                serial_puts("[SYSCALL] fb_flip: rejected invalid back buffer ");
-                serial_hex64(src_ptr);
-                serial_puts(" size ");
-                serial_hex64(src_size);
-                serial_puts("\n");
-            }
-            return -EFAULT;
-        }
-        
-        if (src_stride == dst_stride) {
-            /* Fast path: strides match, do single memcpy */
-            uint64_t fb_size = (uint64_t)dst_stride * g_framebuffer_height;
-            uint64_t *src = (uint64_t *)src_ptr;
-            uint64_t *dst = (uint64_t *)g_framebuffer_addr;
-            uint64_t count = fb_size / 8;
-            
-            __asm__ volatile(
-                "rep movsq"
-                : "+S"(src), "+D"(dst), "+c"(count)
-                :
-                : "memory"
-            );
-        } else {
-            /* Slow path: row-by-row copy with stride conversion */
-            uint8_t *src = (uint8_t *)src_ptr;
-            uint8_t *dst = (uint8_t *)g_framebuffer_addr;
-            uint32_t row_bytes = g_framebuffer_width * 4;  /* Bytes to copy per row */
-            
-            for (uint32_t y = 0; y < g_framebuffer_height; y++) {
-                /* Copy one row */
-                uint64_t *s64 = (uint64_t *)(src + y * src_stride);
-                uint64_t *d64 = (uint64_t *)(dst + y * dst_stride);
-                uint32_t count64 = row_bytes / 8;
-                
-                for (uint32_t i = 0; i < count64; i++) {
-                    d64[i] = s64[i];
-                }
-                if (row_bytes & 4) {    /* odd width: last pixel of the row */
-                    ((uint32_t *)d64)[row_bytes / 4 - 1] = ((const uint32_t *)s64)[row_bytes / 4 - 1];
-                }
-            }
-        }
-    }
-    
-    /* ========== KERNEL CURSOR COMPOSITOR ========== */
-    nx_cursor_draw_software((uint8_t *)g_framebuffer_addr, g_framebuffer_pitch);
-    /* ============================================== */
-    
-    return 0;
-}
-
-/* ============ Input Syscalls (for userspace desktop) ============ */
-
-/* External input functions from keyboard/mouse drivers */
-extern int keyboard_get_event(uint8_t *scancode, uint8_t *ascii, uint8_t *pressed);
-extern int mouse_get_event(int16_t *dx, int16_t *dy, int8_t *dz, uint8_t *buttons);
-
-int64_t sys_input_poll_impl(uint64_t events_ptr, uint64_t max_events, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)a3; (void)a4; (void)a5;
-    
-    if (max_events == 0) return 0;
-    
-    if (syscall_validate_ptr((void *)events_ptr, max_events * sizeof(input_event_t), 1) != 0) {
-        return -EFAULT;
-    }
-    
-    input_event_t *events = (input_event_t *)events_ptr;
-    int count = 0;
-    
-    /* Poll keyboard events */
-    uint8_t scancode, ascii, pressed;
-    while (count < (int)max_events && keyboard_get_event(&scancode, &ascii, &pressed) == 0) {
-        events[count].type = INPUT_TYPE_KEYBOARD;
-        events[count].timestamp = (uint32_t)pit_get_ticks();
-        events[count].keyboard.scancode = scancode;
-        events[count].keyboard.ascii = ascii;
-        events[count].keyboard.pressed = pressed;
-        events[count].keyboard.modifiers = 0;  /* TODO: Get modifier state */
-        count++;
-    }
-    
-    /* NOTE: Debug tracing disabled - was causing timing issues
-    static uint32_t poll_trace_counter = 0;
-    poll_trace_counter++;
-    if (poll_trace_counter % 100 == 1) {
-        extern void mouse_debug_status(void);
-        mouse_debug_status();
-    }
-    */
-    
-    /* Poll mouse events - EMIT UNCONDITIONALLY (never drop!) */
-    /* This is critical: Apple/Linux always emit events from hardware */
-    /* Userspace decides what "movement" means, not the kernel */
-    int16_t dx, dy;
-    int8_t dz;
-    uint8_t buttons;
-    while (count < (int)max_events && mouse_get_event(&dx, &dy, &dz, &buttons) == 0) {
-        /* Always emit mouse event - even if dx=dy=0 */
-        events[count].type = INPUT_TYPE_MOUSE_MOVE;
-        events[count].timestamp = (uint32_t)pit_get_ticks();
-        events[count].mouse.dx = dx;
-        events[count].mouse.dy = dy;
-        events[count].mouse.buttons = buttons;
-        events[count].mouse.wheel = dz;
-        events[count].mouse._pad[0] = 0;
-        events[count].mouse._pad[1] = 0;
-        count++;
-    }
-    
-    return count;
-}
-
-int64_t sys_input_register_impl(uint64_t types, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)types; (void)a2; (void)a3; (void)a4; (void)a5;
-    
-    /* TODO: Register process for specific input types */
-    /* For now, all processes can receive all input */
-    
-    serial_puts("[SYSCALL] input_register: types=");
-    serial_dec(types);
-    serial_puts("\n");
-    
-    return 0;
-}
+/* fb.* (120-122, 148): core/nx_fb.c
+ * cursor.* (128, 168): core/nx_cursor.c
+ * input.* (123-124): core/nx_input.c */
 
 /* ============ Debug Syscalls ============ */
 

@@ -1,92 +1,48 @@
 /*
- * NeolyxOS Lock Screen Header
- * 
- * Lock screen overlay with password entry and user authentication.
- * Connects to kernel user_auth module for real authentication.
- * 
+ * NeolyxOS - lock screen and sign-in at boot
+ *
+ * A full-screen layer that covers everything and takes all input until the
+ * account password is right. desktop_shell.c calls these hooks. While it is
+ * active the shell draws nothing else, so no window, menu or dialog can
+ * show through. The rules are in lock_flow.h; docs/desktop/lock-screen.md
+ * describes the whole path.
+ *
  * Copyright (c) 2025 KetiveeAI
- * SPDX-License-Identifier: MIT
  */
 
-#ifndef NEOLYX_LOCK_SCREEN_H
-#define NEOLYX_LOCK_SCREEN_H
+#ifndef LOCK_SCREEN_H
+#define LOCK_SCREEN_H
 
 #include <stdint.h>
+#include "nxcanvas.h"
 
-/* ============ Lock Screen State ============ */
+/* Boot: read the account store and the Setup marker, and show sign-in when
+ * there is an account. Call after the password policy is loaded. */
+void lock_screen_init(void);
 
-typedef enum {
-    LOCK_STATE_HIDDEN = 0,    /* Lock screen not shown */
-    LOCK_STATE_LOCKED,        /* Lock screen visible, waiting for password */
-    LOCK_STATE_UNLOCKING,     /* Authentication in progress */
-    LOCK_STATE_ERROR          /* Authentication failed */
-} lock_state_t;
+/* Lock now. 0 when locked, -1 when this computer has no account. */
+int lock_screen_lock(void);
 
-/* ============ Lock Screen API ============ */
-
-/**
- * lock_screen_init - Initialize the lock screen
- * 
- * @fb_addr: Framebuffer address
- * @width: Screen width
- * @height: Screen height
- * @pitch: Framebuffer pitch in bytes
- * 
- * Returns: 0 on success, -1 on error
- */
-int lock_screen_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pitch);
-
-/**
- * lock_screen_show - Show the lock screen
- * 
- * Displays the lock screen overlay and locks the session.
- */
-void lock_screen_show(void);
-
-/**
- * lock_screen_hide - Hide the lock screen
- * 
- * Called after successful authentication.
- */
-void lock_screen_hide(void);
-
-/**
- * lock_screen_render - Render the lock screen
- * 
- * Draws the lock screen UI if active.
- */
-void lock_screen_render(void);
-
-/**
- * lock_screen_handle_key - Handle keyboard input
- * 
- * @scancode: Key scancode
- * @pressed: 1 if key pressed, 0 if released
- */
-void lock_screen_handle_key(uint8_t scancode, int pressed);
-
-/**
- * lock_screen_handle_mouse - Handle mouse input
- * 
- * @dx: Mouse X delta
- * @dy: Mouse Y delta
- * @buttons: Button state bitmask
- */
-void lock_screen_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons);
-
-/**
- * lock_screen_is_active - Check if lock screen is active
- * 
- * Returns: 1 if lock screen is visible, 0 otherwise
- */
 int lock_screen_is_active(void);
+/* A password check is running: call lock_screen_poll again without waiting. */
+int lock_screen_busy(void);
 
-/**
- * lock_screen_set_user - Set the user to display
- * 
- * @username: Username
- * @fullname: Full display name
- */
-void lock_screen_set_user(const char *username, const char *fullname);
+/* Once per loop turn. Does up to a few milliseconds of a running check.
+ * Returns 1 when this call unlocked the screen. */
+int lock_screen_poll(void);
 
-#endif /* NEOLYX_LOCK_SCREEN_H */
+/* Account signed in by the last unlock (static, never NULL). */
+const char *lock_screen_user(void);
+
+/* What must be drawn again since the last call: 0 nothing, 1 *r, 2 everything. */
+int lock_screen_damage(nxc_irect_t *r);
+
+/* Draw over everything. time_text "HH:MM", date_text "Tuesday, 22 December". */
+void lock_screen_render(nxc_canvas_t *c, const char *time_text, const char *date_text);
+
+/* Return 1 when the event was taken: always while active, and for the rest
+ * of the key press that unlocked the screen. */
+int lock_screen_handle_key(uint8_t scancode, uint8_t pressed, char ascii, int caps_lock);
+int lock_screen_handle_mouse(int32_t x, int32_t y, uint8_t buttons, uint8_t prev_buttons);
+
+#endif /* LOCK_SCREEN_H */

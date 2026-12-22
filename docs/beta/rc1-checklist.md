@@ -1,14 +1,14 @@
 # RC1 checklist
 
 What must be true before an image is called RC1. **Checked 2026-12-22**
-against `main` at 057d868 (PR #94) and the pull requests open that evening. The
+against `main` at 057d868 (PR #94); #95 to #103 were merged later that evening. The
 tests ran on 1381f85, one merge earlier (#94 changes `sdk/libc` only). Evidence is in
 `report/2026-12-22-regression.md`. Anything marked "not verified" was not
 checked. Whoever finishes an item updates its row in the same pull request.
 
 **Today: RC1 is not ready.** Every test that can be run today passes, at
-1 CPU and 1 GiB as well as at 2 CPUs and 4 GiB. What is missing is work that
-has not merged yet (items 7 and 9 to 13), a bug that freezes the desktop
+1 CPU and 1 GiB as well as at 2 CPUs and 4 GiB. What is missing is a
+regression run on the work merged since (item 14), a bug that freezes the desktop
 (item 8), a loader built from source (item 16), owner decisions (section 2) and the
 release steps themselves (items 19 and 20). Items 21 to 24 were added when
 the owner chose the fuller beta on 2026-12-22.
@@ -20,20 +20,20 @@ decision), **Unknown** (not verified).
 
 | # | Item | State | Evidence | Who |
 |---|------|-------|----------|-----|
-| 1 | Feature freeze declared; only bug fixes merged after it | Open, due 2027-01-31 | No freeze is recorded; the feature work in items 7 to 13 and 21 to 24 is not on `main` | Owner |
+| 1 | Feature freeze declared; only bug fixes merged after it | Open, due 2027-01-31 | No freeze is recorded; the feature work in items 21 to 24 is not on `main` | Owner |
 | 2 | Registry check, host tests and `--werror` build pass on the RC1 commit | Met on 1381f85 | 38 host tests passed, 0 failed; one more, `nxcrypto_ct_test` (constant-time check), was skipped because valgrind is not installed. CI on `main` passed 2026-12-07 | S10 |
 | 3 | Regression passes with 1 CPU and 1 GiB (`low`) | Met on 1381f85 | First recorded low-end result: 19 test programs passed, desktop up in 4 s, 1.9% of the CPU while idle, 9 MiB not returned afterwards with one window still open; survived memory pressure | S10 |
 | 4 | Regression passes with 2 CPUs and 4 GiB (`normal`) | Met on 1381f85 | 18 test programs passed, including the HTTPS checks against a local server | S10 |
 | 5 | Setup creates the account and it survives a reboot | Met on 1381f85 | `scripts/qemu_setup_test.sh` at 1 CPU and 1 GiB: 12 of 12 checks passed | Accounts |
 | 6 | Shut Down and Restart keep files and end the machine | Met in QEMU on 1381f85 | `scripts/qemu_power_test.sh`: 7 of 7 checks passed. Not tried on real hardware | S9 |
-| 7 | The lock screen and sign-in check the password | Open, in review (#97) | `main` has no password check: `session_unlock` in `userspace_stubs.c` is an empty stub | Accounts |
-| 8 | Saving a file does not freeze the desktop | **Open, being fixed** (since 2026-12-22) | `fat_alloc_cluster` (`kernel/src/fs/fat.c`) reads the disk once for each cluster it examines, with interrupts off. The Terminal session measured 8 KB of a 111 KB file in about 25 s on 2026-12-22, with the desktop frozen (ops #604) | S9 |
-| 9 | A power cut during an app install leaves the old or the new app | Open, in review (#98) | On `main` files are not flushed before the final rename | S7 |
-| 10 | Task Manager lists and ends processes | Open, in review (#100) | `proc.*` is not in `syscall_table.def` on `main` | S3 |
-| 11 | The Terminal has basic file commands | Open, in review (#102) | `/bin` on the image holds only `nxsh` | S5 |
-| 12 | HTTPS checks servers against root certificates on the image | Open, in review (#95) | None on `main`; D5 was decided 2026-12-22 | S6 |
-| 13 | Apps cannot read or draw over the whole screen or take global input | Open, in review (#96, then #101) | On `main` the calls are still open to every process; approved by the owner 2026-12-22 | S1 |
-| 14 | The regression passes again after those pull requests are merged | Open | They change the kernel, the desktop and the disk driver, so today's results do not cover them | S10 |
+| 7 | The lock screen and sign-in check the password | Merged, regression not run yet (item 14) | #97: boot sign-in and lock screen, `docs/desktop/lock-screen.md`. Tested in QEMU by its author before the merge | Accounts |
+| 8 | Saving a file does not freeze the desktop | **Open, being fixed** (since 2026-12-22) | `fat_alloc_cluster` (`kernel/src/fs/fat.c`) reads the disk once for each cluster it examines, with interrupts off. The Terminal session measured 8 KB of a 111 KB file in about 25 s on 2026-12-22, with the desktop frozen (ops #604). #100 since reads each FAT sector once per search and remembers where free space starts; not measured again | S9 |
+| 9 | A power cut during an app install leaves the old or the new app | Merged, regression not run yet (item 14) | #98: files are flushed before the final rename; `install_powercut_test` and simulated cuts in QEMU, before the merge | S7 |
+| 10 | Task Manager lists and ends processes | Merged, regression not run yet (item 14) | #100: `proc.*` registered, Task Manager uses it. No app reacts to the quit request yet, so End Task takes 3 s and unsaved work is lost | S3 |
+| 11 | The Terminal has basic file commands | Merged, regression not run yet (item 14) | #102: `ls cat cp mv rm mkdir rmdir` in `/bin` | S5 |
+| 12 | HTTPS checks servers against root certificates on the image | Merged, regression not run yet (item 14) | #95: the Mozilla list ships on the image. No revocation checks; the list changes only with a new image | S6 |
+| 13 | Apps cannot read or draw over the whole screen or take global input | Merged, regression not run yet (item 14) | #96 and #101. `cursor.set` moved in #103 and got the same check in the merge, covered by `cursor_image_test`; `sectest` has not been run in QEMU on the merged code | S1 |
+| 14 | The regression passes again after those pull requests are merged | Open | #95 to #103 were merged on 2026-12-22 after the runs above. They change the kernel, the desktop and the FAT driver, so those results do not cover them | S10 |
 | 15 | A power cut while a file is being written cannot damage other files | Open, nobody assigned | After a cut, a half-written file can share disk space with a new one on FAT (ops #608, found by reading the code, not reproduced) | S9 |
 | 16 | The image contains a loader built from the RC1 source | Open | `boot/` does not build on this machine (section 3). The committed `BOOTX64.EFI` dates from 2026-11-01 and `boot/main.c` changed on 2026-11-30 (#74), so locally built images carry an older loader. CI builds it from source on Ubuntu 24.04, but its image leaves out `cxxhello` | S9, S10 |
 | 17 | Nothing in the image or the public repository breaks a font or software licence | Owner | See decisions 8 and 9 | Owner |
@@ -50,7 +50,7 @@ decision), **Unknown** (not verified).
 | # | Decision | What it blocks | If there is no answer by the freeze |
 |---|----------|----------------|-------------------------------------|
 | 1 | Milestone dates and scope: **decided 2026-12-22**, option B in `docs/beta/workstreams.md` (freeze 2027-01-31, RC1 2027-02-14, RC2 2027-02-21, beta 2027-02-25) | Nothing now | Answered |
-| 2 | Display security: **decided 2026-12-22** for Part A, cursor shapes and text clipboard; translucent windows wait until after the beta. Still open: merging #96 and #101 | Item 13 | The beta ships with that gap and must say so |
+| 2 | Display security: **decided 2026-12-22** for Part A, cursor shapes and text clipboard; translucent windows wait until after the beta. #96 and #101 are merged | Nothing now | Answered |
 | 3 | D7: RAM above 4 GB (`docs/kernel/proposals/beta-memory-layout.md`) | Safe use of machines with more than about 3 GB. The page allocator can hand out memory the kernel has not mapped, and the kernel then stops | In scope for this beta, so the freeze slips or the owner drops it and the beta states a memory limit |
 | 4 | D8: loader without gnu-efi (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | The from-scratch rule, and building the loader on this machine | In scope for this beta, so the freeze slips or the owner drops it and RC1 uses the gnu-efi loader built by CI |
 | 5 | USB keyboard, mouse and boot stick (S8, paused; due about 2026-12-01) | Use on PCs without PS/2 input, and starting from a stick with a working disk | The beta is for VMs only |
@@ -69,8 +69,6 @@ decision), **Unknown** (not verified).
 - **Input is PS/2 only.** There is no USB keyboard, mouse or storage driver.
 - **One CPU is used**, whatever the machine has. `info` always reports 1.
 - **Memory above 4 GB** is not safe to use until D7 is done.
-- **Any app can read the whole screen, draw over it and take global input**
-  until #96 and #101 are merged.
 - **No memory protection hardening**: no NX, SMEP, SMAP or ASLR on
   2026-11-30 (`docs/security/weak-points-2026-11-30.md`, item 1; not checked
   again).

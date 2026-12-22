@@ -7,9 +7,8 @@
 #
 # Build steps:
 #   gen_pki.sh       a fresh test PKI in build/pki for tls_server.py
-#   gen_roots_h.py   roots_blob.h: the test root plus the build host's CA
-#                    bundle (if present), embedded as test data. Which
-#                    roots NeolyxOS ships is owner decision D5.
+#   gen_roots_h.py   roots_blob.h: the test root, embedded. The roots for
+#                    real sites come from the image (config/root-store).
 #
 # Run the host side before launching tlstest in QEMU:
 #   python3 tests/userland/tlstest/tls_server.py tests/userland/tlstest/build/pki
@@ -21,7 +20,6 @@ NXCRYPTO = ../../../lib/nxcrypto
 NXTLS    = ../../../lib/nxtls
 NXHTTP   = ../../../lib/nxhttp
 NXLIBC   = ../../../sdk/libc
-SYSTEM_ROOTS ?= /etc/ssl/certs/ca-certificates.crt
 
 CFLAGS = -I../../../kernel/include/core -I$(NXCRYPTO)/include -I$(NXTLS)/include -I$(NXHTTP)/include -I. \
          -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
@@ -57,7 +55,7 @@ $(NXLIBC)/build/libnxc.a:
 # tls_server.py keeps matching the embedded root. "make distclean" drops it.
 roots_blob.h: gen_pki.sh gen_roots_h.py
 	./gen_pki.sh --if-needed build/pki
-	python3 -I gen_roots_h.py $@ build/pki/root.pem $(SYSTEM_ROOTS)
+	python3 -I gen_roots_h.py $@ build/pki/root.pem
 
 tlstest.o: roots_blob.h $(NXTLS)/include/nxtls/*.h $(NXHTTP)/include/nxhttp/*.h
 

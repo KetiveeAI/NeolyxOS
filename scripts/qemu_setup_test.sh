@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# NeolyxOS - first-run Setup end to end in QEMU.
+# NeolyxOS - first-run Setup, sign-in and the lock screen end to end in QEMU.
 #
 # Boots a private copy of the image WITHOUT the Setup marker, so the Setup
 # assistant opens. Types through every page with QEMU monitor key presses,
@@ -8,7 +8,13 @@
 # boots the same disk copy again and checks that:
 #   - Setup does not open again (the marker is there),
 #   - the account record exists and loads (desktop log line),
+#   - sign-in is shown; a wrong password is refused, the right one accepted,
 #   - the session user is the new account (the Terminal opens for it).
+# Then it locks with NX+L and from the system menu and checks that keys do
+# not reach the desktop while locked, that a wrong password is refused, that
+# the fifth one costs a 30 s wait the right password does not get past, and
+# that the right password unlocks after it. Last, it boots with the account
+# file damaged (boot 3) and deleted (boot 4): both must stay locked.
 # The image given is never changed.
 #
 # Usage: scripts/qemu_setup_test.sh [options]
@@ -23,11 +29,16 @@
 #                       goes, so saving the account fails. Checks that Setup
 #                       shows the error, stops, offers Try Again (back to the
 #                       account page) and writes no marker. No second boot.
+#   --keep-disk FILE    copy the disk with the new account to FILE after boot 1
+#   --signed-up FILE    skip boot 1 and use such a disk (sign-in checks only)
 #
 # Output in --out: serial-1.log (Setup boot), serial-2.log (second boot),
 # setup-done.ppm (Done page), desktop.ppm (desktop after Setup),
-# reboot.ppm (desktop after the reboot), terminal.ppm (whoami in the
-# Terminal after the reboot), summary.txt.
+# signin.ppm, signin-wrong.ppm (sign-in after the reboot), reboot.ppm
+# (desktop after sign-in), terminal.ppm (whoami in the Terminal),
+# locked.ppm, locked-wait.ppm, unlocked.ppm (lock screen over that Terminal,
+# and the Terminal after it), corrupt.ppm and missing.ppm with
+# serial-corrupt.log and serial-missing.log (boots 3 and 4), summary.txt.
 # Exit status: 0 when every check passed, 1 otherwise, 2 on bad usage.
 #
 # The test account is "Test User" / testuser with a throwaway password that
@@ -47,11 +58,14 @@ CPUS=2
 MEM=2G
 BAD_PW=0
 BLOCK=0
+KEEP_DISK=""
+SIGNED_UP=""
 
 FULL_NAME="Test User"
 ACCOUNT="testuser"
 PASSWORD="Neolyx-Beta7"      # test value for this disposable VM only
 WEAK_PASSWORD="password"     # on the common-password list
+WRONG_PASSWORD="neolyx-Beta7"  # differs in one capital letter only
 
 log()  { echo "[SETUP-TEST] $*"; }
 fail() { echo "[SETUP-TEST] ERROR: $*" >&2; exit 2; }
@@ -65,7 +79,9 @@ while [ $# -gt 0 ]; do
         --mem)          [ $# -ge 2 ] || fail "--mem needs a size"; MEM="$2"; shift 2 ;;
         --bad-password) BAD_PW=1; shift ;;
         --block-store)  BLOCK=1; shift ;;
-        -h|--help)      sed -n '2,37p' "$0"; exit 0 ;;
+        --keep-disk)    [ $# -ge 2 ] || fail "--keep-disk needs a file"; KEEP_DISK="$2"; shift 2 ;;
+        --signed-up)    [ $# -ge 2 ] || fail "--signed-up needs a file"; SIGNED_UP="$2"; shift 2 ;;
+        -h|--help)      sed -n '2,/^set -uo/{/^#/p}' "$0"; exit 0 ;;
         *)              fail "unknown option: $1 (see --help)" ;;
     esac
 done
@@ -73,6 +89,11 @@ done
 case "$BOOT_TIMEOUT" in ''|*[!0-9]*) fail "--boot-timeout must be a number" ;; esac
 case "$CPUS" in ''|*[!0-9]*) fail "--cpus must be a number" ;; esac
 case "$MEM" in *[!0-9MG]*|'') fail "--mem must look like 1024M or 2G" ;; esac
+if [ -n "$SIGNED_UP" ]; then
+    [ "$BLOCK" -eq 0 ] && [ "$BAD_PW" -eq 0 ] || fail "--signed-up skips Setup: not with --block-store or --bad-password"
+    [ -f "$SIGNED_UP" ] || fail "disk not found: $SIGNED_UP"
+    IMAGE="$SIGNED_UP"
+fi
 [ -f "$IMAGE" ] || fail "image not found: $IMAGE (run ./build_all.sh and ./rebuild_image.sh)"
 for tool in qemu-system-x86_64 mcopy mdir mdel mrd nc; do
     command -v "$tool" >/dev/null 2>&1 || fail "'$tool' not found"
@@ -110,7 +131,7 @@ trap cleanup EXIT
 
 # ---- Private copy without the Setup marker or any account ----
 cp "$IMAGE" "$WORK/disk.img" || fail "cannot copy $IMAGE"
-for f in ::/System/Config/setup_complete.nlc ::/System/Security/accounts.nlc \
+[ -n "$SIGNED_UP" ] || for f in ::/System/Config/setup_complete.nlc ::/System/Security/accounts.nlc \
          ::/System/Security/accounts.nlc.new; do
     mdel -i "$WORK/disk.img" "$f" >/dev/null 2>&1 || true
 done
@@ -189,7 +210,28 @@ next_page() {   # next_page EXPECTED-PAGE
 
 shot() { mon "screendump $WORK/$1"; sleep 2; [ -s "$WORK/$1" ] && cp "$WORK/$1" "$OUT/$1"; }
 
+# Open the system menu with the mouse, press Down $1 times, Return.
+system_menu() {
+    local i
+    for i in 1 2 3 4 5 6 7 8; do mon "mouse_move -400 -400"; sleep 0.1; done
+    mon "mouse_move 21 12"; sleep 0.5
+    mon "mouse_button 1"; sleep 0.2; mon "mouse_button 0"; sleep 1
+    for ((i = 0; i < $1; i++)); do key down; done
+    key ret
+}
+
+# Type password $1 and Return; 0 when the log then says $2 (seen within 30 s).
+try_password() {
+    local from
+    from=$(lines)
+    type_text "$1"; key ret 0.1
+    wait_for "$2" 30 "$from"
+}
+UNLOCKED="[LOCK] unlocked"
+REFUSED="[ACCOUNT] verify failed for $ACCOUNT"
+
 # ================= Boot 1: Setup =================
+setup_boot() {
 log "boot 1: fresh disk, expecting Setup"
 boot "$OUT/serial-1.log"
 if ! wait_for "[SETUP] no setup-completed marker, starting first-run setup" "$BOOT_TIMEOUT"; then
@@ -262,9 +304,12 @@ fi
 summary boot1_lines "$(wc -l < "$OUT/serial-1.log")"
 sleep 3
 stop_qemu
+[ -z "$KEEP_DISK" ] || cp "$WORK/disk.img" "$KEEP_DISK" || fail "cannot write $KEEP_DISK"
+}
+[ -n "$SIGNED_UP" ] || setup_boot
 
 # ================= Boot 2: same disk =================
-log "boot 2: same disk, Setup must not open"
+log "boot 2: same disk, sign-in instead of Setup"
 boot "$OUT/serial-2.log"
 if wait_for "[DESKTOP] Initial render complete" "$BOOT_TIMEOUT"; then
     check reboot_desktop_ready 0
@@ -273,7 +318,18 @@ else
 fi
 seen_after 0 "[SETUP] setup-completed marker found, assistant inactive"; check setup_not_rerun $?
 seen_after 0 "[ACCOUNT] loaded account $ACCOUNT"; check account_persisted $?
-sleep 5
+seen_after 0 "[LOCK] sign-in shown"; check signin_shown_at_boot $?
+sleep 3
+shot signin.ppm
+from=$(lines)
+key meta_l-spc 0.5; key esc                   # Anveshan must not open; clears the field
+try_password "$WRONG_PASSWORD" "$REFUSED"; check boot_wrong_password_refused $?
+sleep 1
+shot signin-wrong.ppm
+key ret 1                                     # empty: refused without a check
+! seen_after "$from" "$UNLOCKED"; check boot_still_locked $?
+try_password "$PASSWORD" "$UNLOCKED"; check boot_right_password_accepted $?
+sleep 4
 shot reboot.ppm
 # The Terminal's shell takes the session user from the saved settings:
 # open it with NX+Space, "shell", Down, Return, and run whoami.
@@ -288,11 +344,73 @@ sleep 2
 type_text "whoami"; key ret 1
 sleep 2
 shot terminal.ppm
+
+# ---- Lock over the open Terminal ----
+from=$(lines)
+key meta_l-l 0.5
+wait_for "[LOCK] screen locked" 10 "$from"; check nx_l_locks $?
+# None of this may show up in the Terminal or open Search. Each Return is a
+# wrong password: the text is the first, the space of NX+Space the second.
+try_password "typed while locked" "$REFUSED"; check lock_wrong_password_refused_1 $?
+sleep 0.5
+from2=$(lines)
+key meta_l-spc 0.5; key down; key ret 0.1
+wait_for "$REFUSED" 30 "$from2"; check lock_wrong_password_refused_2 $?
+sleep 1
+shot locked.ppm
+for n in 3 4; do try_password "$WRONG_PASSWORD" "$REFUSED"; check "lock_wrong_password_refused_$n" $?; sleep 0.5; done
+try_password "$WRONG_PASSWORD" "[LOCK] too many wrong passwords: next try in 30 s"; check fifth_failure_waits $?
+waited=$(lines)
+type_text "$PASSWORD"; key ret 2              # right, but during the wait
+shot locked-wait.ppm
+! seen_after "$from" "$UNLOCKED"; check wait_not_bypassed $?
+wait_for "[LOCK] wait over" 45 "$waited"; check wait_ends $?
+sleep 0.5
+lock_ok=0
+# Typed only while locked: in the Terminal it would be logged as a command.
+if seen_after "$from" "$UNLOCKED"; then lock_ok=1; else try_password "$PASSWORD" "$UNLOCKED" || lock_ok=1; fi
+check lock_right_password_accepted $lock_ok
+! seen_after "$from" "[SHELL] opened"; check no_keys_leak_while_locked $?
+sleep 2
+shot unlocked.ppm
+from=$(lines)
+system_menu 4
+wait_for "[LOCK] screen locked" 10 "$from"; check menu_locks $?
+sleep 1
+if seen_after "$from" "[LOCK] screen locked"; then try_password "$PASSWORD" "$UNLOCKED"; else false; fi
+check menu_lock_unlocks $?
+grep -a '\[LOCK\] password check took' "$SERIAL" | tr -d '\r' > "$OUT/hash-times.txt"
+log "hash times:"; cat "$OUT/hash-times.txt"
 ! grep -aqF -- "$PASSWORD" "$OUT/serial-2.log"; check password_not_logged_reboot $?
 stop_qemu
 
 # Show what is on the disk now (names only, never the content).
 mdir -i "$WORK/disk.img" ::/System/Security > "$OUT/security-dir.txt" 2>&1 || true
+
+# ================= Boots 3 and 4: the account file is damaged / gone =================
+STORE=::/System/Security/accounts.nlc
+blocked_boot() {   # blocked_boot NAME STORE-STATUS
+    log "account file $1: sign-in must stay blocked"
+    boot "$OUT/serial-$1.log"
+    wait_for "[LOCK] sign-in blocked: account store unusable: $2" "$BOOT_TIMEOUT"; check "$1_store_blocks" $?
+    wait_for "[DESKTOP] Initial render complete" 60
+    sleep 2
+    try_password "$PASSWORD" "[LOCK] still blocked: account store unusable: $2"; check "$1_store_try_again_blocks" $?
+    sleep 1
+    shot "$1.ppm"
+    ! seen_after 0 "$UNLOCKED" && ! seen_after 0 "starting first-run setup"; check "$1_store_never_opens" $?
+    stop_qemu
+}
+if mcopy -n -i "$WORK/disk.img" "$STORE" "$WORK/accounts.nlc"; then
+    size=$(stat -c %s "$WORK/accounts.nlc")
+    printf '#' | dd of="$WORK/accounts.nlc" bs=1 seek=$((size / 2)) conv=notrunc status=none
+    mcopy -o -i "$WORK/disk.img" "$WORK/accounts.nlc" "$STORE" || fail "cannot damage the account file"
+    blocked_boot corrupt "corrupt"
+    mdel -i "$WORK/disk.img" "$STORE" || fail "cannot delete the account file"
+    blocked_boot missing "not found"
+else
+    check account_file_on_disk 1
+fi
 
 summary status "$([ "$STATUS" -eq 0 ] && echo pass || echo fail)"
 log "summary: $SUMMARY"

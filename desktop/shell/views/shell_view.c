@@ -4,9 +4,11 @@
  * The NeolyxOS Terminal. Each tab runs the userspace shell /bin/nxsh
  * (tests/userland/nxsh) on a pseudo-terminal: the view holds the PTY
  * master (non-blocking), shows what the shell and its programs write, and
- * sends key presses to it. Line editing, echo and Ctrl-C are the kernel's
- * PTY line discipline (beta-process-abi.md section 8). See "Terminal:
- * /bin/nxsh on a PTY" below.
+ * sends key presses to it. At its prompt the shell edits the line itself
+ * (arrow keys, history: tests/userland/nxsh/nxsh_edit.c); while a program
+ * runs, echo, Backspace and Ctrl-C are the kernel's PTY line discipline
+ * (beta-process-abi.md section 8). Output is untrusted and goes through
+ * lib/nxterm.c. See "Terminal: /bin/nxsh on a PTY" below.
  *
  * When the kernel has no PTY or /bin/nxsh cannot start, the tab falls back
  * to the built-in command view: a prompt ("user@neolyx ~ #"), line
@@ -38,6 +40,7 @@
 #include "nxicons.h"
 #include "nxsyscall.h"
 #include "nxpty.h"
+#include "nxterm.h"
 #include "nxproc.h"
 #include "nxnet.h"
 #include "nxconfig.h"
@@ -107,7 +110,8 @@ typedef struct {
     int       pty;                      /* master fd, -1 when none */
     int       pty_pid;                  /* the shell's PID */
     int       pty_state;                /* PTY_NONE, PTY_RUNNING, PTY_ENDED */
-    uint8_t   esc;                      /* output filter: 0, 1 after ESC, 2 in CSI */
+    nxterm_t  term;                     /* control sequences in the output */
+    int       col;                      /* cursor column in the open line */
     uint16_t  pty_rows, pty_cols;       /* size last told to the kernel */
 } sh_tab_t;
 
@@ -275,6 +279,7 @@ static sh_line_t *new_line(sh_tab_t *t) {
     l->nspan = 0;
     l->text[0] = '\0';
     t->open = 1;
+    t->col = 0;
     return l;
 }
 
@@ -309,6 +314,15 @@ static void clear_tab(sh_tab_t *t) {
     t->head = 0;
     t->count = 0;
     t->open = 0;
+    t->col = 0;
+    t->scroll = 0;
+}
+
+/* Clear everything but the line being written (the shell's prompt). */
+static void clear_tab_above(sh_tab_t *t) {
+    if (!t->open || t->count == 0) { clear_tab(t); return; }
+    t->head = (t->head + t->count - 1) % SH_LINES;
+    t->count = 1;
     t->scroll = 0;
 }
 
@@ -1773,6 +1787,7 @@ static int pty_start(sh_tab_t *t) {
     t->pty = -1;
     t->pty_pid = 0;
     t->pty_state = PTY_NONE;
+    t->term = (nxterm_t){ 0 };                   /* no half sequence from the last shell */
     if (!pty_supported()) return -38;
 
     int32_t fds[2] = { -1, -1 };
@@ -1826,41 +1841,42 @@ static void pty_stop(sh_tab_t *t) {
     sh_log("PTY closed");
 }
 
-/* Remove the last character of the open line (echo of Backspace). */
-static void pty_erase(sh_tab_t *t) {
-    if (!t->open || t->count == 0) return;
-    sh_line_t *l = line_at(t, t->count - 1);
-    if (l->len == 0) return;
-    l->len--;
-    l->text[l->len] = '\0';
-    while (l->nspan > 0 && l->span[l->nspan - 1].start >= l->len) l->nspan--;
+/* Do one operation on the open line, starting a line when there is none
+ * or it is full. */
+static void pty_line_op(sh_tab_t *t, const nxterm_op_t *op) {
+    for (int k = 0; k < 2; k++) {
+        sh_line_t *l = (t->open && t->count > 0) ? line_at(t, t->count - 1) : new_line(t);
+        int len = l->len;
+        int full = nxterm_line_apply(l->text, SH_LINE_MAX, &len, &t->col, op);
+        l->len = (uint16_t)len;
+        l->span[0] = (sh_span_t){ 0, C_TEXT };   /* shell output has one color */
+        l->nspan = len > 0 ? 1 : 0;
+        if (!full) return;
+        new_line(t);
+    }
 }
 
 /*
- * Show bytes from the master. The grid is ASCII: CR is dropped (output
- * comes as CR LF), Backspace erases, escape sequences are skipped, a UTF-8
- * character shows as one '?', other control bytes are dropped.
+ * Show bytes from the master (lib/nxterm.c says which control sequences
+ * count). The grid is ASCII: a UTF-8 character shows as one '?'.
  */
 static void pty_feed(sh_tab_t *t, const char *buf, int n) {
-    char run[SH_PTY_CHUNK + 1];
-    int r = 0;
     for (int i = 0; i < n; i++) {
-        uint8_t c = (uint8_t)buf[i];
-        if (t->esc == 1) { t->esc = (c == '[') ? 2 : 0; continue; }
-        if (t->esc == 2) { if (c >= 0x40 && c <= 0x7E) t->esc = 0; continue; }
-        if (c == 0x1B || c == 0x08 || c == '\n' || c == '\r' || c < 0x20 || c == 0x7F ||
-            (c & 0xC0) == 0x80) {
-            if (r) { run[r] = '\0'; out(t, C_TEXT, run); r = 0; }
-            if (c == 0x1B) t->esc = 1;
-            else if (c == 0x08) pty_erase(t);
-            else if (c == '\n') out(t, C_TEXT, "\n");
-            else if (c == '\t') out(t, C_TEXT, "    ");
-            continue;                            /* CR, other controls, UTF-8 continuation */
+        nxterm_op_t op;
+        switch (nxterm_feed(&t->term, (uint8_t)buf[i], &op)) {
+            case NXTERM_NONE: break;
+            case NXTERM_NEWLINE:
+                if (!t->open) new_line(t);       /* an empty line */
+                end_line(t);
+                t->col = 0;
+                break;
+            case NXTERM_CLEAR: clear_tab(t); break;
+            default:
+                pty_line_op(t, &op);
+                if (buf[i] == '\t') while (t->col % 8 != 0) pty_line_op(t, &op);
+                break;
         }
-        run[r++] = (c >= 0x80) ? '?' : (char)c;  /* UTF-8 lead byte: one '?' */
-        if (r == SH_PTY_CHUNK) { run[r] = '\0'; out(t, C_TEXT, run); r = 0; }
     }
-    if (r) { run[r] = '\0'; out(t, C_TEXT, run); }
 }
 
 /* Read what the shell wrote. @return 1 when something arrived. */
@@ -1914,6 +1930,16 @@ static void pty_key(sh_tab_t *t, uint8_t sc) {
         case 0x49: scroll_by(t, V.shift ? (1 << 20) : (V.rows > 2 ? V.rows - 2 : 1)); return;
         case 0x51: if (V.shift) t->scroll = 0; else scroll_by(t, -(V.rows > 2 ? V.rows - 2 : 1)); return;
         default: break;
+    }
+    /* Arrows, Home, End, Delete: only for a program that reads single keys
+     * (the shell at its prompt). A program that reads whole lines would get
+     * the raw sequence inside its line. */
+    char seq[NXTERM_KEY_MAX];
+    int n = nxterm_key(sc, seq);
+    if (n > 0) {
+        int64_t mode = nx_pty_get_mode(t->pty);
+        if (mode >= 0 && !(mode & NX_PTY_CANON)) pty_send(t, seq, n);
+        return;
     }
     char ch = sc_ascii(sc, V.shift);
     if (ch) { b[0] = ch; pty_send(t, b, 1); }
@@ -2168,20 +2194,27 @@ void shell_view_render(desktop_window_t *win, void *ctx) {
         }
     }
 
-    /* Terminal mode: the shell draws its own prompt; the cursor sits at
-     * the end of the last line while the shell runs */
+    /* Terminal mode: the shell draws its own prompt; the cursor sits where
+     * the output left it on the last line while the shell runs */
     if (term && t->pty >= 0 && t->scroll == 0) {
-        int len = 0, open_rows = 0;
-        if (t->open && t->count > 0) {
-            len = line_at(t, t->count - 1)->len;
-            open_rows = line_rows(len, cols);
+        int col = 0, open_rows = 0;
+        const sh_line_t *ol = (t->open && t->count > 0) ? line_at(t, t->count - 1) : 0;
+        if (ol) {
+            col = t->col < ol->len ? t->col : ol->len;
+            open_rows = line_rows(ol->len, cols);
         }
-        int crow = (t->open ? total - open_rows + len / cols : total) - first;
+        int crow = (ol ? total - open_rows + col / cols : total) - first;
         if (crow >= 0 && crow < rows) {
-            float cx = tr.x + (float)(len % cols) * g_cw;
+            float cx = tr.x + (float)(col % cols) * g_cw;
             float cy = tr.y + (float)crow * g_lh;
             if (!win->focused) nxc_stroke_rrect(c, nxc_rect(cx, cy + 1.0f, g_cw, g_lh - 2.0f), 1.0f, 1.0f, sh_color(C_DIM));
-            else nxc_fill_rect(c, nxc_rect(cx, cy + 1.0f, g_cw, g_lh - 2.0f), NXC_WITH_ALPHA(th->accent, 200));
+            else {
+                nxc_fill_rect(c, nxc_rect(cx, cy + 1.0f, g_cw, g_lh - 2.0f), NXC_WITH_ALPHA(th->accent, 200));
+                if (ol && col < ol->len) {       /* the character under the block stays readable */
+                    char under[2] = { ol->text[col], '\0' };
+                    nxui_text(c, NXUI_TEXT_MONO, cx, cy + asc + 1.0f, under, th->text_on_accent, NULL);
+                }
+            }
         }
     }
 
@@ -2251,7 +2284,7 @@ void shell_view_key(desktop_window_t *win, uint8_t sc, uint8_t pressed, void *ct
             if (sc == 0x14) tab_new();
             else if (sc == 0x11) tab_close(V.cur);
             else if (sc == 0x0F) tab_step(V.shift ? -1 : 1);
-            else clear_tab(t);
+            else clear_tab_above(t);
             return;
         }
         if (V.alt) return;

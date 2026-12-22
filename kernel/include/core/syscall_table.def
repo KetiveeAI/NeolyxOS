@@ -61,6 +61,7 @@ NX_SYSCALL(25, "stat",    sys_stat_impl,    2, PRIV_USER, 0)
 /* --- S3: Kernel process, file and terminal (26-29: fstat, unlink, ftruncate) --- */
 NX_SYSCALL(26, "fstat",   sys_fstat_impl,   2, PRIV_USER, 0)
 NX_SYSCALL(27, "unlink",  sys_unlink_impl,  1, PRIV_USER, NX_FLAG_AUDIT)
+NX_SYSCALL(28, "ftruncate", sys_ftruncate_impl, 2, PRIV_USER, 0)
 
 /* Directory Operations (30-35): core/nx_file.c */
 NX_SYSCALL(30, "readdir", sys_readdir_impl, 4, PRIV_USER, 0)
@@ -73,6 +74,7 @@ NX_SYSCALL(35, "rename",  sys_rename_impl,  2, PRIV_USER, NX_FLAG_AUDIT)
 /* --- S3: Kernel process, file and terminal (36-39: fsync, statfs) --- */
 /* 36 fsync: beta-process-abi.md 6.7 (approved 2026-11-01); landed with S9 shutdown */
 NX_SYSCALL(36, "fsync",   sys_fsync_impl,   1, PRIV_USER, 0)
+NX_SYSCALL(37, "statfs",  sys_statfs_impl,  2, PRIV_USER, 0)
 
 /* Sockets (40-47) */
 NX_SYSCALL(40, "socket",   sys_socket_impl,   2, PRIV_USER, 0)
@@ -93,6 +95,14 @@ NX_SYSCALL(49, "sock.poll",   sys_sock_poll_impl,   3, PRIV_USER, 0)
 NX_SYSCALL(50, "info",    sys_info_impl,    1, PRIV_USER, 0)
 
 /* --- S3: Kernel process, file and terminal (51-56: uname, proc.list, sys.stats, proc.kill, proc.setprio) --- */
+/* Spec: beta-process-abi.md section 9. core/nx_procinfo.c, core/nx_proc.h.
+ * Who may end or lower whom is checked in the handlers (section 9.6). */
+NX_SYSCALL(51, "uname",        sys_uname_impl,        1, PRIV_USER, 0)
+NX_SYSCALL(52, "sys.stats",    sys_sys_stats_impl,    2, PRIV_USER, 0)
+NX_SYSCALL(53, "proc.list",    sys_proc_list_impl,    3, PRIV_USER, 0)
+NX_SYSCALL(54, "proc.info",    sys_proc_info_impl,    3, PRIV_USER, 0)
+NX_SYSCALL(55, "proc.kill",    sys_proc_kill_impl,    3, PRIV_USER, NX_FLAG_AUDIT)
+NX_SYSCALL(56, "proc.setprio", sys_proc_setprio_impl, 2, PRIV_USER, NX_FLAG_AUDIT)
 
 /* --- S6: Crypto, TLS and HTTP (57: random.get) --- */
 /* Beta ABI batch (awaiting owner sign-off), security/random.c, core/nx_random.h */
@@ -118,7 +128,9 @@ NX_SYSCALL(101, "shutdown", sys_shutdown_impl, 1, PRIV_USER, NX_FLAG_AUDIT)
 
 /* --- S9: Platform and boot (102-109: mount, umount, power, boot volume) --- */
 
-/* NXGame Bridge (110-119) */
+/* NXGame Bridge (110-119): system processes only. This and the fb, input
+ * and cursor calls below are checked in the handler, which logs refusals
+ * (core/nx_display.h); fb.info is open but gives apps no address. */
 NX_SYSCALL(110, "nxgame.create",      sys_nxgame_create_impl,      3, PRIV_USER, 0)
 NX_SYSCALL(111, "nxgame.destroy",     sys_nxgame_destroy_impl,     1, PRIV_USER, 0)
 NX_SYSCALL(112, "nxgame.start",       sys_nxgame_start_impl,       1, PRIV_USER, 0)
@@ -130,12 +142,12 @@ NX_SYSCALL(117, "nxgame.audio",       sys_nxgame_audio_impl,       5, PRIV_USER,
 NX_SYSCALL(118, "nxgame.input",       sys_nxgame_input_impl,       2, PRIV_USER, 0)
 NX_SYSCALL(119, "nxgame.get_buffer",  sys_nxgame_get_buffer_impl,  2, PRIV_USER, 0)
 
-/* Framebuffer (120-122) */
+/* Framebuffer (120-122): core/nx_fb.c */
 NX_SYSCALL(120, "fb.map",  sys_fb_map_impl,  1, PRIV_USER, 0)
 NX_SYSCALL(121, "fb.info", sys_fb_info_impl, 1, PRIV_USER, 0)
 NX_SYSCALL(122, "fb.flip", sys_fb_flip_impl, 1, PRIV_USER, 0)
 
-/* Input (123-124) */
+/* Input (123-124): core/nx_input.c */
 NX_SYSCALL(123, "input.poll",     sys_input_poll_impl,     2, PRIV_USER, 0)
 NX_SYSCALL(124, "input.register", sys_input_register_impl, 1, PRIV_USER, 0)
 
@@ -144,7 +156,7 @@ NX_SYSCALL(124, "input.register", sys_input_register_impl, 1, PRIV_USER, 0)
 /* Debug (127) */
 NX_SYSCALL(127, "debug.print", sys_debug_print_impl, 1, PRIV_USER, 0)
 
-/* Cursor (128) */
+/* Cursor (128): core/nx_fb.c */
 NX_SYSCALL(128, "cursor.set", sys_cursor_set_impl, 3, PRIV_USER, 0)
 
 /* --- S1: Window server, input and display security (129) --- */

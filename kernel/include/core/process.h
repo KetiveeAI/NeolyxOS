@@ -46,6 +46,7 @@ typedef enum {
 #define PROC_FLAG_USER      0x0002  /* User process (ring 3) */
 #define PROC_FLAG_SYSTEM    0x0004  /* System process (cannot be killed) */
 #define PROC_FLAG_DETACHED  0x0008  /* No parent waiting */
+#define PROC_FLAG_TERM_PENDING 0x0010 /* Asked to end; ended at term_deadline (proc.kill) */
 
 struct nx_proc_ipc;                     /* core/nx_handle.h */
 struct nx_fdtab;                        /* core/nx_fdtab.h */
@@ -143,6 +144,12 @@ typedef struct process {
                                          * reference on while it may sleep; dropped
                                          * by terminate() if the process is ended
                                          * there (core/nx_file.c) */
+    uint64_t term_deadline;             /* PIT tick; valid with PROC_FLAG_TERM_PENDING */
+    uint8_t proc_admin;                 /* May end and lower any non-system process
+                                         * (NX_SPAWN_GRANT_PROC_ADMIN). Never inherited,
+                                         * cleared by exec */
+    uint8_t low_prio;                   /* NX_PRIO_LOW: background queue whatever
+                                         * sched_class says (proc.setprio) */
 } process_t;
 
 /* ============ Process API ============ */
@@ -225,6 +232,7 @@ typedef struct {
     const char *cwd;                    /* normalised directory, or NULL = caller's */
     struct nx_file *fds[PROCESS_FD_MAX];/* child fd -> open file, NULL = closed */
     struct nx_file *log_file;           /* owner is set to the child once it exists */
+    int proc_admin;                     /* the caller was allowed to grant it */
 } process_spawn_opts_t;
 
 /**
@@ -293,6 +301,21 @@ process_t *process_get(uint32_t pid);
  * @return the previous class
  */
 uint32_t process_set_class(process_t *proc, uint32_t cls);
+
+/**
+ * Pin an app to the background queue (low != 0) or let its queue follow
+ * its class again (proc.setprio). The memory limit stays with the class.
+ * The caller has validated the target and permission.
+ */
+void process_set_low_priority(process_t *proc, int low);
+
+/**
+ * Ask a user process to end: sets PROC_FLAG_TERM_PENDING. If it is still
+ * there after grace_ms the timer ends it with NX_STATUS_TERM. A process
+ * already asked keeps the earlier deadline.
+ * @return 0 on success, -1 if the process cannot be ended
+ */
+int process_request_term(process_t *proc, uint32_t grace_ms);
 
 /**
  * Yield CPU to next process.

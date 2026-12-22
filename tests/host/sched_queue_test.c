@@ -306,11 +306,30 @@ static void test_three_classes(void) {
     CHECK(sq_contains(&q, &procs[1]) && sq_contains(&q, &procs[2]), "both still queued");
 }
 
+/* proc.setprio LOW: the background queue whatever sched_class says */
+static void test_low_priority(void) {
+    process_t p;
+    memset(&p, 0, sizeof(p));
+    p.flags = PROC_FLAG_USER;
+    p.low_prio = 1;
+    CHECK(sq_class_of(&p) == SQ_CLASS_BACKGROUND, "LOW app in front should be BACKGROUND");
+    p.sched_class = NX_CLASS_BACKGROUND;
+    CHECK(sq_class_of(&p) == SQ_CLASS_BACKGROUND, "LOW app behind should be BACKGROUND");
+    p.sched_class = NX_CLASS_FOREGROUND;        /* focus comes back */
+    CHECK(sq_class_of(&p) == SQ_CLASS_BACKGROUND, "focus must not undo LOW");
+    p.low_prio = 0;
+    CHECK(sq_class_of(&p) == SQ_CLASS_FOREGROUND, "NORMAL follows the class again");
+    p.low_prio = 1;
+    p.flags |= PROC_FLAG_SYSTEM;
+    CHECK(sq_class_of(&p) == SQ_CLASS_SYSTEM, "a system process is never lowered");
+}
+
 int main(void) {
     test_class();
     test_add_remove();
     test_weighting();
     test_three_classes();
+    test_low_priority();
     printf("sched_queue_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
