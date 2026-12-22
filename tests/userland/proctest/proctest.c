@@ -16,7 +16,8 @@
  *      (-EPERM), a pid that does not exist (-ESRCH), bad modes and grace
  *      periods (-EINVAL), and giving a child the process-control grant
  *      (-EPERM).
- *   4. KILL: status 137, also for a grandchild and for a whole job.
+ *   4. KILL: status 137, also for a grandchild and for a whole job, and
+ *      when the parent collects the ended child with wait (9).
  *   5. TERM: a process that watches for it ends by itself; one that sleeps
  *      or spins is ended with 143 when the grace period is over.
  *   6. setprio: LOW pins a child to the background queue, NORMAL undoes it.
@@ -441,6 +442,32 @@ static void test_refusals(void) {
     check(r == 137, "kill: status 137", r);
 }
 
+/*
+ * wait (9) used to sleep forever when the child had already been ended.
+ * Nothing may come between the kill and the wait: a log line there is long
+ * enough for another process to run, which hid the bug. Repeated because a
+ * timer tick can hide it too.
+ */
+static void test_kill_wait(void) {
+    for (int i = 0; i < 10; i++) {
+        long said = 0;
+        int st = -1;
+        long pid = start_and_hear("sleep", SPAWN_WAITABLE, &said);
+        if (pid <= 0 || said != 1) { check(0, "wait: child started", pid); return; }
+        long k = sc(SYS_PROC_KILL, pid, KILL_KILL, 0);
+        long r = nxsys_wait(pid, &st);
+        if (k != 0 || r != pid || st != 137) {
+            check(0, "wait: child ended before the wait", k);
+            check(0, "wait: returns the ended child", r);
+            check(0, "wait: status 137", st);
+            return;
+        }
+        r = nxsys_wait(pid, &st);
+        if (r >= 0) { check(0, "wait: the child is collected only once", r); return; }
+    }
+    check(1, "wait: ended children collected, status 137", 10);
+}
+
 static void test_kill_tree(void) {
     long grand = 0;
     entry_t e;
@@ -570,6 +597,7 @@ int main(int argc, char **argv) {
     test_uname_stats();
     test_list();
     test_refusals();
+    test_kill_wait();
     test_kill_tree();
     test_term();
     test_setprio();
