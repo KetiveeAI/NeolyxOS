@@ -15,27 +15,35 @@
  * if that fails the driver copies the last frame to the GOP framebuffer and
  * turns itself off, so the screen stays correct.
  *
- * Only system processes (the desktop / window server) may call fb.flip_rects.
- * Spec: docs/desktop/proposals/nxserver-window-protocol.md (approved 2026-11-01).
+ * Only system processes (the desktop / window server) may call these, except
+ * fb.info, which gives any other process the screen size but no address. The
+ * framebuffer is mapped for the kernel only: the copies here are the one way
+ * to the screen. The check, its log and its audit entry are in this file
+ * (nx_display_require_system) and serve input.* and nxgame.* too.
+ * Specs: docs/desktop/proposals/nxserver-window-protocol.md (approved
+ * 2026-11-01), docs/desktop/proposals/display-security-and-protocol-1.1.md
+ * Part A (approved 2026-12-22).
  *
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT
  */
 
 #include "core/nx_fb.h"
+#include "core/nx_abi.h"
+#include "core/nx_display.h"
 #include "core/process.h"
 #include "core/syscall.h"
 #include "drivers/virtio_gpu.h"
 
 extern void serial_puts(const char *s);
 extern void serial_putc(char c);
+extern uint64_t pit_get_ticks(void);        /* milliseconds */
+extern int paging_user_accessible(uint64_t virt, uint64_t size);
 
 extern uint64_t g_framebuffer_addr;
 extern uint32_t g_framebuffer_width;
 extern uint32_t g_framebuffer_height;
 extern uint32_t g_framebuffer_pitch;
-
-#define FB_DENY_LOG_MAX  8      /* -EPERM lines logged per boot, then one summary */
 
 static void fb_dec(uint64_t v) {
     char buf[21];
@@ -59,19 +67,71 @@ static void fb_hex64(uint64_t v) {
     for (int i = 60; i >= 0; i -= 4) serial_putc(digits[(v >> i) & 0xF]);
 }
 
-/* Log a refused call; rate-limited so a looping app cannot flood serial */
-static void fb_log_denied(const process_t *proc) {
-    static uint32_t denied = 0;
-    denied++;
-    if (denied <= FB_DENY_LOG_MAX) {
-        serial_puts("[FB] DENIED fb.flip_rects from PID ");
-        fb_dec(proc ? proc->pid : 0);
-        serial_puts(" (not a system process, -EPERM)\n");
-        if (denied == FB_DENY_LOG_MAX) {
-            serial_puts("[FB] further fb.flip_rects denials are not logged\n");
-        }
+/* ============ Who may touch the screen, the cursor and input ============ */
+
+static int g_display_secure = 0;
+
+/* A process name comes from a file name: print it without control characters,
+ * so it cannot forge log lines */
+static void fb_put_name(const char *name) {
+    for (int i = 0; i < PROCESS_NAME_MAX && name[i]; i++) {
+        serial_putc((name[i] >= 0x20 && name[i] < 0x7F) ? name[i] : '?');
     }
 }
+
+int nx_display_require_system(uint32_t num) {
+    static nx_deny_log_t s_log;
+    static uint8_t s_audited[(NX_SYSCALL_MAX + 7) / 8];
+
+    process_t *proc = process_current();
+    if (proc && (proc->flags & PROC_FLAG_SYSTEM)) return 0;
+
+    if (num < NX_SYSCALL_MAX && !(s_audited[num / 8] & (1u << (num % 8)))) {
+        s_audited[num / 8] |= (uint8_t)(1u << (num % 8));
+        nx_audit_log(proc ? (int)proc->pid : 0, num, NX_AUDIT_BLOCKED);
+    }
+
+    uint64_t skipped;
+    if (nx_deny_log_step(&s_log, pit_get_ticks(), &skipped)) {
+        serial_puts("[DISPLAY] denied ");
+        serial_puts(nx_syscall_name((int)num));
+        serial_puts(" to pid ");
+        fb_dec(proc ? proc->pid : 0);
+        serial_puts(" (");
+        fb_put_name(proc ? proc->name : "none");
+        serial_puts("): not a system process");
+        if (skipped) {
+            serial_puts("; ");
+            fb_dec(skipped);
+            serial_puts(" more refused since the last line");
+        }
+        serial_puts("\n");
+    }
+    return -EPERM;
+}
+
+void nx_display_check_mapping(void) {
+    uint64_t size = (uint64_t)g_framebuffer_pitch * g_framebuffer_height;
+    g_display_secure = 0;
+    if (!g_framebuffer_addr || size == 0) {
+        serial_puts("[DISPLAY] No framebuffer to check\n");
+        return;
+    }
+    if (paging_user_accessible(g_framebuffer_addr, size)) {
+        serial_puts("[DISPLAY] ERROR: user mode can reach the framebuffer; "
+                    "NX_ABI_FLAG_DISPLAY_SECURE is not set\n");
+        return;
+    }
+    g_display_secure = 1;
+    serial_puts("[DISPLAY] Framebuffer is mapped supervisor-only; screen, cursor "
+                "and global input are for system processes only\n");
+}
+
+int nx_display_secure(void) {
+    return g_display_secure;
+}
+
+/* ============ fb.flip_rects ============ */
 
 /* Copy rows [y0, y1) of columns [x0, x1) from the linear source to @dst
  * (a screen of the framebuffer's size with row pitch @dst_pitch) */
@@ -92,16 +152,12 @@ int64_t sys_fb_flip_rects_impl(uint64_t src, uint64_t urects, uint64_t count,
                                uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
 
+    /* Privilege first, so an app learns nothing from argument checks */
+    if (nx_display_require_system(SYS_FB_FLIP_RECTS) != 0) return -EPERM;
+
     if (!g_framebuffer_addr || g_framebuffer_width == 0 || g_framebuffer_height == 0 ||
         g_framebuffer_pitch < g_framebuffer_width * 4U) {
         return -ENODEV;
-    }
-
-    /* Privilege first, so an app learns nothing from argument checks */
-    process_t *proc = process_current();
-    if (!proc || !(proc->flags & PROC_FLAG_SYSTEM)) {
-        fb_log_denied(proc);
-        return -EPERM;
     }
 
     if (count == 0 || count > NX_FB_RECTS_MAX) return -EINVAL;
@@ -209,9 +265,10 @@ static void kernel_draw_cursor_on(uint8_t *base, uint32_t pitch) {
     }
 }
 
-/* Syscall: Set cursor position from userspace */
+/* Syscall: Set cursor position from userspace (system processes only) */
 int64_t sys_cursor_set_impl(uint64_t x, uint64_t y, uint64_t visible, uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_CURSOR_SET) != 0) return -EPERM;
     g_cursor_x = (int32_t)x;
     g_cursor_y = (int32_t)y;
     g_cursor_visible = (int)visible;
@@ -219,16 +276,16 @@ int64_t sys_cursor_set_impl(uint64_t x, uint64_t y, uint64_t visible, uint64_t a
 }
 /* ============ END KERNEL CURSOR COMPOSITOR ============ */
 
-int64_t sys_fb_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)a2; (void)a3; (void)a4; (void)a5;
-
+/* Copy the screen's description to the caller. @show_addr: include the
+ * framebuffer's address (system processes only). */
+static int64_t fb_info_to_user(uint64_t info_ptr, int show_addr) {
     if (syscall_validate_ptr((void *)info_ptr, sizeof(fb_info_t), 1) != 0) {
         return -EFAULT;
     }
 
     fb_info_t info;
     fb_zero(&info, sizeof(info));   /* 4 bytes of padding before size */
-    info.base_addr = g_framebuffer_addr;
+    info.base_addr = show_addr ? g_framebuffer_addr : 0;
     info.width = g_framebuffer_width;
     info.height = g_framebuffer_height;
     info.pitch = g_framebuffer_pitch;
@@ -239,18 +296,34 @@ int64_t sys_fb_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a
     if (syscall_copy_to_user((void *)info_ptr, &info, sizeof(fb_info_t)) != 0) {
         return -EFAULT;
     }
-
     return 0;
 }
 
+/* int sys_fb_info(fb_info_t *info): open to every process, because apps show
+ * the resolution; only a system process sees base_addr */
+int64_t sys_fb_info_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    const process_t *proc = process_current();
+    return fb_info_to_user(info_ptr, proc && (proc->flags & PROC_FLAG_SYSTEM));
+}
+
+/*
+ * int sys_fb_map(fb_info_t *info or NULL), system processes only
+ *
+ * Fills @info when given and returns 1. It maps nothing and returns no
+ * address (owner decision 2026-12-22): user mode cannot reach the
+ * framebuffer. 1 keeps old callers that test for NULL working.
+ */
 int64_t sys_fb_map_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_FB_MAP) != 0) return -EPERM;
+
+    if (!g_framebuffer_addr) return -ENODEV;
 
     /*
      * NXGPU G3.2 (owner decision 2026-11-30): while the virtio-gpu display is
-     * active there is no CPU-visible scanout to hand out; the screen is a
-     * host resource reached only through fb.flip / fb.flip_rects. Refuse,
-     * the same way a future hardware GPU driver will. No caller uses fb.map.
+     * active the screen is a host resource reached only through fb.flip /
+     * fb.flip_rects. Refuse, the same way a future hardware GPU driver will.
      */
     if (virtio_gpu_display_active()) {
         static uint32_t s_map_refusals = 0;
@@ -261,38 +334,16 @@ int64_t sys_fb_map_impl(uint64_t info_ptr, uint64_t a2, uint64_t a3, uint64_t a4
         return -ENODEV;
     }
 
-    /* For now, just return the framebuffer address (already identity mapped) */
-    /* TODO: Properly map into user address space with mmap */
-
     if (info_ptr) {
-        if (syscall_validate_ptr((void *)info_ptr, sizeof(fb_info_t), 1) != 0) {
-            return -EFAULT;
-        }
-
-        fb_info_t info;
-        fb_zero(&info, sizeof(info));   /* 4 bytes of padding before size */
-        info.base_addr = g_framebuffer_addr;
-        info.width = g_framebuffer_width;
-        info.height = g_framebuffer_height;
-        info.pitch = g_framebuffer_pitch;
-        info.bpp = 32;
-        info.format = 0;
-        info.size = (uint64_t)g_framebuffer_pitch * g_framebuffer_height;
-
-        if (syscall_copy_to_user((void *)info_ptr, &info, sizeof(fb_info_t)) != 0) {
-            return -EFAULT;
-        }
+        int64_t rc = fb_info_to_user(info_ptr, 1);
+        if (rc != 0) return rc;
     }
-
-    serial_puts("[SYSCALL] fb_map: returning addr ");
-    fb_hex64(g_framebuffer_addr);
-    serial_puts("\n");
-
-    return (int64_t)g_framebuffer_addr;
+    return 1;
 }
 
 int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_FB_FLIP) != 0) return -EPERM;
 
     /* The back buffer is linear (width * 4 bytes per row) and must be the
      * caller's own readable memory */

@@ -310,7 +310,7 @@ vmm.o: src/mm/vmm.c
 	$(CC) $(CFLAGS) -c src/mm/vmm.c -o vmm.o
 
 # System calls and process management rules
-syscall.o: src/core/syscall.c include/core/syscall.h include/core/kernel.h include/core/process.h include/network/network.h include/storage/storage.h include/utils/log.h include/fs/file.h
+syscall.o: src/core/syscall.c include/core/nx_display.h include/core/syscall.h include/core/kernel.h include/core/process.h include/network/network.h include/storage/storage.h include/utils/log.h include/fs/file.h
 	$(CC) $(CFLAGS) -c src/core/syscall.c -o syscall.o
 
 nx_handle.o: src/core/nx_handle.c include/core/nx_handle.h include/core/nx_ipc.h include/core/process.h include/core/syscall.h
@@ -328,13 +328,13 @@ nx_mem.o: src/core/nx_mem.c include/core/nx_mem.h include/core/nx_handle.h inclu
 nx_mmap.o: src/core/nx_mmap.c include/core/nx_mmap.h include/core/nx_file.h include/core/process.h include/mm/addrspace.h include/mm/mmap_area.h
 	$(CC) $(CFLAGS) -c src/core/nx_mmap.c -o nx_mmap.o
 
-nx_fb.o: src/core/nx_fb.c include/drivers/virtio_gpu.h include/core/nx_fb.h include/core/process.h include/core/syscall.h
+nx_fb.o: src/core/nx_fb.c include/drivers/virtio_gpu.h include/core/nx_fb.h include/core/nx_display.h include/core/nx_abi.h include/core/process.h include/core/syscall.h
 	$(CC) $(CFLAGS) -c src/core/nx_fb.c -o nx_fb.o
 
-nx_input.o: src/core/nx_input.c include/core/process.h include/core/syscall.h
+nx_input.o: src/core/nx_input.c include/core/nx_display.h include/core/syscall.h
 	$(CC) $(CFLAGS) -c src/core/nx_input.c -o nx_input.o
 
-nx_syscall.o: src/core/nx_syscall.c include/core/nx_abi.h include/core/syscall.h include/core/process.h include/core/syscall_table.def
+nx_syscall.o: src/core/nx_syscall.c include/core/nx_abi.h include/core/nx_fb.h include/core/nx_display.h include/core/syscall.h include/core/process.h include/core/syscall_table.def
 	$(CC) $(CFLAGS) -c src/core/nx_syscall.c -o nx_syscall.o
 
 boot_image.o: src/core/boot_image.c include/core/boot_image.h include/mm/addrspace.h

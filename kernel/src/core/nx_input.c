@@ -2,13 +2,15 @@
  * NeolyxOS input syscalls: input.poll (123) and input.register (124)
  *
  * input.poll drains the kernel's global keyboard and mouse queues. The
- * desktop is the reader; it routes events to windows itself.
+ * desktop is the reader; it routes events to windows itself. Both calls are
+ * for system processes only, checked before the queues are touched, so an app
+ * can neither read what the user types nor make the desktop miss an event.
  *
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT
  */
 
-#include "core/process.h"
+#include "core/nx_display.h"
 #include "core/syscall.h"
 
 extern void serial_puts(const char *s);
@@ -30,6 +32,7 @@ extern int mouse_get_event(int16_t *dx, int16_t *dy, int8_t *dz, uint8_t *button
 
 int64_t sys_input_poll_impl(uint64_t events_ptr, uint64_t max_events, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_INPUT_POLL) != 0) return -EPERM;
 
     if (max_events == 0) return 0;
 
@@ -84,10 +87,10 @@ int64_t sys_input_poll_impl(uint64_t events_ptr, uint64_t max_events, uint64_t a
 }
 
 int64_t sys_input_register_impl(uint64_t types, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)types; (void)a2; (void)a3; (void)a4; (void)a5;
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_INPUT_REGISTER) != 0) return -EPERM;
 
     /* TODO: Register process for specific input types */
-    /* For now, all processes can receive all input */
 
     serial_puts("[SYSCALL] input_register: types=");
     input_dec(types);

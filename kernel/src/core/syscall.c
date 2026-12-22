@@ -17,6 +17,7 @@
 #include "core/nx_fdtab.h"
 #include "core/acpi_power.h"
 #include "core/nx_power.h"
+#include "core/nx_display.h"
 
 /* ============ External Dependencies ============ */
 
@@ -493,6 +494,8 @@ int64_t sys_shutdown_impl(uint64_t flags, uint64_t a2, uint64_t a3, uint64_t a4,
 }
 
 /* ============ NXGame Bridge Syscalls ============ */
+/* System processes only (core/nx_display.h): sessions take over the screen,
+ * and the handles are global slots with no owner. Games draw in a window. */
 
 /* External NXGame Bridge functions */
 extern int nxgame_init(void);
@@ -505,6 +508,7 @@ extern int nxgame_session_stop(void *session);
 extern int nxgame_gpu_acquire(void *session);
 extern void nxgame_gpu_release(void *session);
 extern void *nxgame_gpu_get_buffer(void *session);
+extern void nxgame_buffer_hide_addresses(void *buffer);
 extern int nxgame_gpu_present(void *session, int wait_vsync);
 extern int nxgame_audio_acquire(void *session, uint32_t sample_rate, uint32_t channels, uint32_t buffer_frames);
 extern void nxgame_audio_release(void *session);
@@ -531,6 +535,7 @@ static void *get_session(int handle) {
 
 int64_t sys_nxgame_create_impl(uint64_t type, uint64_t caps, uint64_t quotas_ptr, uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_CREATE) != 0) return -EPERM;
     
     serial_puts("[SYSCALL] nxgame_create type=");
     serial_dec(type);
@@ -570,6 +575,7 @@ int64_t sys_nxgame_create_impl(uint64_t type, uint64_t caps, uint64_t quotas_ptr
 
 int64_t sys_nxgame_destroy_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_DESTROY) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -583,6 +589,7 @@ int64_t sys_nxgame_destroy_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint6
 
 int64_t sys_nxgame_start_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_START) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -594,6 +601,7 @@ int64_t sys_nxgame_start_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_
 
 int64_t sys_nxgame_stop_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_STOP) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -605,6 +613,7 @@ int64_t sys_nxgame_stop_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t
 
 int64_t sys_nxgame_gpu_acquire_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_GPU_ACQUIRE) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -616,6 +625,7 @@ int64_t sys_nxgame_gpu_acquire_impl(uint64_t handle, uint64_t a2, uint64_t a3, u
 
 int64_t sys_nxgame_gpu_release_impl(uint64_t handle, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_GPU_RELEASE) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -628,6 +638,7 @@ int64_t sys_nxgame_gpu_release_impl(uint64_t handle, uint64_t a2, uint64_t a3, u
 
 int64_t sys_nxgame_gpu_present_impl(uint64_t handle, uint64_t wait_vsync, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_GPU_PRESENT) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -638,6 +649,7 @@ int64_t sys_nxgame_gpu_present_impl(uint64_t handle, uint64_t wait_vsync, uint64
 }
 
 int64_t sys_nxgame_audio_impl(uint64_t handle, uint64_t cmd, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
+    if (nx_display_require_system(SYS_NXGAME_AUDIO) != 0) return -EPERM;
     void *session = get_session((int)handle);
     if (!session) {
         return -EBADF;
@@ -656,6 +668,7 @@ int64_t sys_nxgame_audio_impl(uint64_t handle, uint64_t cmd, uint64_t arg1, uint
 
 int64_t sys_nxgame_input_impl(uint64_t handle, uint64_t state_ptr, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_INPUT) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -676,6 +689,7 @@ int64_t sys_nxgame_input_impl(uint64_t handle, uint64_t state_ptr, uint64_t a3, 
 
 int64_t sys_nxgame_get_buffer_impl(uint64_t handle, uint64_t buf_info_ptr, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
+    if (nx_display_require_system(SYS_NXGAME_GET_BUFFER) != 0) return -EPERM;
     
     void *session = get_session((int)handle);
     if (!session) {
@@ -688,14 +702,16 @@ int64_t sys_nxgame_get_buffer_impl(uint64_t handle, uint64_t buf_info_ptr, uint6
     }
     
     /* Copy buffer info to user: 64 bytes, nxgame_buffer_t first, the rest
-     * zero. The kernel struct is smaller than 64 bytes and lives inside the
+     * zero, and without the kernel's addresses (user mode cannot use them).
+     * The kernel struct is smaller than 64 bytes and lives inside the
      * session, so copying 64 bytes straight from it would hand out the
      * session fields that follow it. */
-    uint8_t info[64];
+    _Alignas(8) uint8_t info[64];
     sc_zero(info, sizeof(info));
     uint32_t n = g_nxgame_buffer_size < sizeof(info) ? g_nxgame_buffer_size : (uint32_t)sizeof(info);
     const uint8_t *src = (const uint8_t *)buffer;
     for (uint32_t i = 0; i < n; i++) info[i] = src[i];
+    nxgame_buffer_hide_addresses(info);
     if (syscall_copy_to_user((void *)buf_info_ptr, info, sizeof(info)) != 0) {
         return -EFAULT;
     }

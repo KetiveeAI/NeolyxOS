@@ -33,7 +33,7 @@
 /* ============ Framebuffer Globals for Syscalls ============ */
 /* 
  * These globals are used by sys_fb_* syscalls in nx_fb.c
- * They provide userspace access to the framebuffer for the desktop shell.
+ * They describe the screen the kernel copies the desktop's frames to.
  * DEFINED in kernel_main.c - only extern declare here to avoid duplicates.
  */
 extern uint64_t g_framebuffer_addr;
@@ -404,12 +404,14 @@ void nx_kernel_start(void) {
         
         /*
          * Kernel-owned page tables: identity map 0-4GB (supervisor only).
-         * The framebuffer gets PAGE_USER so the desktop compositor can
-         * reach it; everything a process owns lives in its private window.
+         * The framebuffer is supervisor only too: the desktop presents
+         * through fb.flip_rects, and nothing else may draw on the screen.
+         * Everything a process owns lives in its private window.
          */
         extern void paging_init(void);
         extern void paging_activate(void);
         extern int paging_map_framebuffer(uint64_t fb_addr, uint64_t fb_size);
+        extern void nx_display_check_mapping(void);
         extern int addrspace_init(void);
         
         splash_update(80, 0);
@@ -417,10 +419,11 @@ void nx_kernel_start(void) {
         paging_init();
         uint64_t fb_size = (uint64_t)g_framebuffer_pitch * g_framebuffer_height;
         if (paging_map_framebuffer(g_framebuffer_addr, fb_size) != 0) {
-            serial_puts("[KERNEL] WARNING: Failed to map framebuffer for userspace\n");
+            serial_puts("[KERNEL] WARNING: Failed to map the framebuffer\n");
         }
         paging_activate();
-        
+        nx_display_check_mapping();
+
         int launched = 0;
         if (addrspace_init() != 0) {
             serial_puts("[KERNEL] ERROR: per-process address spaces unavailable\n");
