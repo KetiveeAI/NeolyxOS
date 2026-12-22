@@ -68,7 +68,7 @@ TESTS=(
     wintest:300 nxwtest:300
     nxgpudemo:300
     cxxhello:300
-    mmaptest:180 ptytest:180 bustest:120 nxvideodemo:120
+    mmaptest:180 ptytest:180 proctest:300 bustest:120 nxvideodemo:120
     "nxuitest:300:window open: click the buttons"
     memprobe:60
     "cpuhog:120:kloops in 20 s"
