@@ -183,7 +183,7 @@ int fat_write_cluster(fat_mount_t *fat, uint32_t cluster, const void *buffer);
 uint32_t fat_get_next_cluster(fat_mount_t *fat, uint32_t cluster);
 
 /**
- * Allocate a free cluster.
+ * Allocate a free cluster. 0 when the disk is full or fails (logged).
  */
 uint32_t fat_alloc_cluster(fat_mount_t *fat);
 
