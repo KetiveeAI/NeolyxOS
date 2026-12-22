@@ -52,6 +52,8 @@ extern uint32_t g_framebuffer_pitch;
 #define VGPU_CURSOR_RES_ID    2u
 #define VGPU_CURSOR_BYTES     (CURSOR_HW_PIXELS * 4u)
 #define VGPU_CURSOR_PAGES     ((VGPU_CURSOR_BYTES + VIRTQ_PAGE_SIZE - 1u) / VIRTQ_PAGE_SIZE)
+
+_Static_assert(CURSOR_HW_DIM == VIRTIO_GPU_CURSOR_DIM, "cursor picture and cursor resource sizes must match");
 #define VGPU_SCANOUT          0u
 #define VGPU_IDENTITY_LIMIT   0x100000000ull
 

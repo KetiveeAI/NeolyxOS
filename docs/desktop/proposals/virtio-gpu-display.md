@@ -399,9 +399,14 @@ head still shows it.
 
 ## G3.3 amendment (2026-12-22, owner decision)
 
-Asked whether the desktop's own cursor should use the hardware cursor, the
-owner chose a new syscall over "the desktop switches to the kernel arrow"
-and over "kernel only, as first planned". This section is the spec for it.
+Asked in chat on 2026-12-22 whether the desktop's own cursor should use
+the hardware cursor, the owner chose a new syscall over "the desktop
+switches to the kernel arrow" and over "kernel only, as first planned".
+This section is the spec for it. The registry's doc-only `[ABI]` batch
+step was skipped: the decision was made in that chat and this pull request
+carries the spec, the registry row and the code together. Not using an ABI
+flag (registry rules 5 and 6) is part of the same decision and is for the
+owner and S10 to confirm when reviewing.
 
 ### `cursor.image` (syscall 168, S9 block, system processes only)
 
@@ -421,10 +426,14 @@ int cursor.image(const uint32_t *pixels, uint32_t size, uint32_t hot);
   kernel answers `-ENOSYS`, which the caller treats the same way. No ABI
   flag is used: the answer itself tells the caller everything, and only
   five flags are left.
-- `-EPERM` (not a system process; checked first, logged rate-limited),
+- `-EPERM` (not a system process; checked first; the first 8 per boot are
+  logged, then one notice),
   `-EINVAL` (size or hot spot out of range, or high bits set), `-EFAULT`
-  (pixels not the caller's readable memory), `-EIO` (the device failed;
-  the display has fallen back to GOP).
+  (pixels not the caller's readable memory), `-EIO` (the device failed
+  while the picture was sent; the display has fallen back to GOP). A
+  fallback that happens earlier in the call, while the display is being
+  started, gives `-ENODEV`. Refusals other than `-EPERM` are logged too
+  (the first 8 per boot).
 - `pixels == 0`: stop using the caller's picture; the kernel arrow is the
   hardware cursor again. Returns 0.
 
@@ -437,9 +446,11 @@ time, for the whole system: the window server owns the pointer.
 Unchanged for every existing caller: it stores the position and
 visibility and returns 0. New: once a `cursor.image` picture was
 accepted, if the virtio display later falls back to GOP, `cursor.set`
-returns 1 (`NX_CURSOR_SOFTWARE` in `nx_fb.h`) from then on, until the next
-successful `cursor.image`. That tells the window server to draw its own
-cursor again. A caller that never called `cursor.image` never sees 1.
+returns 1 (`NX_CURSOR_SOFTWARE` in `nx_fb.h`) to the process that gave the
+picture, from then on, until it calls `cursor.image` again (a new picture
+or `pixels == 0`). That tells the window server to draw its own cursor
+again. Every other process gets 0, so nothing learns of the fallback from
+`cursor.set` unless it owned the picture.
 
 ### Kernel behaviour
 
@@ -521,14 +532,14 @@ pointer at 640,400, then one `move` per pointer move.
 
 | Gate | Result |
 | --- | --- |
-| Pointer moves with no frame copy, counted in the log | **Met in the kernel:** a move is one `MOVE_CURSOR` (32 to 76 us round trip), the cursor is never drawn into a frame, and `fb.flip` with no frame flushes nothing. **Not met by the desktop as a whole:** see below |
+| Pointer moves with no frame copy, counted in the log | **Met in the kernel:** a move is one `MOVE_CURSOR` (31 to 93 us round trip over two runs), the cursor is never drawn into a frame, and `fb.flip` with no frame flushes nothing. **Not met by the desktop as a whole:** see below |
 | Cursor image matches the fallback arrow | Host test: the uploaded picture composited over a background equals the software arrow pixel for pixel. Not checked on screen: `screendump` leaves the cursor plane out (the virtio-head capture has no arrow, as expected) |
 | The desktop's cursor is the hardware cursor | Yes (`[NXUI] cursor: hardware cursor`, hot spot 4,3, QEMU trace) |
 | After a forced fallback the desktop draws it again | Yes: flush 300 timed out, then `[CURSOR] hardware cursor gone` and `[NXUI] cursor: hardware cursor gone; drawing it into frames again`; the GOP capture shows the desktop's own arrow at the pointer, identical to the normal image; ticker, fbtest, nxgpudemo, fdtest and wintest passed afterwards |
 | Normal image, device present (probe off) | ticker, fbtest, nxgpudemo, fdtest, wintest pass; `[NXUI] cursor: drawn into frames`; no cursor commands in the QEMU trace |
 | Forced image, device present | the same five pass |
 | Both kernels without the device | fbtest, fdtest pass; desktop draws its own cursor |
-| Host tests (`--werror`) | 39 pass; `cursor_image_test` 120 checks (nx_cursor.c against a fake driver: privilege, arguments, fallback, no retry), `virtio_proto_test` 560296 checks, libc ABI check 95 syscalls |
+| Host tests (`--werror`) | 39 pass; `cursor_image_test` 134 checks (nx_cursor.c against a fake driver: privilege, arguments, fallback, "lost" told only to the picture's owner, no retry), `virtio_proto_test` 560296 checks, libc ABI check 95 syscalls |
 
 **Why the desktop still copies frames when the pointer moves.** The
 window-protocol spec (Decision 3, approved 2026-11-01) has the desktop
@@ -539,6 +550,23 @@ and the normal image drew 185 to 217 full frames per 300 ticks. The
 hardware cursor removes the cursor's own drawing and damage; making a bare
 pointer move draw nothing needs hover-aware damage in the desktop, which
 changes that approved spec, so it is left for the owner.
+
+Reviewed on 2026-12-22 by five parallel passes (syscall security, virtio
+spec and hostile device, cursor state machine, desktop and ABI, docs and
+registry). Fixed from that: `fb.flip` lost the arrow for good after a
+fallback in an earlier call (it now syncs the cursor on every call, and
+draws the arrow onto the GOP framebuffer when its own flush falls back);
+`cursor.set`'s `NX_CURSOR_SOFTWARE` went to every caller (now only to the
+picture's owner, so no app learns of a fallback that way); refused
+`cursor.image` calls are now logged; doc wording; the two 64-pixel
+constants are tied by a static assert; more host-test cases. Left as they
+are, and why: any app can make the kernel send cursor commands through
+`cursor.set`, as it can send flushes through `fb.flip` (both `PRIV_USER`
+before this change); a software arrow drawn into the GOP before virtio
+starts can stay on screen until the next full frame (as before G3.3); the
+pointer is invisible for one tick (16 ms) after a fallback until the
+desktop's next `cursor.set`; if the desktop exits, its picture stays the
+hardware cursor (the desktop is the session).
 
 Not verified: the kernel arrow shown on screen by the hardware cursor (no
 test program uses `fb.flip` with `cursor.set`; it was defined, hidden, on

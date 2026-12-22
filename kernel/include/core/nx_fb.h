@@ -44,9 +44,11 @@ _Static_assert(sizeof(nx_fb_rect_t) == 16, "nx_fb_rect_t layout is frozen at 16 
 #define NX_CURSOR_SIZE(w, h)        ((uint32_t)(w) | ((uint32_t)(h) << 16))
 #define NX_CURSOR_HOT(x, y)         ((uint32_t)(x) | ((uint32_t)(y) << 16))
 
-/* cursor.set (128) returns this, instead of 0, once the hardware cursor a
- * cursor.image call set up is gone (the display fell back): draw your own
- * cursor again. Callers that never used cursor.image never see it. */
+/* cursor.set (128) returns this, instead of 0, to the process whose
+ * cursor.image picture is gone (the display fell back): draw your own
+ * cursor again. It keeps doing so until that process calls cursor.image
+ * again (a new picture, or pixels == 0). Every other caller gets 0.
+ * Other cursor.image results (-EPERM, -EINVAL, -EFAULT, -EIO): see the spec. */
 #define NX_CURSOR_SOFTWARE          1
 
 /*

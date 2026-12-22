@@ -98,8 +98,10 @@ int virtio_gpu_cursor_active(void);
  * resource and its backing). Copies the picture, TRANSFER_TO_HOST_2D on the
  * control queue, then UPDATE_CURSOR on the cursor queue, each awaited with
  * the 100 ms bound. Returns VIRTIO_OK, VIRTIO_E_INVAL (not active, bad
- * argument; nothing sent) or a negative code after a device failure: then
- * the display has fallen back to the GOP framebuffer, as for a failed flush.
+ * argument; nothing sent), VIRTIO_E_NOMEM (no pages for the cursor: the
+ * display stays and every later call answers the same), or another
+ * negative code after a device failure: then the display has fallen back
+ * to the GOP framebuffer, as for a failed flush.
  */
 int virtio_gpu_cursor_define(const uint32_t *img, uint32_t hot_x, uint32_t hot_y,
                              int32_t x, int32_t y, int visible);

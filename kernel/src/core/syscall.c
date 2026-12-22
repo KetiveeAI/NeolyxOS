@@ -891,10 +891,11 @@ int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4
      */
     uint32_t vpitch = 0;
     uint8_t *vt = virtio_gpu_display_target(&vpitch);
-    if (vt) {
-        nx_cursor_hw_sync();            /* may define the arrow, or fall back */
-        if (!virtio_gpu_display_active()) vt = 0;
-    }
+    /* Every call, on either path: defines the hardware arrow while virtio
+     * is active (which may fall back), and returns to the software arrow
+     * once it is not (a fallback in an earlier fb.flip_rects, say) */
+    nx_cursor_hw_sync();
+    if (vt && !virtio_gpu_display_active()) vt = 0;
     if (vt && g_framebuffer_width && g_framebuffer_height) {
         virtio_gpu_bbox_t damage;
         virtio_gpu_bbox_reset(&damage);
@@ -917,7 +918,13 @@ int64_t sys_fb_flip_impl(uint64_t src_ptr, uint64_t a2, uint64_t a3, uint64_t a4
             }
         }
         nx_cursor_draw_software(vt, vpitch);
-        (void)virtio_gpu_display_flush(&damage);
+        if (virtio_gpu_display_flush(&damage) != VIRTIO_OK) {
+            /* The driver fell back and repainted the GOP framebuffer from the
+             * backing store, which has no arrow while the hardware cursor
+             * drew it: back to the software arrow, drawn there now */
+            nx_cursor_hw_sync();
+            nx_cursor_draw_software((uint8_t *)g_framebuffer_addr, g_framebuffer_pitch);
+        }
         return 0;
     }
 

@@ -234,6 +234,7 @@ static void test_args(void) {
  * known point: display off, no custom picture, nothing marked lost. */
 static void settle(void) {
     g_proc.flags = PROC_FLAG_SYSTEM;
+    g_proc.pid = 1;
     g_no_proc = 0;
     (void)sys_cursor_image_impl(0, 0, 0, 0, 0);     /* clears "lost" */
     fk_reset();
@@ -351,22 +352,45 @@ static void test_custom(void) {
 
 static void test_custom_lost_on_sync(void) {
     /* The display falls back during a frame flush (not a cursor command):
-     * the next cursor.set notices it */
+     * the next cursor.set from the picture's owner notices it */
     settle();
     fk.active = 1;
     CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(32, 32), 0, 0, 0) == 0);
     fk_fall_back();
+    g_proc.pid = 7;                                       /* another process */
+    CHECK(sys_cursor_set_impl(5, 5, 1, 0, 0) == 0);       /* is not told */
+    CHECK(!nx_cursor_hw_active());
+    g_proc.pid = 1;                                       /* the owner */
     CHECK(sys_cursor_set_impl(5, 5, 1, 0, 0) == NX_CURSOR_SOFTWARE);
-    /* A new picture once a display is back is accepted and clears "lost" */
-    fk.active = 1;
-    CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(32, 32), 0, 0, 0) == 0);
+    g_proc.pid = 7;
     CHECK(sys_cursor_set_impl(6, 6, 1, 0, 0) == 0);
-    /* Back to the arrow while the display lives */
+    g_proc.pid = 1;
+    CHECK(sys_cursor_set_impl(6, 6, 1, 0, 0) == NX_CURSOR_SOFTWARE);
+    /* The device stays dead: a new picture is refused, "lost" stays */
+    CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(32, 32), 0, 0, 0) == -ENODEV);
+    CHECK(sys_cursor_set_impl(6, 6, 1, 0, 0) == NX_CURSOR_SOFTWARE);
+}
+
+static void test_back_to_arrow(void) {
+    /* cursor.image(NULL) while the display lives: the arrow again */
+    settle();
+    fk.active = 1;
+    CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(32, 32),
+                                NX_CURSOR_HOT(4, 3), 0, 0) == 0);
     CHECK(sys_cursor_image_impl(0, 0, 0, 0, 0) == 0);
     static uint32_t arrow[CURSOR_HW_PIXELS];
     cursor_arrow_hw_image(arrow);
-    CHECK(memcmp(fk.img, arrow, sizeof(arrow)) == 0 && fk.hot_x == 0);
+    CHECK(memcmp(fk.img, arrow, sizeof(arrow)) == 0 && fk.hot_x == 0 && fk.hot_y == 0);
     CHECK(nx_cursor_hw_active());
+    CHECK(sys_cursor_set_impl(7, 7, 1, 0, 0) == 0);
+
+    /* The arrow cannot be defined again (device fault): software cursor,
+     * cleared, nothing reported lost */
+    CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(32, 32), 0, 0, 0) == 0);
+    fk.fail_define = 1;
+    CHECK(sys_cursor_image_impl(0, 0, 0, 0, 0) == 0);
+    CHECK(!nx_cursor_hw_active() && !fk.active);
+    CHECK(sys_cursor_set_impl(8, 8, 1, 0, 0) == 0);
 }
 
 static void test_define_failures(void) {
@@ -379,6 +403,16 @@ static void test_define_failures(void) {
     CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(32, 32), 0, 0, 0) == -EIO);
     CHECK(!nx_cursor_hw_active());
     CHECK(sys_cursor_set_impl(5, 5, 0, 0, 0) == 0);
+
+    /* Replacing an accepted picture fails: -EIO, and the old picture counts
+     * as lost (its owner draws its own cursor again) */
+    settle();
+    fk.active = 1;
+    CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(32, 32), 0, 0, 0) == 0);
+    fk.fail_define = 1;
+    CHECK(sys_cursor_image_impl((uint64_t)(uintptr_t)g_pic, NX_CURSOR_SIZE(16, 16), 0, 0, 0) == -EIO);
+    CHECK(!nx_cursor_hw_active());
+    CHECK(sys_cursor_set_impl(5, 5, 1, 0, 0) == NX_CURSOR_SOFTWARE);
 }
 
 static void test_no_memory(void) {
@@ -407,6 +441,7 @@ int main(void) {
     test_arrow_hw();
     test_custom();
     test_custom_lost_on_sync();
+    test_back_to_arrow();
     test_define_failures();
     test_no_memory();
     printf("cursor_image_test: %d checks, %d failed\n", g_checks, g_fail);

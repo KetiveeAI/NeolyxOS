@@ -37,7 +37,8 @@ extern uint32_t g_framebuffer_width;
 extern uint32_t g_framebuffer_height;
 
 #define CUR_TAG             "[CURSOR] "
-#define CUR_DENY_LOG_MAX    8   /* -EPERM lines logged per boot, then one summary */
+#define CUR_DENY_LOG_MAX    8   /* -EPERM lines logged per boot, then one notice */
+#define CUR_FAIL_LOG_MAX    8   /* other refused cursor.image calls logged per boot */
 
 /* Who draws the pointer */
 #define HW_NONE     0           /* software arrow (fb.flip draws it) */
@@ -51,6 +52,7 @@ static volatile int g_cursor_visible = 1;
 static int g_hw = HW_NONE;
 static int g_hw_unavailable;    /* defining failed without a fallback: stay software */
 static int g_custom_lost;       /* a cursor.image picture was lost to a fallback */
+static uint64_t g_custom_pid;   /* process whose picture it is (told about the loss) */
 
 /* The picture being sent (16 KiB; static, not on the syscall stack) */
 static uint32_t g_img[CURSOR_HW_PIXELS];
@@ -144,7 +146,11 @@ int64_t sys_cursor_set_impl(uint64_t x, uint64_t y, uint64_t visible, uint64_t a
             nx_cursor_hw_sync();    /* the driver fell back (logged) */
         }
     }
-    return g_custom_lost ? NX_CURSOR_SOFTWARE : 0;
+    /* Only the process whose picture was lost is told; for every other
+     * caller cursor.set keeps returning 0, as before G3.3 */
+    process_t *proc = process_current();
+    if (g_custom_lost && proc && proc->pid == g_custom_pid) return NX_CURSOR_SOFTWARE;
+    return 0;
 }
 
 static void cur_log_denied(const process_t *proc) {
@@ -158,6 +164,23 @@ static void cur_log_denied(const process_t *proc) {
             serial_puts(CUR_TAG "further cursor.image denials are not logged\n");
         }
     }
+}
+
+/* Log a refused cursor.image (not -EPERM); the first CUR_FAIL_LOG_MAX per boot */
+static int64_t cur_refuse(const process_t *proc, const char *why, int64_t rc) {
+    static uint32_t refused = 0;
+    refused++;
+    if (refused <= CUR_FAIL_LOG_MAX) {
+        serial_puts(CUR_TAG "cursor.image from PID ");
+        cur_dec(proc ? proc->pid : 0);
+        serial_puts(" refused: ");
+        serial_puts(why);
+        serial_puts("\n");
+        if (refused == CUR_FAIL_LOG_MAX) {
+            serial_puts(CUR_TAG "further refused cursor.image calls are not logged\n");
+        }
+    }
+    return rc;
 }
 
 /* int cursor.image(const uint32_t *pixels, uint32_t size, uint32_t hot) */
@@ -176,6 +199,7 @@ int64_t sys_cursor_image_impl(uint64_t upixels, uint64_t size, uint64_t hot,
         /* Back to the kernel arrow (sync first: the display may have fallen
          * back already, and then there is nothing to redefine) */
         nx_cursor_hw_sync();
+        int had = (g_hw == HW_CUSTOM) || g_custom_lost;
         if (g_hw == HW_CUSTOM) {
             if (cur_define_arrow() == VIRTIO_OK) {
                 g_hw = HW_ARROW;
@@ -184,30 +208,46 @@ int64_t sys_cursor_image_impl(uint64_t upixels, uint64_t size, uint64_t hot,
             }
         }
         g_custom_lost = 0;              /* the caller gave the picture up */
-        serial_puts(CUR_TAG "cursor.image cleared by PID ");
-        cur_dec(proc->pid);
-        serial_puts("\n");
+        g_custom_pid = 0;
+        if (had) {
+            serial_puts(CUR_TAG "cursor.image cleared by PID ");
+            cur_dec(proc->pid);
+            serial_puts("; the kernel arrow is the cursor\n");
+        }
         return 0;
     }
 
     uint32_t w, h, hot_x, hot_y;
-    if (cursor_image_args(size, hot, &w, &h, &hot_x, &hot_y) != 0) return -EINVAL;
-    if (syscall_validate_ptr((const void *)upixels, (size_t)w * h * 4u, 0) != 0) return -EFAULT;
+    if (cursor_image_args(size, hot, &w, &h, &hot_x, &hot_y) != 0) {
+        return cur_refuse(proc, "size or hot spot out of range (-EINVAL)", -EINVAL);
+    }
+    if (syscall_validate_ptr((const void *)upixels, (size_t)w * h * 4u, 0) != 0) {
+        return cur_refuse(proc, "pixels not readable (-EFAULT)", -EFAULT);
+    }
 
     /* Starts the scanout if this comes before the first frame */
     uint32_t pitch = 0;
     (void)virtio_gpu_display_target(&pitch);
     nx_cursor_hw_sync();
-    if (!virtio_gpu_display_active() || g_hw_unavailable) return -ENODEV;
+    if (!virtio_gpu_display_active() || g_hw_unavailable) {
+        return cur_refuse(proc, "no hardware cursor (-ENODEV)", -ENODEV);
+    }
 
-    if (cursor_hw_image_from_premul(g_img, (const uint32_t *)upixels, w, h) != 0) return -EINVAL;
+    if (cursor_hw_image_from_premul(g_img, (const uint32_t *)upixels, w, h) != 0) {
+        return cur_refuse(proc, "picture conversion (-EINVAL)", -EINVAL);
+    }
     int rc = virtio_gpu_cursor_define(g_img, hot_x, hot_y, g_cursor_x, g_cursor_y, g_cursor_visible);
     if (rc != VIRTIO_OK) {
         nx_cursor_hw_sync();
-        return virtio_gpu_display_active() ? -ENODEV : -EIO;
+        if (virtio_gpu_display_active()) {
+            g_hw_unavailable = 1;   /* out of memory: not retried (logged by the driver) */
+            return cur_refuse(proc, "no memory for the hardware cursor (-ENODEV)", -ENODEV);
+        }
+        return cur_refuse(proc, "device failed, display fell back (-EIO)", -EIO);
     }
     g_hw = HW_CUSTOM;
     g_custom_lost = 0;
+    g_custom_pid = proc->pid;
     serial_puts(CUR_TAG "cursor.image ");
     cur_dec(w);
     serial_puts("x");
