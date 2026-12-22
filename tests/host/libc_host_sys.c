@@ -7,12 +7,16 @@
  * on a raw Linux system call and returns what the NeolyxOS kernel returns,
  * including its error conventions:
  *
- *   NXC_TEST_FILEIO unset   the kernel as it is today (ABI 1.4): file
+ *   NXC_TEST_FILEIO unset   the kernel before S3 (ABI 1.4): file
  *                           errors are -errno for open/stat/close and VFS
  *                           codes (-1..-12) for read/write/seek/mkdir/
  *                           rmdir/rename; no standard descriptors.
  *   NXC_TEST_FILEIO=1       the S3 file-I/O ABI (NX_ABI_FLAG_FILEIO): every
  *                           file call returns -errno; fds 0-2 are open.
+ *   NXC_TEST_ERRNO=1        the kernel as it is today: file calls return
+ *                           -errno, dup and unlink exist and rmdir takes
+ *                           directories only, but the FILEIO flag is not
+ *                           set yet. Implied by NXC_TEST_FILEIO=1.
  *   NXC_TEST_HEAP_MB=n      size of the brk reserve (default 64, as the
  *                           kernel), for out-of-memory tests.
  *   NXC_TEST_MMAP=0|1       mmap/munmap (11, 12) off (-ENOSYS, as kernels
@@ -47,6 +51,7 @@
 #define LX_LSEEK          8
 #define LX_MMAP           9
 #define LX_MPROTECT       10
+#define LX_DUP            32
 #define LX_NANOSLEEP      35
 #define LX_GETPID         39
 #define LX_RENAME         82
@@ -110,6 +115,7 @@ __asm__(
 
 static char **g_envp;
 static int    g_fileio;
+static int    g_errno_abi;
 static uint64_t g_heap_reserve = 64ull << 20;
 static int    g_mmap_on;
 static uint64_t g_mmap_size = 160ull << 20;
@@ -141,6 +147,8 @@ _Noreturn void __host_start(long *sp) {
         while (*v >= '0' && *v <= '9') mb = mb * 10 + (uint64_t)(*v++ - '0');
         if (mb >= 1 && mb <= 4096) g_heap_reserve = mb << 20;
     }
+    v = host_getenv("NXC_TEST_ERRNO");
+    g_errno_abi = g_fileio || (v && v[0] == '1');
     g_mmap_on = g_fileio;
     v = host_getenv("NXC_TEST_MMAP");
     if (v) g_mmap_on = (v[0] == '1');
@@ -167,7 +175,7 @@ static int nx_errno(long lx_err) {
     }
 }
 
-/* Today's kernel turns VFS failures into VFS codes, not errno */
+/* The kernel before S3 turns VFS failures into VFS codes, not errno */
 static long vfs_code(long lx_err) {
     switch (nx_errno(lx_err)) {
     case ENOENT:    return -1;
@@ -186,12 +194,12 @@ static long vfs_code(long lx_err) {
     }
 }
 
-/* -errno style result (open, stat, close; everything with FILEIO) */
+/* -errno style result (open, stat, close; everything on newer kernels) */
 static long ret_errno(long r) { return (r < 0) ? -(long)nx_errno(-r) : r; }
 
 /* read/write/seek: -EBADF / -EFAULT, or a VFS code */
 static long ret_rw(long r) {
-    if (r >= 0 || g_fileio) return ret_errno(r);
+    if (r >= 0 || g_errno_abi) return ret_errno(r);
     if (r == -9) return -EBADF;
     if (r == -14) return -EFAULT;
     return vfs_code(-r);
@@ -199,7 +207,7 @@ static long ret_rw(long r) {
 
 /* readdir/mkdir/rmdir/rename: -EFAULT or a VFS code */
 static long ret_vfs(long r) {
-    if (r >= 0 || g_fileio) return ret_errno(r);
+    if (r >= 0 || g_errno_abi) return ret_errno(r);
     if (r == -14) return -EFAULT;
     return vfs_code(-r);
 }
@@ -380,7 +388,7 @@ long nxsys_write(int fd, const void *buf, size_t count) {
 }
 
 long nxsys_seek(int fd, int64_t offset, int whence) {
-    if (whence < 0 || whence > 2) return g_fileio ? -EINVAL : -10;
+    if (whence < 0 || whence > 2) return g_errno_abi ? -EINVAL : -10;
     return ret_rw(LX3(LX_LSEEK, fd, offset, whence));
 }
 
@@ -416,9 +424,22 @@ long nxsys_mkdir(const char *path, uint32_t mode) {
     return ret_vfs(LX2(LX_MKDIR, path, mode ? mode : 0755));
 }
 
-/* The kernel's rmdir removes a file or an empty directory */
+/* Only the refusal matters to nxlibc: it probes with dup(-1) */
+long nxsys_dup(int fd) {
+    if (!g_errno_abi) return -ENOSYS;
+    return ret_errno(LX1(LX_DUP, fd));
+}
+
+long nxsys_unlink(const char *path) {
+    if (!g_errno_abi) return -ENOSYS;
+    if (!path) return -EFAULT;
+    return ret_errno(LX1(LX_UNLINK, path));
+}
+
+/* An empty directory; before S3 the kernel's rmdir removed files too */
 long nxsys_rmdir(const char *path) {
     if (!path) return -EFAULT;
+    if (g_errno_abi) return ret_errno(LX1(LX_RMDIR, path));
     long r = LX1(LX_UNLINK, path);
     if (r == -21 /* EISDIR */) r = LX1(LX_RMDIR, path);
     return ret_vfs(r);
