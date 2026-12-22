@@ -21,8 +21,9 @@ store client and the Zepra browser.
   callback gets one line per request, redirect and failure.
 - **Trust comes from the caller.** HTTPS needs an `nxt_trust_store`, for
   example from `nxt_roots_load()`. Without one, an https URL fails with
-  `NXH_ERR_NO_ROOTS` before anything connects. Which roots NeolyxOS ships
-  is owner decision D5, and this library never picks roots itself.
+  `NXH_ERR_NO_ROOTS` before anything connects. A request never picks roots
+  itself; `nxh_neolyx_load_roots()` loads the Mozilla list NeolyxOS ships
+  (`config/root-store/`).
 
 ## Use
 
@@ -39,8 +40,15 @@ nxh_platform plat;
 nxh_platform_neolyx(&plat, &nx);
 nxh_client_init(&client, &plat);
 
+static uint8_t roots_buf[NXH_ROOTS_FILE_MAX];   /* both must outlive store */
+static nxt_x509_cert roots[NXH_ROOTS_MAX];
+nxt_trust_store store;
+if (nxh_neolyx_load_roots(&nx, roots_buf, sizeof roots_buf, roots, NXH_ROOTS_MAX,
+                          &store, NULL) != NXH_OK)
+    log("no root certificates: https will fail");
+
 nxh_options opt = { 0 };
-opt.roots = &store;                /* nxt_trust_store from nxt_roots_load() */
+opt.roots = &store;                /* or your own nxt_trust_store */
 opt.body_buf = body;
 opt.body_cap = sizeof body;        /* or body_fn + max_body to stream */
 
@@ -61,7 +69,7 @@ order. Another platform, such as a host build of Zepra, can fill
 | --- | --- |
 | `nxhttp/http.h` | `nxh_request_run()`, the request, options, response and platform types, limits |
 | `nxhttp/url.h` | `nxh_url_parse()`, `nxh_url_resolve()` (RFC 3986 5.2), `nxh_url_format()` |
-| `nxhttp/neolyx.h` | `nxh_platform_neolyx()`: the NeolyxOS platform on nxlibc's `nxsys_*` calls |
+| `nxhttp/neolyx.h` | `nxh_platform_neolyx()`: the NeolyxOS platform on nxlibc's `nxsys_*` calls; `nxh_neolyx_load_roots()`: the shipped root certificates |
 | `nxhttp/err.h` | result codes and `nxh_err_str()` |
 
 ## What it does

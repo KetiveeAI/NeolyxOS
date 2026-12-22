@@ -57,38 +57,6 @@ uint64_t pit_get_ticks(void) {
     return (uint64_t)syscall0(3);  /* SYS_TIME */
 }
 
-/* ============ Graphics Functions (stubs for now) ============ */
-
-void fill_rect_alpha(int x, int y, int w, int h, uint32_t color, uint8_t alpha) {
-    (void)x; (void)y; (void)w; (void)h; (void)color; (void)alpha;
-    /* TODO: Implement with framebuffer syscall */
-}
-
-void fill_rounded_rect(int x, int y, int w, int h, int r, uint32_t color) {
-    (void)x; (void)y; (void)w; (void)h; (void)r; (void)color;
-    /* TODO: Implement with framebuffer syscall */
-}
-
-void fill_circle(int cx, int cy, int r, uint32_t color) {
-    (void)cx; (void)cy; (void)r; (void)color;
-    /* TODO: Implement with framebuffer syscall */
-}
-
-void draw_text_large(int x, int y, const char *text, uint32_t color) {
-    (void)x; (void)y; (void)text; (void)color;
-    /* TODO: Implement with syscall */
-}
-
-/* ============ Session Management (stubs) ============ */
-
-void session_lock(void) {
-    /* TODO: Implement via syscall */
-}
-
-void session_unlock(void) {
-    /* TODO: Implement via syscall */
-}
-
 /* ============ Memset (required by some code) ============ */
 /* The host preview build links the host C library, which provides these. */
 #ifndef NX_HOST_PREVIEW

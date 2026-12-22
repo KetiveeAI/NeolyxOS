@@ -5,7 +5,11 @@
  * window; it is not part of the desktop process.
  *
  * Tabs:
- *   Processes    sortable, filterable process table with summary tiles
+ *   Processes    sortable, filterable process table with summary tiles;
+ *                End Task (after confirmation) and Priority. The kernel
+ *                decides who may be ended: the desktop starts the Task
+ *                Manager with NX_SPAWN_GRANT_PROC_ADMIN, which covers
+ *                every app but no system process
  *   Performance  live CPU and memory area charts (60 s), cores, details,
  *                and where memory is used (mem.stats)
  *   Apps         windows on screen, from the window server (protocol 1.2
@@ -86,11 +90,8 @@ static const tm_col_t k_scols[SC_COUNT] = {
 };
 
 static const struct { const char *name; uint8_t value; } k_prios[] = {
-    { "High",         NXPROC_PRIO_HIGH },
-    { "Above normal", NXPROC_PRIO_ABOVE },
-    { "Normal",       NXPROC_PRIO_NORMAL },
-    { "Below normal", NXPROC_PRIO_BELOW },
-    { "Low",          NXPROC_PRIO_LOW },
+    { "Normal", NXPROC_PRIO_NORMAL },     /* follows focus */
+    { "Low",    NXPROC_PRIO_LOW },        /* always in the background */
 };
 #define TM_NPRIO ((int)(sizeof(k_prios) / sizeof(k_prios[0])))
 
@@ -158,6 +159,7 @@ typedef struct {
     int      sheet_open;
     float    sheet_t;
     uint32_t sheet_pid;
+    uint64_t sheet_start_ms;          /* with the pid: names one process */
     char     sheet_name[NXPROC_NAME_MAX];
     int      sheet_is_app;            /* closing a window (Apps), not a process */
     int      sheet_force;             /* Force Quit (Apps) */
@@ -166,6 +168,7 @@ typedef struct {
 
     /* Graceful end in progress: force after the grace period */
     uint32_t pending_pid;
+    uint64_t pending_start_ms;
     uint64_t pending_deadline_ms;
     char     pending_name[NXPROC_NAME_MAX];
 
@@ -268,6 +271,23 @@ static const nxproc_info_t *tm_find_pid(uint32_t pid) {
     return 0;
 }
 
+/* The process that had this pid and start time, or 0 once it has ended
+ * (pids are reused, and an ended one stays listed until it is collected). */
+static const nxproc_info_t *tm_find_running(uint32_t pid, uint64_t start_ms) {
+    const nxproc_info_t *p = tm_find_pid(pid);
+    return (p && p->start_ms == start_ms && p->state != NXPROC_STATE_ZOMBIE) ? p : 0;
+}
+
+/* Why the kernel refused, for the status line. */
+static const char *tm_refusal(nxproc_status_t st) {
+    switch (st) {
+        case NXPROC_ERR_PROTECTED:  return "it is part of the system and is protected.";
+        case NXPROC_ERR_PERMISSION: return "not allowed. Open Task Manager from the dock and try again.";
+        case NXPROC_ERR_NOT_FOUND:  return "it has already ended.";
+        default:                    return nxproc_status_str(st);
+    }
+}
+
 static int tm_cmp(const nxproc_info_t *a, const nxproc_info_t *b, int col) {
     int r = 0;
     switch (col) {
@@ -333,20 +353,23 @@ static void tm_check_pending(void) {
     if (!g_tm.pending_pid || g_tm.snap_st == NXPROC_ERR_UNSUPPORTED) return;
     char msg[112];
     tm_sb_t b; sb_init(&b, msg, sizeof(msg));
-    if (!tm_find_pid(g_tm.pending_pid)) {
-        sb_str(&b, g_tm.pending_name); sb_str(&b, " has ended.");
+    int late = nx_gettime() >= g_tm.pending_deadline_ms;
+    if (!tm_find_running(g_tm.pending_pid, g_tm.pending_start_ms)) {
+        /* The kernel itself ends it when the grace period is over */
+        sb_str(&b, g_tm.pending_name);
+        sb_str(&b, late ? " did not respond and was forced to quit." : " has ended.");
         tm_set_status(msg, 0);
         g_tm.pending_pid = 0;
         return;
     }
-    if (nx_gettime() >= g_tm.pending_deadline_ms) {
+    if (late) {
         nxproc_status_t st = nxproc_end(g_tm.pending_pid, NXPROC_END_FORCE, 0);
-        if (st == NXPROC_OK) {
+        if (st == NXPROC_OK || st == NXPROC_ERR_NOT_FOUND) {
             sb_str(&b, g_tm.pending_name); sb_str(&b, " did not respond and was forced to quit.");
             tm_set_status(msg, 0);
         } else {
             sb_str(&b, "Couldn't force "); sb_str(&b, g_tm.pending_name);
-            sb_str(&b, " to quit: "); sb_str(&b, nxproc_status_str(st));
+            sb_str(&b, " to quit: "); sb_str(&b, tm_refusal(st));
             tm_set_status(msg, 1);
         }
         g_tm.pending_pid = 0;
@@ -528,6 +551,7 @@ static const nxproc_info_t *tm_selected(void) {
 static int tm_proc_endable(const nxproc_info_t *p) {
     if (!p) return 0;
     if (!(g_tm.caps & NXPROC_CAP_END)) return 0;
+    if (p->state == NXPROC_STATE_ZOMBIE) return 0;        /* it has ended already */
     return !(p->flags & (NXPROC_F_SYSTEM | NXPROC_F_KERNEL | NXPROC_F_SELF));
 }
 
@@ -1284,11 +1308,17 @@ static void tm_open_sheet(void) {
             char msg[112];
             tm_sb_t b; sb_init(&b, msg, sizeof(msg));
             if (!(g_tm.caps & NXPROC_CAP_END)) sb_str(&b, "Ending processes isn't supported by this kernel yet.");
-            else { sb_str(&b, p->name); sb_str(&b, " is protected and can't be ended."); }
+            else {
+                sb_str(&b, p->name);
+                sb_str(&b, (p->flags & NXPROC_F_SELF) ? ": close it with its own close button."
+                         : p->state == NXPROC_STATE_ZOMBIE ? " has already ended."
+                         : " is part of the system and can't be ended.");
+            }
             tm_set_status(msg, 1);
             return;
         }
         g_tm.sheet_pid = p->pid;
+        g_tm.sheet_start_ms = p->start_ms;
         tm_copy(g_tm.sheet_name, sizeof(g_tm.sheet_name), p->name);
         g_tm.sheet_is_app = 0;
         g_tm.sheet_force = 0;
@@ -1337,9 +1367,13 @@ static void tm_confirm_sheet(void) {
         g_tm.next_refresh_ms = nx_gettime() + 300u;   /* look again soon */
         return;
     }
-    nxproc_status_t st = nxproc_end(g_tm.sheet_pid, NXPROC_END_GRACEFUL, NXPROC_GRACE_MS);
+    /* The list was refreshed while the sheet was open */
+    nxproc_status_t st = tm_find_running(g_tm.sheet_pid, g_tm.sheet_start_ms)
+                       ? nxproc_end(g_tm.sheet_pid, NXPROC_END_GRACEFUL, NXPROC_GRACE_MS)
+                       : NXPROC_ERR_NOT_FOUND;
     if (st == NXPROC_OK) {
         g_tm.pending_pid = g_tm.sheet_pid;
+        g_tm.pending_start_ms = g_tm.sheet_start_ms;
         g_tm.pending_deadline_ms = nx_gettime() + NXPROC_GRACE_MS;
         tm_copy(g_tm.pending_name, sizeof(g_tm.pending_name), g_tm.sheet_name);
         sb_str(&b, "Asked "); sb_str(&b, g_tm.sheet_name); sb_str(&b, " to quit\xE2\x80\xA6");
@@ -1347,7 +1381,7 @@ static void tm_confirm_sheet(void) {
         g_tm.next_refresh_ms = nx_gettime() + 300u;   /* look again soon */
     } else {
         sb_str(&b, "Couldn't end "); sb_str(&b, g_tm.sheet_name); sb_str(&b, ": ");
-        sb_str(&b, nxproc_status_str(st));
+        sb_str(&b, tm_refusal(st));
         tm_set_status(msg, 1);
     }
 }
@@ -1364,7 +1398,7 @@ static void tm_set_prio(int idx) {
         tm_set_status(msg, 0);
         g_tm.next_refresh_ms = nx_gettime();
     } else {
-        sb_str(&b, "Couldn't change priority: "); sb_str(&b, nxproc_status_str(st));
+        sb_str(&b, "Couldn't change priority: "); sb_str(&b, tm_refusal(st));
         tm_set_status(msg, 1);
     }
 }

@@ -3,7 +3,7 @@
  *
  * Client side of the S3 calls in docs/kernel/proposals/beta-process-abi.md
  * that nxlibc does not wrap yet: dup2 (15), pipe (16), spawn_ex (17),
- * fd.ctl (18), wait_ex (19), pty.set_fg (65). Layouts copy the proposal
+ * fd.ctl (18), wait_ex (19), pty.get_size to pty.set_fg (62-65). Layouts copy the proposal
  * (sections 6 to 8) exactly. Every wrapper returns the kernel's result
  * unchanged: a value >= 0, or a negative errno. A kernel without the call
  * returns -ENOSYS (38), and nxsh then says which feature is missing instead
@@ -24,6 +24,9 @@
 #define NXSH_SYS_SPAWN_EX   17
 #define NXSH_SYS_FD_CTL     18
 #define NXSH_SYS_WAIT_EX    19
+#define NXSH_SYS_PTY_GET_SIZE 62
+#define NXSH_SYS_PTY_SET_MODE 63
+#define NXSH_SYS_PTY_GET_MODE 64
 #define NXSH_SYS_PTY_SET_FG 65
 
 /* open (20) flags beyond nxlibc's */
@@ -60,6 +63,17 @@ typedef struct {
 
 _Static_assert(sizeof(nxsh_spawn_args_t) == 56, "spawn_ex args v1 are 56 bytes");
 
+/* PTY modes and size (62-64), section 8 */
+#define NXSH_PTY_ECHO        0x01u
+#define NXSH_PTY_CANON       0x02u
+#define NXSH_PTY_ISIG        0x04u
+#define NXSH_PTY_ONLCR       0x08u
+#define NXSH_PTY_ICRNL       0x10u
+
+typedef struct {
+    uint16_t rows, cols, xpixel, ypixel;
+} nxsh_pty_size_t;
+
 /* wait_ex (19) */
 #define NXSH_WAIT_NOHANG 0x1u
 
@@ -77,6 +91,15 @@ static inline long nxsh_fd_ctl(int fd, uint32_t cmd, uint64_t arg) {
 }
 static inline long nxsh_wait_ex(int pid, int32_t *status, uint32_t flags) {
     return nxsys_call(NXSH_SYS_WAIT_EX, pid, (long)(uintptr_t)status, (long)flags, 0, 0);
+}
+static inline long nxsh_pty_get_size(int fd, nxsh_pty_size_t *size) {
+    return nxsys_call(NXSH_SYS_PTY_GET_SIZE, fd, (long)(uintptr_t)size, 0, 0, 0);
+}
+static inline long nxsh_pty_set_mode(int fd, uint32_t mode) {
+    return nxsys_call(NXSH_SYS_PTY_SET_MODE, fd, (long)mode, 0, 0, 0);
+}
+static inline long nxsh_pty_get_mode(int fd) {
+    return nxsys_call(NXSH_SYS_PTY_GET_MODE, fd, 0, 0, 0, 0);
 }
 static inline long nxsh_pty_set_fg(int fd, uint32_t job) {
     return nxsys_call(NXSH_SYS_PTY_SET_FG, fd, (long)job, 0, 0, 0);

@@ -12,7 +12,7 @@ round-robin, and programs can be loaded from disk with `sys_spawn` and
 | 0 – 16MB | Kernel image, boot data | Identity map, supervisor only |
 | 16MB – 256MB | **User window**: program image, heap, stack | Private per process |
 | 256MB – 4GB | Kernel heap, page tables, kernel stacks, MMIO | Identity map, supervisor only |
-| Framebuffer | Linear framebuffer | Identity map with `PAGE_USER` (desktop compositor) |
+| Framebuffer | Linear framebuffer | Identity map, supervisor only; the desktop presents through `fb.flip_rects` |
 
 - `kernel/src/mm/addrspace.c` builds a private PML4 → PDPT → PD for each
   process. The PD entries for the window point to private page tables, and
@@ -90,10 +90,6 @@ build installs the sample program `tests/userland/ticker` as `/apps/ticker`.
 ## Known limitations
 
 - The file descriptor table is still global, shared by all processes.
-- Input is not routed by focus. A second program that polls input competes
-  with the desktop for events.
-- Any user process can write the framebuffer, which is mapped with
-  `PAGE_USER`.
 - Kernel code reachable from syscalls must not use SSE. Only the per-process
   FXSAVE area is switched, and the 3D and audio-spatial code does use XMM
   registers.

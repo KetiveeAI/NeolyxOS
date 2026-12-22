@@ -1,8 +1,11 @@
 # Proposal: process, file and terminal syscalls for the beta (S3)
 
-Status: **partly implemented.** Sections 6.2 (`pipe`), 7 (`spawn_ex`,
-`wait_ex`) and 8 (PTY 60-65) are implemented (owner approval 2026-12-07,
-branch `claude/beta-shell-f35ead`); the rest is still a proposal. It is part of the Beta ABI batch (owner decision D2, 2026-11-06).
+Status: **approved, mostly implemented.** The owner approved this document as
+written, including Q1-Q6 (section 14), on 2026-11-01; the approval is recorded
+in PR #58. Every number in section 2 is implemented. Not implemented yet: the
+`exec` environment and larger argument limits (4.4) and `obj.wait` on fds
+(4.5), so `NX_ABI_FLAG_FILEIO` stays clear. It is part of the Beta ABI batch
+(owner decision D2, 2026-11-06).
 Stream: S3 of `/mnt/project-files/beta-plan/parallel-workstreams.md`.
 Checked against: `main` at 18512d2 (PR #45).
 
@@ -386,6 +389,11 @@ nxlibc). Logged like `rmdir` today.
 
 ### 6.6 `ftruncate` (28)
 
+Implemented (`sys_ftruncate_impl` in `kernel/src/core/nx_file.c`; FAT and NXFS).
+Growing writes the zeros before the call returns, so growing a file by a lot
+takes as long as writing that much. On NXFS a file is limited to the 12
+extents in its inode (`-EFBIG` past that).
+
 ```c
 int ftruncate(int32_t fd, uint64_t length);
 ```
@@ -411,6 +419,8 @@ without one is logged once per device. Pipes, PTYs, log and null return 0.
 `-EBADF`, `-EIO`.
 
 ### 6.8 `statfs` (37)
+
+Implemented (`sys_statfs_impl` in `kernel/src/core/nx_file.c`).
 
 ```c
 #define NX_STATFS_READONLY  0x1
@@ -598,7 +608,8 @@ its jobs get the slave as fds 0-2 through `spawn_ex`.
 
 ## 9. Processes: `uname` (51), `sys.stats` (52), `proc.*` (53-56)
 
-Header: `kernel/include/core/nx_proc.h`. Numbers, structs and semantics are
+Implemented in `kernel/src/core/nx_procinfo.c` (test:
+`tests/userland/proctest`). Header: `kernel/include/core/nx_proc.h`. Numbers, structs and semantics are
 those of `docs/desktop/proposals/taskmgr.md`, with the changes listed here.
 
 ### 9.1 `uname` (51)
@@ -619,7 +630,8 @@ int uname(nx_uname_t *buf);
 
 Replaces the unused `utsname_t` (five 65-byte fields) in `syscall.h`.
 Until S10 adds the version header, `release` is `"1.0.0"` as `info` (50)
-reports today.
+reports today, and `build` is `"development"`. As with every versioned struct,
+the caller sets `size` before the call.
 
 ### 9.2 `sys.stats` (52)
 
@@ -654,6 +666,12 @@ As taskmgr.md (mode 0 TERM with `grace_ms`, mode 1 KILL), plus:
 - Exit statuses: KILL 137, TERM when the deadline passes 143.
 - `PROC_FLAG_TERM_PENDING` (0x0010) is new in `process_t.flags`; a process
   sees it through `proc.info` on itself.
+
+As implemented: `grace_ms` 0 means 3000, more than 60000 is `-EINVAL`, and so
+is a grace with KILL. Asking again does not move an earlier deadline later.
+Checks run in this order: arguments (`-EINVAL`), the process exists
+(`-ESRCH`), it is protected (`-EACCES`, for every caller), the caller may
+control it (`-EPERM`). Job mode never ends the caller itself.
 
 ### 9.5 `proc.setprio` (56, audited)
 
@@ -696,6 +714,10 @@ system process may. It is stored as one bit in the PCB, never inherited,
 logged at spawn and on every use, and folds into the capability set of
 90-99 when that lands. A non-system caller setting it gets `-EPERM`.
 
+Implemented as approved. `exec` also clears the bit, so the program that
+replaces the granted one does not keep it. The desktop sets it for
+`/apps/TaskManager` only.
+
 ## 10. Security
 
 - Every pointer, size, count, flag and reserved field is checked (section 3).
@@ -734,7 +756,7 @@ S3 PR that registers the number fixes or reports each one.
 | File | Problem | Owner |
 |------|---------|-------|
 | `tests/userland/include/syscall.h` (used by `nxsh`, `init`, `nxrender_test`) | `SYS_WRITE` 24 (is `seek`), `SYS_SEEK` 25 (is `stat`), `SYS_STAT` 26 (becomes `fstat`) | S3 fixes it in PR 1 |
-| `desktop/apps/Path.app/vfs_ops.c` (not built into the image) | Invented numbers: open 5, read 0, write 1, stat 40, readdir 51, mkdir 53, rmdir 54, unlink 55, rename 56. 54 and 55 become `proc.info` and `proc.kill` | S2 (Files app), told before PR 5 |
+| `desktop/apps/Path.app/vfs_ops.c` (not built into the image; still open, reported in the PR that registered 51-56) | Invented numbers: open 5, read 0, write 1, stat 40, readdir 51, mkdir 53, rmdir 54, unlink 55, rename 56. 54 and 55 become `proc.info` and `proc.kill` | S2 (Files app), told before PR 5 |
 | `kernel/include/core/syscall.h` | 51 `utsname_t`, 60-67 PTY prototypes | S3 replaces them with this document |
 
 ## 13. Delivery after sign-off

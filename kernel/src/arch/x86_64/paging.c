@@ -11,7 +11,7 @@
  *   0x400000 - 0x500000 : User code (ELF at 0x400000), PAGE_USER
  *   0x500000 - 0x580000 : User stack, PAGE_USER
  *   0x580000 - 0x800000 : Extended kernel space
- *   Framebuffer         : Mapped with PAGE_USER for userspace rendering
+ *   Framebuffer         : Identity mapped, kernel only (fb.flip, fb.flip_rects)
  * 
  * Copyright (c) 2025 KetiveeAI.
  */
@@ -750,7 +750,9 @@ void paging_init(void) {
 }
 
 /*
- * Map framebuffer for userspace access.
+ * Map the framebuffer at its identity address, for the kernel only: every
+ * process shares these tables, so PAGE_USER here would let any app draw on
+ * the whole screen. User mode presents through fb.flip and fb.flip_rects.
  * Call this after paging_init() but before paging_activate().
  */
 int paging_map_framebuffer(uint64_t fb_addr, uint64_t fb_size) {
@@ -768,11 +770,47 @@ int paging_map_framebuffer(uint64_t fb_addr, uint64_t fb_size) {
     } while (kb > 0);
     while (i > 0) serial_putc(buf[--i]);
     
-    serial_puts(" KB) with PAGE_USER...\n");
-    
-    /* Simple user-accessible mapping (no special caching) */
-    return paging_map_range(fb_addr, fb_addr, fb_size,
-        PAGE_PRESENT | PAGE_WRITE | PAGE_USER);
+    serial_puts(" KB), supervisor only...\n");
+
+    /* No special caching */
+    return paging_map_range(fb_addr, fb_addr, fb_size, PAGE_PRESENT | PAGE_WRITE);
+}
+
+/*
+ * paging_user_accessible - Can user mode reach any page of a range?
+ * @virt: start address
+ * @size: bytes
+ *
+ * Walks the kernel tables, which every address space copies. A page is
+ * reachable from ring 3 only when PAGE_USER is set at every level.
+ *
+ * Returns 1 if at least one page is, or if the question cannot be answered
+ * (no tables, empty or wrapping range), so a caller that checks for safety
+ * fails closed; 0 if none is.
+ */
+int paging_user_accessible(uint64_t virt, uint64_t size) {
+    static const unsigned shifts[4] = { 39, 30, 21, 12 };
+    if (g_pml4_phys == 0 || size == 0 || virt + size < virt) return 1;
+
+    uint64_t addr = virt & ~((uint64_t)PAGE_SIZE_4K - 1);
+    const uint64_t end = virt + size;
+    while (addr < end) {
+        uint64_t table = g_pml4_phys;
+        uint64_t step = PAGE_SIZE_4K;
+        int user = 1;
+        for (int level = 0; level < 4; level++) {
+            uint64_t e = ((const uint64_t *)table)[(addr >> shifts[level]) & INDEX_MASK];
+            step = 1ULL << shifts[level];
+            if (!(e & PAGE_PRESENT) || !(e & PAGE_USER)) { user = 0; break; }
+            if ((level == 1 || level == 2) && (e & PAGE_LARGE)) break;
+            table = e & PHYS_ADDR_MASK;
+        }
+        if (user) return 1;
+        uint64_t next = (addr & ~(step - 1)) + step;
+        if (next <= addr) break;        /* end of the address space */
+        addr = next;
+    }
+    return 0;
 }
 
 
@@ -798,7 +836,7 @@ uint64_t paging_get_pml4(void) {
  * without calling paging_init() (which would recreate tables from scratch).
  * 
  * Use this when boot manager has already set up page tables and we just
- * need to extend them (e.g., map framebuffer for userspace).
+ * need to extend them (e.g., map the framebuffer).
  */
 void paging_use_current_tables(void) {
     uint64_t cr3;

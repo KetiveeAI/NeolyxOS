@@ -21,6 +21,7 @@
 
 #include "nxproc.h"
 #include "nxsyscall.h"
+#include "nx_proc.h"      /* kernel/include/core: uname, sys.stats and proc.* (51-56) */
 
 #define NXPROC_SAMPLER_MAGIC 0x4E585052u   /* "NXPR" */
 
@@ -73,8 +74,9 @@ static nxproc_status_t np_unsupported(int op, const char *what) {
     return NXPROC_ERR_UNSUPPORTED;
 }
 
-/* Last known flags per pid, for the client-side protection pre-check. */
-typedef struct { uint32_t pid; uint32_t flags; } np_flag_t;
+/* Last known flags per pid, for the client-side protection pre-check, and
+ * the start time that tells the listed process from a later one with its pid. */
+typedef struct { uint32_t pid; uint32_t flags; uint64_t start_ms; } np_flag_t;
 static np_flag_t g_known[NXPROC_MAX_PROCS];
 static uint32_t  g_known_count;
 
@@ -403,7 +405,7 @@ typedef struct {
     uint64_t total_memory;
     uint64_t free_memory;
     uint32_t num_cpus;
-    uint32_t num_processes;      /* kernel TODO: always 1, not used */
+    uint32_t num_processes;      /* not used: sys.stats has it with the thread count */
 } np_k_sysinfo_t;
 _Static_assert(sizeof(np_k_sysinfo_t) == 112, "sysinfo_t mirror out of sync with the kernel");
 
@@ -419,7 +421,25 @@ _Static_assert(sizeof(np_k_memstats_t) == 80, "nx_mem_stats_t mirror out of sync
 #define NP_SYS_GETPPID   6
 #define NP_SYS_INFO      50
 #define NP_SYS_MEM_STATS 156
+#define NP_SYS_STATS     52
+#define NP_PROC_LIST     53
+#define NP_PROC_INFO     54
+#define NP_PROC_KILL     55
+#define NP_PROC_SETPRIO  56
+#define NP_EPERM         1
+#define NP_ESRCH         3
+#define NP_EACCES        13
 #define NP_ENOSYS        38
+
+/* A failed proc.* call as an nxproc status. */
+static nxproc_status_t np_from_errno(int64_t r) {
+    switch (-r) {
+        case NP_ESRCH:  return NXPROC_ERR_NOT_FOUND;
+        case NP_EPERM:  return NXPROC_ERR_PERMISSION;
+        case NP_EACCES: return NXPROC_ERR_PROTECTED;
+        default:        return NXPROC_ERR_KERNEL;
+    }
+}
 
 /* mem.stats into o->mem; failures are logged once and leave have_mem 0. */
 static void be_mem(np_raw_sys_t *o) {
@@ -457,10 +477,79 @@ static nxproc_status_t be_self(uint32_t *pid, uint32_t *ppid) {
 
 static nxproc_status_t be_list(nxproc_info_t *out, uint32_t cap, uint32_t *count,
                                uint32_t *kernel_count, uint64_t *now_ms) {
-    (void)out; (void)cap; (void)now_ms;
+    static nx_proc_entry_t raw[NX_PROC_LIST_MAX];
     *count = 0;
     *kernel_count = 0;
-    return np_unsupported(OP_LIST, "process list (proposed proc.list)");
+    int64_t total = syscall3(NP_PROC_LIST, (int64_t)(uintptr_t)raw, NX_PROC_LIST_MAX, (int64_t)sizeof(raw[0]));
+    if (total == -NP_ENOSYS) return np_unsupported(OP_LIST, "process list (proc.list)");
+    if (total < 0) {
+        if (!g_logged_unsupported[OP_LIST]) {
+            g_logged_unsupported[OP_LIST] = 1;
+            np_log("proc.list failed", "");
+        }
+        return np_from_errno(total);
+    }
+    *now_ms = nx_gettime();
+    uint32_t n = 0, idle = 0;
+    for (int64_t i = 0; i < total && i < (int64_t)NX_PROC_LIST_MAX; i++) {
+        const nx_proc_entry_t *e = &raw[i];
+        /* The idle process is unused CPU time, not something that runs */
+        if (e->pid == 0) { idle = 1; continue; }
+        if (n >= cap) continue;
+        nxproc_info_t *p = &out[n++];
+        np_zero(p, sizeof(*p));
+        p->pid = e->pid;
+        p->ppid = e->ppid;
+        for (uint32_t k = 0; k + 1 < NXPROC_NAME_MAX && k < NX_PROC_NAME_MAX && e->name[k]; k++) p->name[k] = e->name[k];
+        switch (e->state) {
+            case NX_PROC_STATE_CREATED:
+            case NX_PROC_STATE_READY:    p->state = NXPROC_STATE_READY; break;
+            case NX_PROC_STATE_RUNNING:  p->state = NXPROC_STATE_RUNNING; break;
+            case NX_PROC_STATE_BLOCKED:  p->state = NXPROC_STATE_BLOCKED; break;
+            case NX_PROC_STATE_SLEEPING: p->state = NXPROC_STATE_SLEEPING; break;
+            case NX_PROC_STATE_ZOMBIE:   p->state = NXPROC_STATE_ZOMBIE; break;
+            default:                     p->state = NXPROC_STATE_UNKNOWN; break;
+        }
+        /* The kernel's three queues on nxproc's scale. A process in the
+         * background queue is there because it is not focused or because it
+         * was set to Low; the kernel does not say which. */
+        p->priority = (e->priority < 100u) ? NXPROC_PRIO_HIGH
+                    : (e->priority < 128u) ? NXPROC_PRIO_NORMAL : NXPROC_PRIO_BELOW;
+        p->flags = e->flags & (NXPROC_F_KERNEL | NXPROC_F_USER | NXPROC_F_SYSTEM);
+        p->cpu_time_ms = e->cpu_time_ms;
+        p->start_ms = e->start_ms;
+        p->resident_bytes = e->resident_bytes;
+        p->threads = e->threads;
+        np_copy(p->owner, sizeof(p->owner),
+                (p->flags & (NXPROC_F_SYSTEM | NXPROC_F_KERNEL)) ? "system" : "user");
+    }
+    *count = n;
+    *kernel_count = (uint32_t)total - idle;
+    return NXPROC_OK;
+}
+
+/* sys.stats into o: CPU load counters and process counts. */
+static void be_cpu(np_raw_sys_t *o) {
+    nx_sys_stats_t s;
+    np_zero(&s, sizeof(s));
+    int64_t r = syscall2(NP_SYS_STATS, (int64_t)(uintptr_t)&s, (int64_t)sizeof(s));
+    if (r == -NP_ENOSYS) { (void)np_unsupported(OP_CPU, "CPU load (sys.stats)"); return; }
+    if (r < 0 || s.size < NX_SYS_STATS_V1_SIZE || s.version < 1 || s.cpu_count == 0 ||
+        s.cpu_count > NX_SYS_STATS_MAX_CPUS || s.proc_count == 0) {
+        if (!g_logged_unsupported[OP_CPU]) {
+            g_logged_unsupported[OP_CPU] = 1;
+            np_log("sys.stats failed or is inconsistent; no CPU load", "");
+        }
+        return;
+    }
+    o->now_ms = s.uptime_ms;
+    o->uptime_ms = s.uptime_ms;
+    o->cpus = s.cpu_count;
+    o->busy_ms = s.busy_ms;
+    for (uint32_t c = 0; c < s.cpu_count && c < NXPROC_MAX_CPUS; c++) o->core_busy_ms[c] = s.core_busy_ms[c];
+    o->procs = s.proc_count - 1u;               /* without the idle process, as be_list */
+    o->threads = s.thread_count ? s.thread_count - 1u : 0u;
+    o->valid |= NXPROC_SYS_CPU | NXPROC_SYS_PER_CORE | NXPROC_SYS_PROCS;
 }
 
 static nxproc_status_t be_sys(np_raw_sys_t *o) {
@@ -489,18 +578,46 @@ static nxproc_status_t be_sys(np_raw_sys_t *o) {
     o->mem_free = info.free_memory;
     o->uptime_ms = info.uptime_ms;
     be_mem(o);
-    (void)np_unsupported(OP_CPU, "CPU load (proposed sys.stats)");
+    be_cpu(o);
+    return NXPROC_OK;
+}
+
+/* NXPROC_OK when pid is still the process of the last snapshot (or was not
+ * in it) and has not ended; NXPROC_ERR_NOT_FOUND when it is gone. */
+static nxproc_status_t np_same_process(uint32_t pid) {
+    nx_proc_entry_t e;
+    np_zero(&e, sizeof(e));
+    int64_t r = syscall3(NP_PROC_INFO, (int64_t)pid, (int64_t)(uintptr_t)&e, (int64_t)sizeof(e));
+    if (r == -NP_ENOSYS) return NXPROC_ERR_UNSUPPORTED;
+    if (r < 0) return np_from_errno(r);
+    if (e.state == NX_PROC_STATE_ZOMBIE) return NXPROC_ERR_NOT_FOUND;
+    for (uint32_t i = 0; i < g_known_count; i++)
+        if (g_known[i].pid == pid && g_known[i].start_ms != e.start_ms) return NXPROC_ERR_NOT_FOUND;
     return NXPROC_OK;
 }
 
 static nxproc_status_t be_end(uint32_t pid, nxproc_end_mode_t mode, uint32_t grace_ms) {
-    (void)pid; (void)mode; (void)grace_ms;
-    return np_unsupported(OP_END, "end process (proposed proc.kill)");
+    /* PIDs are reused: only end the process the last snapshot listed */
+    nxproc_status_t st = np_same_process(pid);
+    if (st == NXPROC_ERR_UNSUPPORTED) return np_unsupported(OP_END, "end process (proc.kill)");
+    if (st != NXPROC_OK) return st;
+    int force = (mode == NXPROC_END_FORCE);
+    int64_t r = syscall3(NP_PROC_KILL, (int64_t)pid, force ? NX_PROC_KILL_KILL : NX_PROC_KILL_TERM,
+                         force ? 0 : (int64_t)grace_ms);
+    if (r == -NP_ENOSYS) return np_unsupported(OP_END, "end process (proc.kill)");
+    return r < 0 ? np_from_errno(r) : NXPROC_OK;
 }
 
 static nxproc_status_t be_prio(uint32_t pid, uint8_t prio) {
-    (void)pid; (void)prio;
-    return np_unsupported(OP_PRIO, "set priority (proposed proc.setprio)");
+    /* The kernel has two levels: normal, and pinned to the background */
+    if (prio < NXPROC_PRIO_NORMAL) return NXPROC_ERR_INVALID_ARG;
+    nxproc_status_t st = np_same_process(pid);
+    if (st == NXPROC_ERR_UNSUPPORTED) return np_unsupported(OP_PRIO, "set priority (proc.setprio)");
+    if (st != NXPROC_OK) return st;
+    int64_t r = syscall2(NP_PROC_SETPRIO, (int64_t)pid,
+                         prio >= NXPROC_PRIO_BELOW ? NX_PRIO_LOW : NX_PRIO_NORMAL);
+    if (r == -NP_ENOSYS) return np_unsupported(OP_PRIO, "set priority (proc.setprio)");
+    return r < 0 ? np_from_errno(r) : NXPROC_OK;
 }
 
 static nxproc_status_t be_startup(nxproc_startup_t *out, uint32_t cap, uint32_t *count) {
@@ -510,7 +627,12 @@ static nxproc_status_t be_startup(nxproc_startup_t *out, uint32_t cap, uint32_t 
 }
 
 static uint32_t be_caps(void) {
-    return NXPROC_CAP_SYS_MEM;
+    nx_abi_info_t info;
+    np_zero(&info, sizeof(info));
+    uint32_t caps = NXPROC_CAP_SYS_MEM;
+    if (nx_abi_query(&info) == 0 && (info.flags & NX_ABI_FLAG_PROC))
+        caps |= NXPROC_CAP_LIST | NXPROC_CAP_SYS_CPU | NXPROC_CAP_END | NXPROC_CAP_PRIORITY;
+    return caps;
 }
 
 #endif /* NX_HOST_PREVIEW && !NXPROC_NO_DEMO */
@@ -581,6 +703,7 @@ nxproc_status_t nxproc_snapshot(nxproc_sampler_t *s, nxproc_snapshot_t *out) {
         }
         g_known[g_known_count].pid = p->pid;
         g_known[g_known_count].flags = p->flags;
+        g_known[g_known_count].start_ms = p->start_ms;
         g_known_count++;
     }
     /* Remember this sample for the next delta. */
