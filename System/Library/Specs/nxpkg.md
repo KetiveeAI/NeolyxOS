@@ -250,12 +250,40 @@ processes only (`SIP_PROT_ADMIN`), and no app is a system process.
    Cancel, Esc and Enter cancel. Apps cannot send input to the desktop.
 4. `nxinstall_package` (`sdk/nxpkg/nxinstall.h`) checks everything again,
    writes the files into `/Applications/.staging-Name.app`, moves an older
-   copy with the same `bundle_id` aside, renames the staging folder to
-   `/Applications/Name.app` and removes the old copy. Another app with the
-   same name is refused; any failure leaves the old copy in place.
+   copy with the same `bundle_id` to `/Applications/.previous-Name.app`,
+   renames the staging folder to `/Applications/Name.app` and removes the
+   old copy. The disk is flushed after each of these steps. Another app
+   with the same name is refused; a failure puts the old copy back.
 5. Every request, refusal, cancel and install is logged to the serial log
    and `/Library/Logs/install.log`. The app drawer rescans and lists the
    bundle (with its icon) next to the `/apps` programs.
+
+### Power cuts and disk errors
+
+`/Applications/Name.app` only ever names a whole bundle that is already on
+the disk. After a power cut or a crash at any point of an install the app is
+the old version, the new version or, for a first install, not there.
+
+- The desktop calls `nxinstall_recover` as the first thing at every start,
+  and an install does the same for its own app: with `Name.app` there, the
+  `.staging-` and `.previous-` folders are removed; without it, the previous
+  copy gets its name back.
+- A flush that fails before the new copy is in place and saved fails the
+  install ("the disk could not save ..."), and the old copy is put back. If
+  the disk refuses that too, the dialog asks for a restart, which repairs
+  the app. A failure while the old copy is being removed is only a warning.
+- This relies on rename leaving the old name, the new name or both, never
+  neither. The kernel's FAT driver flushes the drive inside a rename for
+  that, and deletes only the name when two names share one folder.
+- Limit: FAT has no journal. On a drive that reorders its cached writes, a
+  file being written at the cut can use clusters the disk still lists as
+  free. That is why the leftovers are removed before the desktop writes
+  anything. Files that other programs were writing are not covered.
+
+Tests: `tests/host/install_powercut_test.c` (the real engine and FAT driver
+on a simulated disk, cut at every write) and
+`scripts/qemu_install_powercut_test.py` (QEMU killed during an update, then
+started again).
 
 
 ## Not done yet
@@ -263,8 +291,6 @@ processes only (`SIP_PROT_ADMIN`), and no app is a system process.
 - Permissions are declared but not enforced.
 - One release key is trusted (`config/package-keys/neolyx-release.pub`); no
   key rotation or revocation yet.
-- Files are not flushed to disk before the rename (no flush call for apps
-  or the desktop yet), so power loss right after an install can lose it.
 - No uninstall, and the dock does not show installed bundles.
 - Double-clicking a package in Files does not start an install yet.
 

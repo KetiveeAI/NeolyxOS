@@ -3882,6 +3882,10 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
 
 int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pitch) {
     serial_puts("\n[DESKTOP] Initializing desktop shell (userspace)...\n");
+
+    /* Repair an install a power cut interrupted. First of all: before the
+     * desktop writes any file (see app_install.h) and before apps are listed. */
+    app_install_recover();
     
     /* For userspace mode, use syscalls to get framebuffer */
     /* If parameters are 0, use syscall to get FB info */
