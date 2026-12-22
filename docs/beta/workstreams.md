@@ -1,13 +1,14 @@
 # NeolyxOS public beta: workstreams
 
-**Target:** public beta before 2026-12-31 (owner's date; see "Proposed
-dates" below for a refreshed schedule that needs the owner's approval).
+**Target:** public beta on 2027-02-25 (owner's decision, 2026-12-22; it
+replaces "before 2026-12-31"). See "Scope and dates" below.
 Testing is in VMs only until about 2026-12-01 (owner decision, 2026-11-01);
 no later decision about real hardware is recorded in this repository.
 **Plan:** each stream owns its own folders and its own syscall block
 (`docs/kernel/syscall-registry.md`). ABI changes go to the owner in batches.
 **Last checked:** 2026-12-22 against `main` at 057d868 (PR #94), the code,
 `docs/STATUS.md` and the nine pull requests open that evening (#95 to #103).
+#103 was merged later that evening; the test results do not cover it.
 Claims marked "not verified" were not checked. What RC1 needs, item by item: `docs/beta/rc1-checklist.md`.
 
 Each stream edits only its own row, in the same PR as the work. `State` is
@@ -27,7 +28,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S7 | Signed packages and app store | In progress | #78, #89 | #98, #99 (proposal) | Installs that survive a power cut are in review (#98); the store client needs 10 owner decisions (#99) |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository (checked again 2026-12-22) |
 | S9 | Platform and boot | Waiting on owner | #50, #63, #87, #90 | | D7 (RAM above 4 GB) and D8 (loader without gnu-efi). Not waiting on the owner: FAT writes that freeze the machine (ops #604), and the committed `boot/BOOTX64.EFI` is older than `boot/main.c` (ops #30) |
-| S10 | Release, CI and integration | In progress | #51, #59, #60, #66, #85 | | Low-end and normal regression both pass on 1381f85 (`report/2026-12-22-regression.md`); next: the freeze date (owner), then the RC1 image and release notes (`docs/beta/rc1-checklist.md`) |
+| S10 | Release, CI and integration | In progress | #51, #59, #60, #66, #85 | | Low-end and normal regression both pass on 1381f85 (`report/2026-12-22-regression.md`); next: the freeze on 2027-01-31, then the RC1 image and release notes (`docs/beta/rc1-checklist.md`) |
 | N | Networking | Waiting on owner | #43, #45, #46, #47, #79, #80 | | Beta ABI networking calls are merged and registered (#79: `sock.poll`, `net.resolve`, `random.get`); owner review of the network stack design (#80) |
 
 ## What the beta still needs
@@ -50,54 +51,49 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Done (#90): `sysinfo_t` zeroed and strings terminated; same leak fixed in `fb.info`, `fb.map` and `nxgame.get_buffer` |
 | First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | Done (#91): with PBKDF2 hashes in `/System/Security`, SIP SECRET rule, Try Again on failure; QEMU-verified 2026-12-07 |
 | The lock screen and sign-in check the password | Accounts | In review (#97); `main` has no password check |
-| Writing more than a few KB to the system disk freezes the desktop (FAT cluster search; ops #604) | S9 | Not started, nobody assigned. Measured 2026-12-22 by the Terminal session: 8 KB of a 111 KB file in about 25 s |
+| Writing more than a few KB to the system disk freezes the desktop (FAT cluster search; ops #604) | S9 | In progress since 2026-12-22, in its own session. Measured 2026-12-22 by the Terminal session: 8 KB of a 111 KB file in about 25 s |
 | USB keyboard, mouse and boot stick | S8 | Paused |
 | License text matches file headers | Owner | Waiting on owner: they do not match. 392 tracked files say `SPDX-License-Identifier: MIT`; `LICENSE` forbids redistribution |
 | Fonts that may not be redistributed are in the public repository | Owner | Waiting on owner (ops #600): 144 of the 256 files in `desktop/apps/FontManager.app/resources/fonts` carry Microsoft's "any other use is prohibited" terms |
 
 ## Milestones
 
-The dates are the owner's (set 2026-11-01). States checked 2026-12-22.
+The dates up to 2026-12-06 are the owner's of 2026-11-01. The owner set the
+later ones on 2026-12-22. States checked 2026-12-22.
 
 | Date | Milestone | State |
 |------|-----------|-------|
 | 2026-11-06 | Registry merged, CI on, Beta ABI batch sent to the owner | Done 2026-11-08: registry #51 (2026-11-01), CI #60 and ABI batch proposals #63 (2026-11-08) |
 | 2026-11-15 | M1: libc core in use, crypto vectors pass, first apps out of process | Done 2026-11-10: nxlibc #61, Wycheproof vectors #57, Calculator #68 and Files #69 |
 | 2026-11-29 | M2 (alpha): shell in Terminal, HTTPS fetch, signed install from a local file | Done 2026-12-07, 8 days late: HTTPS #79 and #93, shell #88, signed install #89 |
-| 2026-12-06 | Feature freeze | Missed: not declared; nine pull requests are open (#95 to #103) |
-| 2026-12-20 | RC1 image | Missed: no RC1 image exists; one pull request (#94) merged between 2026-12-07 and 2026-12-22 |
-| 2026-12-27 | RC2 image, owner go/no-go | Not started |
-| before 2026-12-31 | Public beta | Not started; the plan's own steps do not fit before this date (see below) |
+| 2026-12-06 | Feature freeze (first date) | Missed: not declared; moved to 2027-01-31 |
+| 2026-12-28 | Owner decisions in `docs/beta/rc1-checklist.md` | In progress: dates and scope decided 2026-12-22; the rest are open |
+| 2027-01-31 | Feature freeze (bug fixes only after this) | Not started; was 2026-12-06 |
+| 2027-02-14 | RC1 image | Not started; was 2026-12-20 |
+| 2027-02-21 | RC2 image, owner go/no-go | Not started; was 2026-12-27 |
+| 2027-02-25 | Public beta | Not started; was "before 2026-12-31" |
 
-## Proposed dates (needs owner approval)
+## Scope and dates
 
-**Proposal only.** Written 2026-12-22; it replaces the proposal of 2026-12-07,
-whose dates have passed or can no longer be met. The owner's dates above stay
-in force until the owner approves new ones.
+**Decided by the owner on 2026-12-22:** the fuller beta ("option B"), on
+2027-02-25. A smaller beta without the store on 2027-01-28 ("option A") was the
+alternative.
 
-The steps after the freeze keep the owner's own spacing: freeze to RC1 14 days,
-RC1 to RC2 7 days, RC2 to beta up to 4 days, 25 days in all. A freeze today
-would therefore put the beta at 2027-01-16; it cannot be before 2026-12-31
-unless the owner drops RC2 or shortens the test time.
+The beta waits for:
 
-The freeze dates are the assumption to challenge. Nobody has estimated the
-remaining work, so they are planning targets, not forecasts.
+- the open pull requests #95 to #98 and #100 to #102;
+- a fix for the FAT writes that freeze the desktop (ops #604);
+- the store client and Store app (S7);
+- Settings as its own process (S2);
+- RAM above 4 GB (D7) and a loader without gnu-efi (D8), both S9.
 
-| Milestone | Owner's date | Option A: smaller beta | Option B: every gap above |
-|-----------|--------------|------------------------|---------------------------|
-| Owner decisions in `docs/beta/rc1-checklist.md` | | 2026-12-28 | 2026-12-28 |
-| Feature freeze (bug fixes only after this) | 2026-12-06 | 2027-01-03 | 2027-01-31 |
-| RC1 image | 2026-12-20 | 2027-01-17 | 2027-02-14 |
-| RC2 image, owner go/no-go | 2026-12-27 | 2027-01-24 | 2027-02-21 |
-| Public beta | before 2026-12-31 | 2027-01-28 | 2027-02-25 |
+USB (S8) is not in this beta. Cursor shapes and the text clipboard, approved
+for the beta on 2026-12-22, go in only if they are merged by the freeze.
 
-- **Option A** ships `main` plus #95 to #98 and #100 to #102, which are open with
-  green CI, and a fix for the FAT writes that freeze the desktop. The beta
-  notes then list what is left out: the store, Settings as its own process,
-  USB and RAM above 4 GB. Cursor shapes and the text clipboard, approved for
-  the beta on 2026-12-22, go in only if they are merged by the freeze.
-- **Option B** also waits for the store client and Store app, Settings as its
-  own process, D7 and D8. USB (S8) is in neither option.
+Choosing this scope does not approve the designs. D7, D8 and the store's
+10 decisions (#99) still need the owner's answers before that work can start.
 
-Option A is the recommendation: apart from the FAT fix, everything it waits for
-is already written and needs review and merging.
+The freeze date is a planning target, not a forecast: nobody has estimated the
+remaining work. The steps after it keep the owner's own spacing: freeze to RC1
+14 days, RC1 to RC2 7 days, RC2 to beta 4 days. If the freeze moves, the later
+dates move with it.

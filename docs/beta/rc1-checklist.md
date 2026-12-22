@@ -10,7 +10,8 @@ checked. Whoever finishes an item updates its row in the same pull request.
 1 CPU and 1 GiB as well as at 2 CPUs and 4 GiB. What is missing is work that
 has not merged yet (items 7 and 9 to 13), a bug that freezes the desktop
 (item 8), a loader built from source (item 16), owner decisions (section 2) and the
-release steps themselves (items 19 and 20).
+release steps themselves (items 19 and 20). Items 21 to 24 were added when
+the owner chose the fuller beta on 2026-12-22.
 
 States: **Met**, **Open** (work left), **Owner** (waits for an owner
 decision), **Unknown** (not verified).
@@ -19,14 +20,14 @@ decision), **Unknown** (not verified).
 
 | # | Item | State | Evidence | Who |
 |---|------|-------|----------|-----|
-| 1 | Feature freeze declared; only bug fixes merged after it | Open | No freeze is recorded; nine pull requests are open (#95 to #103), CI green on all | Owner |
+| 1 | Feature freeze declared; only bug fixes merged after it | Open, due 2027-01-31 | No freeze is recorded; the feature work in items 7 to 13 and 21 to 24 is not on `main` | Owner |
 | 2 | Registry check, host tests and `--werror` build pass on the RC1 commit | Met on 1381f85 | 38 host tests passed, 0 failed; one more, `nxcrypto_ct_test` (constant-time check), was skipped because valgrind is not installed. CI on `main` passed 2026-12-07 | S10 |
 | 3 | Regression passes with 1 CPU and 1 GiB (`low`) | Met on 1381f85 | First recorded low-end result: 19 test programs passed, desktop up in 4 s, 1.9% of the CPU while idle, 9 MiB not returned afterwards with one window still open; survived memory pressure | S10 |
 | 4 | Regression passes with 2 CPUs and 4 GiB (`normal`) | Met on 1381f85 | 18 test programs passed, including the HTTPS checks against a local server | S10 |
 | 5 | Setup creates the account and it survives a reboot | Met on 1381f85 | `scripts/qemu_setup_test.sh` at 1 CPU and 1 GiB: 12 of 12 checks passed | Accounts |
 | 6 | Shut Down and Restart keep files and end the machine | Met in QEMU on 1381f85 | `scripts/qemu_power_test.sh`: 7 of 7 checks passed. Not tried on real hardware | S9 |
 | 7 | The lock screen and sign-in check the password | Open, in review (#97) | `main` has no password check: `session_unlock` in `userspace_stubs.c` is an empty stub | Accounts |
-| 8 | Saving a file does not freeze the desktop | **Open, nobody assigned** | `fat_alloc_cluster` (`kernel/src/fs/fat.c`) reads the disk once for each cluster it examines, with interrupts off. The Terminal session measured 8 KB of a 111 KB file in about 25 s on 2026-12-22, with the desktop frozen (ops #604) | S9 |
+| 8 | Saving a file does not freeze the desktop | **Open, being fixed** (since 2026-12-22) | `fat_alloc_cluster` (`kernel/src/fs/fat.c`) reads the disk once for each cluster it examines, with interrupts off. The Terminal session measured 8 KB of a 111 KB file in about 25 s on 2026-12-22, with the desktop frozen (ops #604) | S9 |
 | 9 | A power cut during an app install leaves the old or the new app | Open, in review (#98) | On `main` files are not flushed before the final rename | S7 |
 | 10 | Task Manager lists and ends processes | Open, in review (#100) | `proc.*` is not in `syscall_table.def` on `main` | S3 |
 | 11 | The Terminal has basic file commands | Open, in review (#102) | `/bin` on the image holds only `nxsh` | S5 |
@@ -39,23 +40,27 @@ decision), **Unknown** (not verified).
 | 18 | The app signing key has a backup | Owner | Ops #218, overdue since 2026-12-16: one copy exists. If it is lost, no app update can be signed with the key the image trusts | Owner |
 | 19 | RC1 is tagged, with the image, its SHA-256 and release notes | Open | No git tag, GitHub release or written release procedure exists | S10 |
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
+| 21 | The store client and Store app work | Open | Not on `main`; proposal in #99, waiting for decision 11 | S7 |
+| 22 | Settings runs as its own process | Open | Still inside the desktop process on `main` | S2 |
+| 23 | RAM above 4 GB is safe to use | Open | Waiting for decision 3 (D7) | S9 |
+| 24 | The loader builds without gnu-efi | Open | `boot/Makefile` still links gnu-efi; waiting for decision 4 (D8) | S9 |
 
 ## 2. Owner decisions still open
 
 | # | Decision | What it blocks | If there is no answer by the freeze |
 |---|----------|----------------|-------------------------------------|
-| 1 | Milestone dates and scope: option A or B in `docs/beta/workstreams.md` | The freeze, so everything after it | The current dates have passed or cannot be met |
+| 1 | Milestone dates and scope: **decided 2026-12-22**, option B in `docs/beta/workstreams.md` (freeze 2027-01-31, RC1 2027-02-14, RC2 2027-02-21, beta 2027-02-25) | Nothing now | Answered |
 | 2 | Display security: **decided 2026-12-22** for Part A, cursor shapes and text clipboard; translucent windows wait until after the beta. Still open: merging #96 and #101 | Item 13 | The beta ships with that gap and must say so |
-| 3 | D7: RAM above 4 GB (`docs/kernel/proposals/beta-memory-layout.md`) | Safe use of machines with more than about 3 GB. The page allocator can hand out memory the kernel has not mapped, and the kernel then stops | The beta must state a memory limit |
-| 4 | D8: loader without gnu-efi (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | The from-scratch rule, and building the loader on this machine | RC1 uses the gnu-efi loader built by CI |
+| 3 | D7: RAM above 4 GB (`docs/kernel/proposals/beta-memory-layout.md`) | Safe use of machines with more than about 3 GB. The page allocator can hand out memory the kernel has not mapped, and the kernel then stops | In scope for this beta, so the freeze slips or the owner drops it and the beta states a memory limit |
+| 4 | D8: loader without gnu-efi (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | The from-scratch rule, and building the loader on this machine | In scope for this beta, so the freeze slips or the owner drops it and RC1 uses the gnu-efi loader built by CI |
 | 5 | USB keyboard, mouse and boot stick (S8, paused; due about 2026-12-01) | Use on PCs without PS/2 input, and starting from a stick with a working disk | The beta is for VMs only |
 | 6 | Who may read files under `/System` (SIP read policy, ops #184) | Today any app can read them, except `/System/Security` | The beta ships that way and must say so |
 | 7 | Where the signing key backup goes (ops #218) | Item 18 | The key stays a single copy |
 | 8 | Fonts in the public repository (ops #600): 144 of 256 files in `desktop/apps/FontManager.app/resources/fonts` carry Microsoft's "any other use is prohibited" terms, and 87 others name Bitstream. `config/image-apps.list` does not put them on the image | Item 17. Removing them from git history rewrites the public branch, so it needs the owner's word | They stay public |
 | 9 | Licence: `LICENSE` forbids redistribution, but 392 tracked files say `SPDX-License-Identifier: MIT` | Item 17, and what beta users may do with the image | The two texts contradict each other |
 | 10 | A damaged account file locks the user out for good (#97). Its author recommends keeping that for the beta, because any way back in is also a way around the password | Nothing | It ships that way and must be in the beta notes |
-| 11 | Store client: 10 decisions (#99, section 11) | The store (option B only) | The beta has no store |
-| 12 | New system call for the hardware cursor (#103) | Nothing; it is off by default | It waits until after the beta |
+| 11 | Store client: 10 decisions (#99, section 11) | The store client and Store app, which are in scope for this beta | The freeze slips, or the owner drops the store |
+| 12 | New system call for the hardware cursor (#103) | Nothing; it is off by default | Answered: #103 was merged on 2026-12-22 |
 
 ## 3. Known limits to state in the beta notes
 
