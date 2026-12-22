@@ -21,7 +21,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S2 | Built-in apps out of the desktop process | In progress | #68 (Calculator), #69 (Files, protocol 1.1 shell open), #83 (Settings expanded, still in the desktop) | #92 (Text Editor and Task Manager) | Settings as its own process; then fonts loaded from disk. Task Manager lists and closes app windows through window protocol 1.2 and lists and ends processes through proc.list/info/kill (S3); 6 of the 10 old dock apps were empty placeholders and are no longer pinned |
 | S3 | Kernel process, file and terminal syscalls | In progress | #49, #58, #86, #88 | ftruncate, statfs, uname, sys.stats, proc.* (#100) | Every S3 number is registered and Task Manager uses proc.*; still to do before the FILEIO flag: `exec` environment and argument limits (section 4.4) and `obj.wait` on fds (4.5); nxlibc wrappers for 28, 37 and 51 to 56 |
 | S4 | nxlibc, the NeolyxOS C library | In progress | | #86 | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
-| S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY; next: file commands (`ls`, `cat`, `cp`), history and arrow keys |
+| S5 | Shell, commands and Terminal | In progress | | Shell in Terminal (PTY) | `/bin/nxsh` runs in each Terminal tab on a PTY, with file commands (`ls cat cp mv rm mkdir rmdir`), line editing and session history (in review); next: large file writes freeze the machine (FAT free-cluster search, kernel), then tab completion and wildcards |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66, #93 (nxhttp) | root store on the image (D5) | Update channel for the shipped roots; revocation checks |
 | S7 | Signed packages and app store | In progress | #89 | installs survive a power cut | Store client: owner decisions in `docs/desktop/proposals/store-client.md` (separate PR), then the code |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository |
@@ -35,7 +35,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 |-----|--------|-------|
 | C library (stdio, stdlib, string, time) | S4 | In progress (2026-12-07) |
 | mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress: all calls are registered; `exec` environment and `obj.wait` on fds left |
-| Userspace shell in Terminal (PTY) | S3, S5 | In progress (pipe, spawn_ex, wait_ex, PTY 60 to 65, `/bin/nxsh` and Terminal in review) |
+| Userspace shell in Terminal (PTY) | S3, S5 | In progress (shell on a PTY merged; file commands, line editing and history in review) |
 | HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client merged; HTTP/1.1 client `lib/nxhttp` merged (#93); the Mozilla root list ships on the image (D5 decided 2026-12-22, `config/root-store/`) |
 | Signed packages, real store client, Store app | S7 | In progress (signed packages and installing; no store yet) |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files, Text Editor, Task Manager; Settings left) |
