@@ -47,7 +47,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | Shutdown powers off and flushes files | S9 | Done in QEMU (`scripts/qemu_power_test.sh`); not tried on real hardware |
 | AHCI command timeout is reported as success (report 2026-12-02, item 1) | S9 | Done in review (2026-12-07): a timeout, error interrupt or ERR/DF status returns an error, is logged and resets the port; FAT, NXFS and the file syscalls return `-EIO`; ATA and NVMe fixed the same way. `ahci_cmd_test`, QEMU fault-injection run |
 | `SYS_INFO` copies uninitialised kernel stack to user space (report 2026-12-02, item 2) | S3 | Done in review (2026-12-07): `sysinfo_t` zeroed and strings terminated; same leak fixed in `fb.info`, `fb.map` and `nxgame.get_buffer` |
-| First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | In review: PR #91 merged (account store with PBKDF2 hashes in `/System/Security`, SIP SECRET rule, Try Again on failure). The password check at sign-in and the lock screen is @PR@ (QEMU-verified 2026-12-22, `docs/desktop/lock-screen.md`). Waiting on owner: whether a damaged account file gets a recovery path (today it stays locked) |
+| First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | In review: PR #91 merged (account store with PBKDF2 hashes in `/System/Security`, SIP SECRET rule, Try Again on failure). The password check at sign-in and the lock screen is PR #97 (QEMU-verified 2026-12-22, `docs/desktop/lock-screen.md`). Waiting on owner: whether a damaged account file gets a recovery path (today it stays locked) |
 | USB keyboard, mouse and boot stick | S8 | Paused |
 | License text matches file headers | Owner | Waiting on owner (not verified) |
 
