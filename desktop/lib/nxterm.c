@@ -175,3 +175,28 @@ int nxterm_key(uint8_t scancode, char out[NXTERM_KEY_MAX]) {
     out[2] = final;
     return 3;
 }
+
+uint32_t nxterm_paste(const char *text, uint32_t bytes, char *out, uint32_t cap, int *cut) {
+    if (cut) *cut = 0;
+    if (!text || !out) return 0;
+    while (bytes > 0 && (text[bytes - 1] == '\n' || text[bytes - 1] == '\r')) bytes--;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < bytes; ) {
+        uint8_t c = (uint8_t)text[i];
+        uint32_t len = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+        if (len > bytes - i) break;                             /* half a character: not UTF-8 */
+        uint32_t whole = 1;
+        while (whole < len && ((uint8_t)text[i + whole] & 0xC0u) == 0x80u) whole++;
+        if (whole < len) { i += whole; continue; }              /* broken: never let a byte hide in it */
+        if (c == '\r' && i + 1 < bytes && text[i + 1] == '\n') { i++; continue; }     /* CRLF: one line end */
+        int space = c == '\n' || c == '\r' || c == '\t';
+        int control = !space && (c < 0x20 || c == 0x7F || (c == 0xC2 && (uint8_t)text[i + 1] < 0xA0));
+        if (!control) {
+            if (len > cap - n) { if (cut) *cut = 1; break; }
+            if (space) out[n++] = ' ';
+            else for (uint32_t k = 0; k < len; k++) out[n++] = text[i + k];
+        }
+        i += len;
+    }
+    return n;
+}

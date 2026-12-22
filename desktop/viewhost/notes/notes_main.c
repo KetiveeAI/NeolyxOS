@@ -32,6 +32,7 @@ static const viewhost_app_t k_notes = {
     .scroll    = notes_view_scroll,
     .open_path = notes_view_open_file,
     .close     = notes_view_close,
+    .server_error = notes_view_server_error,
 };
 
 /* Entry: RDI = argc, RSI = argv (kernel/src/core/process.c). The kernel

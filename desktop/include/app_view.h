@@ -118,5 +118,7 @@ int  notes_view_open_file(const char *path);
 /* The window is closing: save. 0 = close, -1 = keep it open (the save
  * failed; the status bar says why and a second close goes through). */
 int  notes_view_close(void);
+/* A refusal from the window server (op: NXW_OP_*, code: -errno). */
+void notes_view_server_error(uint16_t op, int32_t code);
 
 #endif /* APP_VIEW_H */

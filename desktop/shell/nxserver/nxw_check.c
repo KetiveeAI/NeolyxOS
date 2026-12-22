@@ -16,6 +16,7 @@ static const char *const g_reasons[NXW_V_COUNT] = {
     "wrong number of handles",
     "message before HELLO",
     "handle is not mappable shared memory",
+    "shared memory smaller than the length it names",
 };
 
 const char *nxw_violation_str(int v) {
@@ -36,6 +37,9 @@ uint32_t nxw_request_size(uint16_t op) {
         case NXW_OP_SHELL_OPEN:    return (uint32_t)sizeof(nxw_shell_open_t);
         case NXW_OP_WINDOW_LIST:   return (uint32_t)sizeof(nxw_window_list_t);
         case NXW_OP_WINDOW_CLOSE_OTHER: return (uint32_t)sizeof(nxw_window_close_other_t);
+        case NXW_OP_WIN_SET_CURSOR: return (uint32_t)sizeof(nxw_win_set_cursor_t);
+        case NXW_OP_CLIP_SET:      return (uint32_t)sizeof(nxw_clip_set_t);
+        case NXW_OP_CLIP_GET:      return (uint32_t)sizeof(nxw_clip_get_t);
         default:                   return 0;
     }
 }
@@ -45,6 +49,9 @@ uint16_t nxw_request_minor(uint16_t op) {
         case NXW_OP_SHELL_OPEN:         return 1u;
         case NXW_OP_WINDOW_LIST:
         case NXW_OP_WINDOW_CLOSE_OTHER: return 2u;
+        case NXW_OP_WIN_SET_CURSOR:
+        case NXW_OP_CLIP_SET:
+        case NXW_OP_CLIP_GET:           return 3u;
         default:                        return 0u;
     }
 }
@@ -88,7 +95,7 @@ int nxw_check_frame(const void *data, uint32_t data_len, uint32_t handle_count,
     uint32_t need = nxw_request_size(h->op);
     if (need == 0) return NXW_V_OP;
     if (data_len != need) return NXW_V_SIZE;
-    uint32_t handles = (h->op == NXW_OP_BUF_ATTACH) ? 1u : 0u;
+    uint32_t handles = (h->op == NXW_OP_BUF_ATTACH || h->op == NXW_OP_CLIP_SET) ? 1u : 0u;
     if (handle_count != handles) return NXW_V_HANDLES;
     if (!hello_done && h->op != NXW_OP_HELLO) return NXW_V_BEFORE_HELLO;
     if (op_out) *op_out = h->op;
@@ -155,6 +162,24 @@ int nxw_title_sanitize(const char in[NXW_TITLE_MAX], char out[NXW_TITLE_MAX]) {
         i += len;
     }
     out[o] = '\0';   /* o <= n < NXW_TITLE_MAX: replacements never grow the text */
+    return 0;
+}
+
+int nxw_clip_text_check(const void *text, uint32_t bytes) {
+    if (!text || bytes == 0 || bytes > NXW_CLIP_MAX) return -NXW_EINVAL;
+    const uint8_t *s = (const uint8_t *)text;
+    uint32_t i = 0;
+    while (i < bytes) {
+        uint32_t len = utf8_seq_len(s + i, bytes - i);
+        if (len == 0 || s[i] == 0) return -NXW_EINVAL;
+        i += len;
+    }
+    return 0;
+}
+
+int nxw_clip_set_check(const nxw_clip_set_t *m) {
+    if (!m || m->flags != 0 || m->reserved != 0) return -NXW_EINVAL;
+    if (m->bytes == 0 || m->bytes > NXW_CLIP_MAX) return -NXW_EINVAL;
     return 0;
 }
 

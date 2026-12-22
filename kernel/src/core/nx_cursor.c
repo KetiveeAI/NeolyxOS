@@ -38,6 +38,7 @@ extern uint32_t g_framebuffer_width;
 extern uint32_t g_framebuffer_height;
 
 #define CUR_TAG             "[CURSOR] "
+#define CUR_LOG_PICTURES 4u     /* accepted cursor.image calls logged per boot */
 #define CUR_DENY_LOG_MAX    8   /* -EPERM lines logged per boot, then one notice */
 #define CUR_FAIL_LOG_MAX    8   /* other refused cursor.image calls logged per boot */
 
@@ -250,6 +251,11 @@ int64_t sys_cursor_image_impl(uint64_t upixels, uint64_t size, uint64_t hot,
     g_hw = HW_CUSTOM;
     g_custom_lost = 0;
     g_custom_pid = proc->pid;
+    /* The desktop sends a picture on every shape change: log the first few
+     * of a boot, not every one. */
+    static uint32_t logged;
+    if (logged >= CUR_LOG_PICTURES) return 0;
+    logged++;
     serial_puts(CUR_TAG "cursor.image ");
     cur_dec(w);
     serial_puts("x");
@@ -260,6 +266,7 @@ int64_t sys_cursor_image_impl(uint64_t upixels, uint64_t size, uint64_t hot,
     cur_dec(hot_y);
     serial_puts(" from PID ");
     cur_dec(proc->pid);
-    serial_puts(": hardware cursor\n");
+    serial_puts(logged == CUR_LOG_PICTURES ? ": hardware cursor (later pictures are not logged)\n"
+                                           : ": hardware cursor\n");
     return 0;
 }

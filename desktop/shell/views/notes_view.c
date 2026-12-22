@@ -47,6 +47,8 @@
 #include "nxsyscall.h"
 #include "menubar.h"
 #include "nxframe.h"
+#include "nxui_cursor.h"
+#include "nxwin_proto.h"
 
 extern int desktop_launch_app(const char *name);
 
@@ -135,8 +137,6 @@ static struct {
     int      shift, ctrl, alt, dragging;
     uint64_t last_click_ms;
     uint32_t last_click_pos;
-    char     clip[NV_TEXT_MAX];
-    uint32_t clip_len;
 } N;
 
 /* A file to open once the window exists (outside N: the first open clears N). */
@@ -541,6 +541,16 @@ static void nv_insert(const char *s, uint32_t n, int kind) {
     if (clean > room) {
         nv_set_status("The note is full (32 KB). Start a new note to keep writing.", 1);
         clean = room;
+        /* Never leave half a UTF-8 character: step back to the start of the
+         * one that does not fit. */
+        uint32_t at = 0, k = 0;
+        for (uint32_t i = 0; i < n && k <= clean; i++) {
+            uint8_t c = (uint8_t)s[i];
+            if ((c < 0x20 && c != '\n') || c == 0x7F) continue;
+            if ((c & 0xC0u) != 0x80u) at = k;       /* a character starts here */
+            k++;
+        }
+        clean = at;
     }
     if (clean == 0) return;
     nv_move_bytes(N.text + N.cur + clean, N.text + N.cur, N.len - N.cur);
@@ -581,8 +591,12 @@ static void nv_delete_fwd(void) {
 static void nv_copy(int cut) {
     uint32_t a, b;
     if (!nv_selection(&a, &b)) { nv_set_status("Select some text first", 0); return; }
-    nv_move_bytes(N.clip, N.text + a, b - a);
-    N.clip_len = b - a;
+    int r = desktop_clipboard_set_text(N.win_id, N.text + a, b - a);
+    if (r != 0) {
+        nv_log("copy failed:", nxrelay_strerror(r));
+        nv_set_status(cut ? "Couldn't cut: the clipboard didn't take the text" : "Couldn't copy the text", 1);
+        return;
+    }
     if (cut) {
         if (nv_refuse_readonly()) return;
         nv_begin_edit(NV_EDIT_OTHER);
@@ -590,9 +604,29 @@ static void nv_copy(int cut) {
     }
 }
 
+/* The clipboard's text; nv_insert drops control characters. */
+static void nv_paste_text(uint32_t win_id, const char *text, uint32_t bytes, void *ctx) {
+    (void)ctx;
+    if (win_id != N.win_id) return;
+    if (!text || bytes == 0) { nv_set_status("Nothing to paste. Copy some text first.", 0); return; }
+    nv_insert(text, bytes, NV_EDIT_OTHER);
+}
+
 static void nv_paste(void) {
-    if (N.clip_len == 0) { nv_set_status("Nothing to paste. Copy text in Notes first.", 0); return; }
-    nv_insert(N.clip, N.clip_len, NV_EDIT_OTHER);
+    if (nv_refuse_readonly()) return;
+    int r = desktop_clipboard_get_text(N.win_id, nv_paste_text, NULL);
+    if (r != 0) { nv_log("paste failed:", nxrelay_strerror(r)); nv_set_status("Couldn't paste", 1); }
+}
+
+/* The window server refused something this view asked for. */
+void notes_view_server_error(uint16_t op, int32_t code) {
+    if (op == NXW_OP_CLIP_SET) {
+        nv_log("copy refused:", nxrelay_strerror((int)code));
+        nv_set_status("The text wasn't copied. If you cut it, press Ctrl+Z to bring it back.", 1);
+    } else if (op == NXW_OP_CLIP_GET) {
+        nv_log("paste refused:", nxrelay_strerror((int)code));
+        nv_set_status("Couldn't paste", 1);
+    }
 }
 
 /* ============ Layout ============ */
@@ -1643,6 +1677,9 @@ void notes_view_mouse(desktop_window_t *win, int32_t lx, int32_t ly, uint8_t b, 
         return;
     }
     if (!(b & 1)) N.dragging = 0;
+    /* I-beam over the text, the arrow over its scroll bar and the rest */
+    int over_bar = x >= L.editor.x + L.editor.w - 12.0f && N.content_h > N.view_h;
+    desktop_set_window_cursor(win->id, nv_in(L.editor, x, y) && !over_bar ? NXUI_CURSOR_TEXT : NXUI_CURSOR_DEFAULT);
 
     N.hover_btn = nv_in(L.plus, x, y) ? 1 : nv_in(L.b_path, x, y) ? 2 : nv_in(L.b_trash, x, y) ? 3 : 0;
     N.hover_row = -1;

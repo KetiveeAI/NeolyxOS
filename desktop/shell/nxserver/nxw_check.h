@@ -25,7 +25,8 @@ typedef enum {
     NXW_V_SIZE,             /* length does not match the op's struct */
     NXW_V_HANDLES,          /* wrong number of handles for the op */
     NXW_V_BEFORE_HELLO,     /* anything other than HELLO first */
-    NXW_V_NOT_SHM,          /* BUF_ATTACH handle is not mappable shared memory */
+    NXW_V_NOT_SHM,          /* BUF_ATTACH or CLIP_SET handle is not mappable shared memory */
+    NXW_V_SHM_SMALL,        /* CLIP_SET object smaller than the length it names (1.3) */
     NXW_V_COUNT
 } nxw_violation_t;
 
@@ -77,6 +78,15 @@ int nxw_check_buffer(uint32_t width, uint32_t height, uint32_t stride,
  * drawn is always valid UTF-8. Returns 0.
  */
 int nxw_title_sanitize(const char in[NXW_TITLE_MAX], char out[NXW_TITLE_MAX]);
+
+/* Clipboard text (1.3): 1..NXW_CLIP_MAX bytes of valid UTF-8 with no NUL.
+ * 0 or -NXW_EINVAL. The text must be the server's own copy: a client can
+ * still write to the memory it sent. */
+int nxw_clip_text_check(const void *text, uint32_t bytes);
+
+/* CLIP_SET fields that need no memory: flags and reserved 0, bytes
+ * 1..NXW_CLIP_MAX. 0 or -NXW_EINVAL. */
+int nxw_clip_set_check(const nxw_clip_set_t *m);
 
 /* Clip r to a bw x bh buffer (64-bit math). 1 and *out set when something
  * is left, 0 when the result is empty. */

@@ -32,6 +32,7 @@
 #include "../include/battery_warning.h"
 #include "../include/network_indicator.h"
 #include "../include/nxui.h"
+#include "../include/nxui_cursor.h"
 #include "../include/nxglass.h"
 #include "../include/nxframe.h"
 #include "../include/desktop_items.h"
@@ -54,6 +55,8 @@
 #include "nxserver/nxserver.h"
 #include "../include/app_install.h"
 #include "nxserver/nxs_damage.h"
+#include "nxserver/nxs_clip.h"
+#include "nxserver/nxs_cursor.h"
 #include "nxbus/nxbus_desktop.h"
 #include "nxbus/nxbus_broker.h"
 #define nxc_cosf_shell nxc_cosf_pub
@@ -891,6 +894,7 @@ static void serial_hex64(uint64_t val);
 
 static desktop_window_t *window_by_id(uint32_t id);   /* input section */
 static uint32_t g_mouse_capture_id;                    /* input section (tentative definition) */
+static int shell_overlay_open(void);                   /* input section */
 
 static uint32_t g_zorder[MAX_WINDOWS];   /* bottom -> top */
 static int g_zcount = 0;
@@ -911,10 +915,10 @@ typedef struct {
 static win_anim_t g_wanim[MAX_WINDOWS];
 
 /* Pointer gesture on window chrome: move by title bar, resize by edges. */
-#define EDGE_L 0x1u
-#define EDGE_R 0x2u
-#define EDGE_T 0x4u
-#define EDGE_B 0x8u
+#define EDGE_L NXS_EDGE_L
+#define EDGE_R NXS_EDGE_R
+#define EDGE_T NXS_EDGE_T
+#define EDGE_B NXS_EDGE_B
 typedef enum { GES_NONE = 0, GES_MOVE, GES_RESIZE } ges_kind_t;
 static struct {
     int kind;
@@ -926,7 +930,9 @@ static struct {
     int moved;
     wm_tile_pos_t tile;     /* snap target under the pointer while moving */
 } g_ges;
-static uint32_t g_resize_hover = 0;          /* edges under the pointer (cursor hint) */
+static int g_pointer_on_shell = 0;          /* a shell part above the windows (dock, menus) took the last
+                                             * pointer event (cursor shape) */
+static desktop_window_t *resize_target_at(int32_t x, int32_t y, uint32_t *edges);
 
 /* Traffic light being pressed (window id, index 0..2), for the pressed tint. */
 static uint32_t g_light_press_id = 0;
@@ -1460,40 +1466,6 @@ static void render_tile_preview(nxc_canvas_t *frame, float dt) {
     nxc_restore(frame);
 }
 
-/* Resize cursor hint: the system cursor has no shapes yet, so a small
- * double-arrow badge rides next to the pointer over a resize edge. */
-static void render_resize_hint(nxc_canvas_t *c) {
-    uint32_t e = (g_ges.kind == GES_RESIZE) ? g_ges.edges : g_resize_hover;
-    if (!e || g_ges.kind == GES_MOVE) return;
-    const nxui_theme_t *th = nxui_theme();
-    float cx = (float)g_desktop.mouse_x + 18.0f, cy = (float)g_desktop.mouse_y + 20.0f;
-    float dx = 0.0f, dy = 0.0f;
-    int h = (e & (EDGE_L | EDGE_R)) != 0, v = (e & (EDGE_T | EDGE_B)) != 0;
-    if (h && v) {
-        int main_diag = ((e & EDGE_L) && (e & EDGE_T)) || ((e & EDGE_R) && (e & EDGE_B));
-        dx = 4.6f; dy = main_diag ? 4.6f : -4.6f;
-    } else if (h) {
-        dx = 6.5f;
-    } else {
-        dy = 6.5f;
-    }
-    nxc_fill_circle(c, cx, cy, 10.0f, NXC_WITH_ALPHA(th->window_bg, 230));
-    nxc_stroke_circle(c, cx, cy, 10.0f, 1.0f, th->window_border);
-    nxc_color_t ink = th->text_primary;
-    nxc_draw_line(c, cx - dx, cy - dy, cx + dx, cy + dy, 1.6f, ink);
-    /* Arrow heads: the shaft direction rotated +-45 degrees at each end
-     * (dx, dy always have length 6.5, so dividing normalizes it). */
-    const float len = 3.2f;
-    for (int s = -1; s <= 1; s += 2) {
-        float ex = cx + (float)s * dx, ey = cy + (float)s * dy;
-        float bx = -(float)s * dx / 6.5f, by = -(float)s * dy / 6.5f;
-        float r1x = (bx - by) * 0.7071f, r1y = (bx + by) * 0.7071f;
-        float r2x = (bx + by) * 0.7071f, r2y = (by - bx) * 0.7071f;
-        nxc_draw_line(c, ex, ey, ex + r1x * len, ey + r1y * len, 1.6f, ink);
-        nxc_draw_line(c, ex, ey, ex + r2x * len, ey + r2y * len, 1.6f, ink);
-    }
-}
-
 /* ============ Damage-driven frames ============ */
 /*
  * Spec: docs/desktop/proposals/nxserver-window-protocol.md, Decision 3
@@ -1532,14 +1504,15 @@ static void render_resize_hint(nxc_canvas_t *c) {
 #define CLOCK_SHADOW_REACH  80      /* panel elevation 2 reaches 3 sigma + offset = 64 px */
 #define FRAME_LOG_TICKS     300u    /* summary line every ~5 s */
 #define FRAME_LOG_MS        5000u   /* ... and at least every 5 s */
-#define CURSOR_NOT_DRAWN    (-0x7FFFFFFF - 1)
 #define BBOX_NONE           0x7FFFFFFF
 
 static nxs_damage_t g_damage;
 static int      g_damage_ready = 0;
 static uint64_t g_settle_until = 0;         /* ms: full frames until then */
 static int      g_motion_pending = 0;       /* the last drawn frame left an animation unsettled */
-static int32_t  g_cursor_drawn_x = CURSOR_NOT_DRAWN, g_cursor_drawn_y = CURSOR_NOT_DRAWN;
+static nxc_irect_t g_cursor_drawn;           /* where the cursor is in the frame; empty: nowhere */
+static uint32_t g_cursor_drawn_shape;
+static uint32_t g_cursor_shape;             /* shape to show this tick */
 
 /* What a window looked like in the last tick, to damage its changes. */
 typedef struct {
@@ -1713,16 +1686,44 @@ static int frame_tick(void) {
     return wm_snapshot_service(nxui_canvas()) > 0;
 }
 
-/* Cursor: where it was drawn and where it is now */
+/* Cursor: where it was drawn and where it is now, when it moved or changed
+ * its shape */
 static void damage_cursor(void) {
     if (nxui_hw_cursor()) return;       /* the hardware cursor shows it */
-    if (g_desktop.mouse_x == g_cursor_drawn_x && g_desktop.mouse_y == g_cursor_drawn_y) return;
-    if (g_cursor_drawn_x != CURSOR_NOT_DRAWN) {
-        nxc_irect_t o = nxui_cursor_bounds(g_cursor_drawn_x, g_cursor_drawn_y);
-        damage_rect(o.x, o.y, o.w, o.h);
-    }
     nxc_irect_t n = nxui_cursor_bounds(g_desktop.mouse_x, g_desktop.mouse_y);
-    damage_rect(n.x, n.y, n.w, n.h);
+    const nxc_irect_t *o = &g_cursor_drawn;
+    if (g_cursor_shape == g_cursor_drawn_shape && n.x == o->x && n.y == o->y && n.w == o->w && n.h == o->h) return;
+    if (o->w > 0 && o->h > 0) damage_rect(o->x, o->y, o->w, o->h);
+    if (n.w > 0 && n.h > 0) damage_rect(n.x, n.y, n.w, n.h);
+    else if (o->w <= 0 || o->h <= 0) g_cursor_drawn_shape = g_cursor_shape;    /* nothing to draw or erase */
+}
+
+/* The shape for the pointer now. The window and its edges under the pointer
+ * are looked up in every tick, not remembered from the last movement: a
+ * window that opens, closes or crashes under a pointer that rests changes
+ * the shape too. */
+static uint32_t cursor_shape_now(void) {
+    wm_quick_menu_t *qm = wm_get_quick_menu();
+    nxs_cursor_in_t in;
+    in.covered = shell_overlay_open() || power_dialog_visible() || dock_menu_is_open() ||
+                 keyboard_osd_help_visible() || (qm && qm->visible);
+    int over_windows = g_ges.kind == GES_NONE && !g_pointer_on_shell;
+    in.edges = 0;
+    if (g_ges.kind == GES_RESIZE) in.edges = g_ges.edges;
+    else if (over_windows && g_mouse_capture_id == 0)
+        (void)resize_target_at(g_desktop.mouse_x, g_desktop.mouse_y, &in.edges);
+    in.over_content = 0;
+    in.focused = 0;
+    in.shape = NXUI_CURSOR_DEFAULT;
+    uint32_t id = over_windows ? desktop_pointer_window(0, 0, 0, 0) : 0;
+    desktop_window_t *w = window_by_id(id);
+    /* While a button is held, the window that got the press has the pointer */
+    if (w && (g_mouse_capture_id == 0 || g_mouse_capture_id == id)) {
+        in.over_content = 1;
+        in.focused = w->focused;
+        in.shape = w->cursor;
+    }
+    return nxs_cursor_pick(&in);
 }
 
 /* While locked only the lock screen is drawn: its own changes, the minute
@@ -1915,7 +1916,6 @@ static void frame_draw(int first_pass) {
 
     /* NX+Tab app switcher HUD */
     switcher_render(frame);
-    render_resize_hint(frame);
 
     /* App Drawer overlay (above everything except cursor) */
     if (first_pass) app_drawer_update((uint32_t)(nxui_frame_dt() * 1000.0f));
@@ -2128,11 +2128,11 @@ static void render_desktop_tick(int had_input) {
     int locked = lock_screen_is_active();       /* the desktop below stands still */
     int snapshot_drawn = locked ? 0 : frame_tick();
     /* Hardware cursor, on the lock screen too: one small kernel command when
-     * the pointer moved. If it has just gone, the old frame has no cursor:
+     * the pointer moved or changed its shape. If it has just gone, the old frame has no cursor:
      * draw it in this one. */
-    if (nxui_cursor_update(g_desktop.mouse_x, g_desktop.mouse_y)) {
-        g_cursor_drawn_x = CURSOR_NOT_DRAWN;
-        g_cursor_drawn_y = CURSOR_NOT_DRAWN;
+    g_cursor_shape = locked ? (uint32_t)NXUI_CURSOR_DEFAULT : cursor_shape_now();
+    if (nxui_cursor_update(g_desktop.mouse_x, g_desktop.mouse_y, g_cursor_shape)) {
+        g_cursor_drawn = nxc_irect(0, 0, 0, 0);
     }
     if (locked) lock_collect_damage();
     else frame_collect_damage(had_input, snapshot_drawn);
@@ -2185,8 +2185,9 @@ static void render_desktop_tick(int had_input) {
         uint64_t t2 = pit_get_ticks();
         g_fs.draw_ms += t1 - t0;
         g_fs.present_ms += t2 - t1;
-        g_cursor_drawn_x = g_desktop.mouse_x;
-        g_cursor_drawn_y = g_desktop.mouse_y;
+        g_cursor_drawn = nxui_hw_cursor() ? nxc_irect(0, 0, 0, 0)
+                                          : nxui_cursor_bounds(g_desktop.mouse_x, g_desktop.mouse_y);
+        g_cursor_drawn_shape = g_cursor_shape;
         drew = 1;
     }
 #ifdef DESKTOP_DAMAGE_VERIFY
@@ -2294,6 +2295,8 @@ uint32_t desktop_create_window(const char *title, int32_t x, int32_t y,
     win->mouse_ctx = NULL;
     win->scroll_handler = NULL;
     win->scroll_ctx = NULL;
+    win->cursor = NXUI_CURSOR_DEFAULT;
+    win->input_ms = 0;
 
     g_desktop.window_count++;
 
@@ -2732,8 +2735,16 @@ static desktop_window_t *window_at_point(int32_t x, int32_t y) {
     return best;
 }
 
+/* A key or button event goes to a window the shell draws itself: it may use
+ * the clipboard for a moment. Client windows get this from nxserver, once
+ * the event is really on its way (desktop_window_input_sent). */
+static void shell_window_input(desktop_window_t *w) {
+    if (!nxserver_owns_window(w->id)) desktop_window_input_sent(w->id);
+}
+
 static void deliver_content_mouse(desktop_window_t *w, uint8_t buttons, uint8_t prev_buttons) {
     if (!w || !w->mouse_handler) return;
+    if (((buttons ^ prev_buttons) & 0x07) != 0) shell_window_input(w);
     w->mouse_handler(w, g_desktop.mouse_x - w->x, g_desktop.mouse_y - (w->y + WIN_TITLE_H),
                      buttons, prev_buttons, w->mouse_ctx);
 }
@@ -2811,6 +2822,89 @@ uint32_t desktop_pointer_window(int32_t *mx, int32_t *my, int32_t *lx, int32_t *
     if (lx) *lx = g_desktop.mouse_x - w->x;
     if (ly) *ly = g_desktop.mouse_y - (w->y + WIN_TITLE_H);
     return w->id;
+}
+
+/* ============ Cursor shape and text clipboard (window protocol 1.3) ============ */
+
+_Static_assert((int)NXUI_CURSOR_COUNT == (int)NXW_CURSOR_COUNT && (int)NXUI_CURSOR_TEXT == (int)NXW_CURSOR_TEXT &&
+               (int)NXUI_CURSOR_POINTER == (int)NXW_CURSOR_POINTER && (int)NXUI_CURSOR_WAIT == (int)NXW_CURSOR_WAIT &&
+               (int)NXUI_CURSOR_RESIZE_EW == (int)NXW_CURSOR_RESIZE_EW &&
+               (int)NXUI_CURSOR_RESIZE_NESW == (int)NXW_CURSOR_RESIZE_NESW &&
+               (int)NXUI_CURSOR_NOT_ALLOWED == (int)NXW_CURSOR_NOT_ALLOWED &&
+               (int)NXUI_CURSOR_HIDDEN == (int)NXW_CURSOR_HIDDEN, "NXUI_CURSOR_* are the protocol's values");
+
+void desktop_set_window_cursor(uint32_t window_id, uint32_t shape) {
+    desktop_window_t *w = window_by_id(window_id);
+    if (w && shape < NXUI_CURSOR_COUNT) w->cursor = shape;
+}
+
+void desktop_window_input_sent(uint32_t shell_id) {
+    desktop_window_t *w = window_by_id(shell_id);
+    if (!w) return;
+    w->input_ms = nx_gettime();
+    if (w->input_ms == 0) w->input_ms = 1;      /* 0 means never */
+}
+
+int desktop_clipboard_check(uint32_t shell_id, const char **why) {
+    desktop_window_t *w = window_by_id(shell_id);
+    nxs_clip_who_t who;
+    who.locked = lock_screen_is_active() || setup_assistant_active();
+    who.focused = w && w->focused && w->visible && !w->minimized;
+    who.now_ms = nx_gettime();
+    who.last_input_ms = w ? w->input_ms : 0;
+    return nxs_clip_access(&who, why);
+}
+
+uint32_t desktop_clipboard_window(void) {
+    if (lock_screen_is_active() || setup_assistant_active()) return 0;
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        const desktop_window_t *w = &g_windows[i];
+        if (w->id && w->focused && w->visible && !w->minimized) return w->id;
+    }
+    return 0;
+}
+
+/* Every use by a shell window is logged like a client's: never the text. */
+static void clipboard_log(const char *what, uint32_t window_id, uint32_t bytes, const char *why) {
+    serial_puts("[DESKTOP] clipboard ");
+    serial_puts(what);
+    serial_puts(" by the shell, window ");
+    serial_dec(window_id);
+    if (why) {
+        serial_puts(", refused: ");
+        serial_puts(why);
+    } else {
+        serial_puts(", ");
+        serial_dec(bytes);
+        serial_puts(" bytes");
+    }
+    serial_puts("\n");
+}
+
+int desktop_clipboard_set_text(uint32_t window_id, const char *text, uint32_t bytes) {
+    const char *why = 0;
+    int r = desktop_clipboard_check(window_id, &why);
+    if (r == 0) {
+        r = nxs_clip_set(text, bytes);
+        if (r != 0) why = r == -NXW_ENOMEM ? "out of memory" : "bad length or not valid UTF-8 text";
+    }
+    clipboard_log("set", window_id, bytes, r == 0 ? 0 : why);
+    return r;
+}
+
+int desktop_clipboard_get_text(uint32_t window_id, desktop_clipboard_fn fn, void *ctx) {
+    if (!fn) return -NXW_EINVAL;
+    const char *why = 0;
+    int r = desktop_clipboard_check(window_id, &why);
+    if (r != 0) {
+        clipboard_log("read", window_id, 0, why);
+        return r;
+    }
+    uint32_t bytes = 0;
+    const char *text = nxs_clip_text(&bytes);
+    clipboard_log("read", window_id, bytes, 0);
+    fn(window_id, text, bytes, ctx);
+    return 0;
 }
 
 uint8_t desktop_mouse_buttons(void) { return g_desktop.mouse_buttons; }
@@ -2993,12 +3087,10 @@ static int window_gesture_mouse(uint8_t buttons, uint8_t prev_buttons) {
         else gesture_finish(w);
         return 1;
     }
-    g_resize_hover = 0;
     if (g_mouse_capture_id != 0) return 0;          /* content drag in progress */
     uint32_t edges = 0;
     desktop_window_t *w = resize_target_at(mx, my, &edges);
     if (!w) return 0;
-    g_resize_hover = edges;
     if ((buttons & 0x01) && !(prev_buttons & 0x01)) {
         desktop_focus_window(w->id);
         wm_window_state_t *ws = wm_get_window_state(w->id);
@@ -3046,9 +3138,11 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
     
     uint8_t prev_buttons = g_desktop.mouse_buttons;
     g_desktop.mouse_buttons = buttons;
+    g_pointer_on_shell = 0;
     
     /* The lock screen owns all input while active */
     if (lock_screen_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) return;
+    g_pointer_on_shell = 1;             /* until it gets past the shell's own parts below */
 
     /* First-run Setup Assistant owns all input while active */
     if (setup_assistant_active()) {
@@ -3130,6 +3224,7 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
     }
 
     /* Window move/resize in progress, or a press on a resize edge */
+    g_pointer_on_shell = 0;
     if (window_gesture_mouse(buttons, prev_buttons)) {
         return;
     }
@@ -3315,6 +3410,8 @@ static void desktop_lock_service(void) {
     if (switcher_open_now()) switcher_cancel();
     g_nx_key_held = g_nx_help_shown = g_nx_down = 0;
     g_shift_down = g_ctrl_down = g_alt_down = 0;
+    /* Input from before the lock gives no window the clipboard after it */
+    for (int i = 0; i < MAX_WINDOWS; i++) g_windows[i].input_ms = 0;
 }
 
 int desktop_launch_app(const char *name);   /* defined below */
@@ -3987,6 +4084,7 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
         desktop_window_t *win = &g_windows[i];
         if (win->id != 0 && win->visible && win->focused && 
             !win->minimized && win->key_handler) {
+            shell_window_input(win);
             win->key_handler(win, scancode, pressed, win->key_ctx);
             return;
         }
@@ -4293,6 +4391,11 @@ int desktop_launch_app(const char *name) {
     return -2;  /* App not found */
 }
 
+static int same_text(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
 void desktop_run(void) {
     serial_puts("[DESKTOP] Starting desktop event loop\n");
     
@@ -4347,7 +4450,12 @@ void desktop_run(void) {
         }
         desktop_lock_service();
         if (lock_screen_poll()) {
-            /* Unlocked: the session is this account's; show the desktop */
+            /* Unlocked: the session is this account's; show the desktop.
+             * Text one user copied is not for the next one. */
+            if (!same_text(nxrelay_user(), lock_screen_user())) {
+                nxs_clip_clear();
+                serial_puts("[DESKTOP] another user signed in: clipboard cleared\n");
+            }
             if (nxrelay_set_user(lock_screen_user()) != NXRELAY_OK)
                 serial_puts("[DESKTOP] WARNING: account name not usable as a home folder name\n");
             g_last_input_ms = nx_gettime();

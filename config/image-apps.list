@@ -87,3 +87,6 @@ tests/userland/sectest       sectest     /apps/sectest
 
 # --- FAT: a 300 KB file is written to the system disk, read back and deleted, twice ---
 tests/userland/bigwrite      bigwrite    /apps/bigwrite
+
+# --- S1: cursor shapes and the text clipboard, two windows (window protocol 1.3) ---
+tests/userland/cliptest      cliptest    /apps/cliptest

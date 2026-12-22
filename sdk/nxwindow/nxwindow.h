@@ -2,7 +2,7 @@
  * libnxwindow - open windows on the NeolyxOS window server
  *
  * Spec: docs/desktop/proposals/libnxwindow.md (approved by the project owner
- * on 2026-11-01). The library speaks window protocol 1.2 (nxwin_proto.h)
+ * on 2026-11-01). The library speaks window protocol 1.3 (nxwin_proto.h)
  * with nxserver, the window server inside the desktop, so an app never
  * builds protocol messages or handles shared memory itself.
  *
@@ -52,17 +52,18 @@ extern "C" {
 #endif
 
 #define NXWL_API_MAJOR 1
-#define NXWL_API_MINOR 2
+#define NXWL_API_MINOR 3
 
 /* Error codes returned negated, in addition to the NXW_E* values of
  * nxwin_proto.h. The first six are the kernel's numbers; the kernel has no
- * code for the last three, which use the customary numbers it never uses. */
+ * code for the last four, which use the customary numbers it never uses. */
 #define NXW_ENOENT      2       /* no window server (port nx.display missing) */
 #define NXW_EBUSY       16      /* the buffer is waiting for FRAME_DONE */
 #define NXW_EPIPE       32      /* the connection broke during the call */
 #define NXW_ENOSYS      38      /* the kernel has no shm or IPC */
 #define NXW_ETIMEDOUT   110     /* the server did not answer in time */
 #define NXW_EPROTO      71      /* the server refused the protocol version */
+#define NXW_ENOTSUP     95      /* the server speaks an older protocol minor (1.3 calls) */
 #define NXW_EISCONN     106     /* already connected */
 #define NXW_ENOTCONN    107     /* not connected, or the server went away */
 
@@ -100,6 +101,8 @@ typedef struct {
 #define NXW_EV_ERROR         6  /* the server refused an asynchronous request */
 #define NXW_EV_DISCONNECTED  7  /* the server went away; every window is gone */
 #define NXW_EV_OPEN_PATH     8  /* protocol 1.1: the shell asks the window to show open_path.path */
+#define NXW_EV_CLIPBOARD     9  /* protocol 1.3: the answer to nxw_clipboard_get_text */
+#define NXW_EV_CLIP_CHANGED  10 /* protocol 1.3: the clipboard changed, or this window became active */
 
 typedef struct {
     uint32_t      type;         /* NXW_EV_* */
@@ -111,6 +114,11 @@ typedef struct {
         struct { uint32_t kind; int32_t x, y; uint32_t buttons; int32_t wheel; uint32_t time_ms; } pointer;
         struct { uint16_t op; int32_t code; } error;            /* code: negative errno */
         struct { char path[NXW_PATH_MAX]; } open_path;          /* absolute, NUL-terminated */
+        /* UTF-8 without NUL inside and NOT NUL-terminated; NULL when bytes
+         * is 0 (empty clipboard). Read-only, owned by the library, valid
+         * until the next nxw_poll_event or nxw_wait_event call. */
+        struct { const char *text; uint32_t bytes; } clipboard;
+        struct { uint32_t bytes; } clip_changed;                /* length only; 0: empty */
     };
 } nxw_event_t;
 
@@ -170,6 +178,29 @@ int nxw_window_list(nxw_wl_entry_t *out, uint32_t cap, uint32_t *count);
  * or our own; -NXW_EBADF: gone or owned by another process now).
  * -NXW_EPROTO (server older than 1.2), -NXW_EINVAL, -NXW_ENOTCONN, -NXW_EPIPE. */
 int nxw_window_close_other(uint32_t window, uint32_t pid, uint32_t flags);
+
+/* ---- Protocol 1.3: cursor shape and text clipboard ---- */
+/* All three return -NXW_ENOTSUP on a server older than 1.3. */
+
+/* The pointer's shape over the window's content (NXW_CURSOR_*); the arrow
+ * until this is called. NXW_CURSOR_HIDDEN works only while the window has
+ * the focus. -NXW_EINVAL (unknown shape), -NXW_EBADF, -NXW_ENOTCONN,
+ * -NXW_EPIPE. */
+int nxw_window_set_cursor(nxw_window_t *w, uint32_t shape);
+
+/* Copy bytes bytes of UTF-8 text without NUL (1..NXW_CLIP_MAX) to the
+ * clipboard. The server accepts it only from the window that has the
+ * keyboard focus, within a second of a key or button event sent to it: call
+ * it when handling that event. Returns once sent; a refusal arrives as
+ * NXW_EV_ERROR with op NXW_OP_CLIP_SET (-NXW_EPERM: the rule above;
+ * -NXW_EINVAL: not valid UTF-8). -NXW_EINVAL (NULL, length), -NXW_ENOMEM,
+ * -NXW_EBADF, -NXW_ENOTCONN, -NXW_EPIPE. */
+int nxw_clipboard_set_text(nxw_window_t *w, const char *text, uint32_t bytes);
+
+/* Ask for the clipboard's text, under the same rule. The answer arrives as
+ * NXW_EV_CLIPBOARD, a refusal as NXW_EV_ERROR with op NXW_OP_CLIP_GET.
+ * -NXW_EBADF, -NXW_ENOTCONN, -NXW_EPIPE. */
+int nxw_clipboard_get_text(nxw_window_t *w);
 
 /* Current content size and NXW_STATE_* (from the last CONFIGURE, or the
  * size granted at creation). Any out pointer may be NULL. -NXW_EBADF. */

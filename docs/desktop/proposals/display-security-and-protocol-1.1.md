@@ -16,7 +16,8 @@ Status: **Part A (A1 to A6) approved by the project owner on 2026-12-22 and
 implemented**: owner decisions 1 (supervisor-only framebuffer mapping) and 2
 (`fb.map` returns 1 instead of an address), as written. **Part B: B1 (cursor
 shapes) and B2 (text clipboard, with decision 3: active window and recent
-input only) approved for the beta on 2026-12-22, not implemented yet. B3
+input only) approved for the beta and implemented on 2026-12-22 as window
+protocol 1.3; see "B1 and B2 as implemented". B3
 (translucent content and the opaque region, decision 4) is deferred until
 after the beta.**
 Stream: S1, window server, input and display security.
@@ -291,6 +292,45 @@ Rules:
 - In-process shell windows (Notes, Shell, Settings until S2 moves them) use
   the same store through `desktop_clipboard_set_text` and
   `desktop_clipboard_get_text` in `desktop_shell.h`, with the same rules.
+
+### B1 and B2 as implemented (2026-12-22, protocol 1.3)
+
+No new syscall and no ABI change. Code: `desktop/shell/nxserver/` (`nxs_clip.c`
+is the clipboard, `nxs_cursor.c` picks the shape), `desktop/shell/nxui_cursor.c`
+(the pictures), `desktop_shell.c`, `sdk/nxwindow/`.
+
+What the text above left open, and what was built:
+
+- **Locked screen and Setup.** While the lock screen or Setup is shown, every
+  `CLIP_SET` and `CLIP_GET` is `-EPERM` and no `CLIP_CHANGED` is sent. Input
+  from before the lock does not count after it. The text is kept across a lock
+  by the same user and wiped when a different user signs in.
+- **Cursor.** The shape is worked out again from the window state every tick,
+  so the arrow comes back when the pointer leaves the content, when the app
+  exits or crashes, and under the lock screen, Setup, menus and dialogs. While
+  a button is held, the window that has the pointer keeps its shape. The
+  hardware cursor gets the same 32x32 pictures through `cursor.image`. Window
+  edges now show the resize shapes in place of the small badge drawn before.
+- **Rights.** A `CLIP_DATA` handle has `TRANSFER` besides `READ` and `MAP`,
+  because `chan.send` moves only handles with that right. It never has `WRITE`.
+- **`CLIP_GET` can answer `-EAGAIN`** while the last `CLIP_DATA` for that
+  client still waits in the server's queue. The server handles one clipboard
+  request per client and tick, and logs refusals at most once a second per
+  client, with a count.
+- **Library.** Text larger than 1 MiB, an unknown shape or an older server
+  (`-ENOTSUP`) are refused before anything is sent.
+- **Notes** (Text Editor) uses the clipboard for Ctrl+C, X and V, and shows
+  the I-beam over the text. **Terminal:** drag to select, Ctrl+Shift+C and
+  Ctrl+Shift+V (Ctrl+C alone still interrupts). A paste never runs a command:
+  line ends become spaces, control characters are removed, and at most 1023
+  bytes are typed.
+- **Known limit.** The active app can ask for the text many times without
+  reading the answers; each unread answer is a copy, up to the channel's
+  length, counted against the desktop's shared-memory quota.
+
+Tests: host `nxs_clip_test`, `nxui_cursor_test`, `nxw_check_test`,
+`nxwindow_test`, `nxterm_test`; in the VM `/apps/cliptest`
+(`tests/userland/cliptest`, in `scripts/regression.sh`).
 
 ### B3. Translucent content and the opaque region
 

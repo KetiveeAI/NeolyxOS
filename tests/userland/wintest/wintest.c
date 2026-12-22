@@ -592,7 +592,7 @@ static void test_proto_1_2(void) {
     int64_t c = connect_display();
     nxw_welcome_t wl;
     if (c <= 0 || !do_hello(c, &wl)) { check(0, "1.2: connect", c); if (c > 0) h_close(c); return; }
-    check(wl.minor == NXW_PROTO_MINOR, "1.2: the server negotiates 1.2", wl.minor);
+    check(wl.minor == NXW_PROTO_MINOR, "1.2: the server negotiates its newest minor version", wl.minor);
     nxw_window_list_t l;
     mzero(&l, sizeof(l));
     hdr(&l, NXW_OP_WINDOW_LIST, sizeof(l));

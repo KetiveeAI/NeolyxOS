@@ -84,4 +84,15 @@ int nxterm_line_apply(char *text, int cap, int *len, int *col, const nxterm_op_t
  */
 int nxterm_key(uint8_t scancode, char out[NXTERM_KEY_MAX]);
 
+/**
+ * Make clipboard text safe to type into a shell. Pasting must never run a
+ * command or send a key sequence: each line end (CR, LF, CRLF) and tab
+ * becomes one space, line ends at the end are dropped, and control
+ * characters (C0, DEL, C1) are removed.
+ * @param text  valid UTF-8, bytes long, not NUL-terminated
+ * @param cut   set to 1 when the text did not fit, else 0 (may be NULL)
+ * @return bytes written to out (0..cap); whole UTF-8 characters only
+ */
+uint32_t nxterm_paste(const char *text, uint32_t bytes, char *out, uint32_t cap, int *cut);
+
 #endif /* NEOLYX_NXTERM_H */

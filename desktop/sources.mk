@@ -20,6 +20,7 @@ FREESTANDING_SRC = lib/libc_stubs.c
 # nx_malloc.c provides global heap allocator (must be single TU, not inline!)
 SHELL_SRC = shell/desktop_shell.c \
             shell/nxui.c \
+            shell/nxui_cursor.c \
             shell/menubar.c \
             shell/app_drawer.c \
             shell/lock_screen.c \
@@ -105,7 +106,8 @@ NXCRYPTO_SRC  = ../lib/nxcrypto/src/util.c ../lib/nxcrypto/src/sha256.c ../lib/n
 NXCRYPTO_INC  = ../lib/nxcrypto/include
 NXCRYPTO_DEFS = -Dnxc_status_str=nxcrypto_status_str
 
-AREA_NXSERVER_SRC = shell/nxserver/nxserver.c shell/nxserver/nxw_check.c shell/nxserver/nxs_damage.c
+AREA_NXSERVER_SRC = shell/nxserver/nxserver.c shell/nxserver/nxw_check.c shell/nxserver/nxs_damage.c \
+                    shell/nxserver/nxs_clip.c shell/nxserver/nxs_cursor.c
 
 # NXBus broker (app to app messaging, port "nx.bus") and its desktop hooks
 AREA_NXBUS_SRC    = shell/nxbus/nxbus_broker.c shell/nxbus/nxbus_check.c shell/nxbus/nxbus_desktop.c

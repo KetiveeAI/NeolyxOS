@@ -1,11 +1,11 @@
 /*
- * libnxwindow - client side of window protocol 1.0 (see nxwindow.h)
+ * libnxwindow - client side of window protocol 1.3 (see nxwindow.h)
  *
  * Spec: docs/desktop/proposals/libnxwindow.md.
  *
  * State is static: one connection, NXW_WINDOWS_PER_CLIENT window slots and
  * a ring of NXWL_QUEUE events. Every server message is read by pump(),
- * validated (exact length for its op, no handles) and either consumed by
+ * validated (exact length for its op, a handle only with CLIP_DATA) and either consumed by
  * the call that waits for it (WELCOME, WIN_CREATED, an ERROR echoing that
  * request's seq) or turned into an event. The server is the desktop, a
  * system process, but its messages are still checked: a malformed one is
@@ -67,6 +67,7 @@ typedef struct {
     nxw_event_t q[NXWL_QUEUE];
     uint32_t    q_head, q_count;
     uint64_t    drops, drops_logged, last_drop_log;
+    const char *clip_held;      /* text of the CLIPBOARD event the app got last */
     /* the reply a synchronous call is waiting for */
     uint32_t    await_seq;
     uint16_t    await_op;
@@ -188,6 +189,13 @@ static void buf_drop(nxwl_win_t *s) {
     s->begun = 0;
 }
 
+/* Unmap clipboard text that came with a CLIP_DATA. */
+static void clip_unmap(const char *text) {
+    if (!text) return;
+    int r = nx_shm_unmap((void *)(uintptr_t)text);
+    if (r != 0) { lg_begin(); lg_str("shm.unmap failed: "); lg_dec(r); lg_end(); }
+}
+
 /* ============ Event queue ============ */
 
 static void q_drop_log(void) {
@@ -200,8 +208,11 @@ static void q_drop_log(void) {
     }
 }
 
-/* Remove entry i (0 = oldest) keeping the order of the rest. */
+/* Remove entry i (0 = oldest) keeping the order of the rest. The app never
+ * sees it, so clipboard text it holds is unmapped. */
 static void q_remove(uint32_t i) {
+    const nxw_event_t *gone = &g.q[(g.q_head + i) % NXWL_QUEUE];
+    if (gone->type == NXW_EV_CLIPBOARD) clip_unmap(gone->clipboard.text);
     for (uint32_t k = i; k + 1 < g.q_count; k++)
         g.q[(g.q_head + k) % NXWL_QUEUE] = g.q[(g.q_head + k + 1) % NXWL_QUEUE];
     g.q_count--;
@@ -240,7 +251,18 @@ static int q_pop(nxw_event_t *out) {
     *out = g.q[g.q_head];
     g.q_head = (g.q_head + 1) % NXWL_QUEUE;
     g.q_count--;
+    if (out->type == NXW_EV_CLIPBOARD) g.clip_held = out->clipboard.text;   /* until the next call */
     return 1;
+}
+
+static void q_clear(void) {
+    while (g.q_count > 0) q_remove(0);
+}
+
+/* The app asked for another event: the text of the last one goes. */
+static void clip_release(void) {
+    clip_unmap(g.clip_held);
+    g.clip_held = NULL;
 }
 
 /* Forget queued events of a window that is gone. */
@@ -263,7 +285,7 @@ static void go_dead(const char *why) {
         g.wins[i].busy = 0;
     }
     /* Only the DISCONNECTED event matters now */
-    g.q_count = 0;
+    q_clear();
     nxw_event_t e;
     z_mem(&e, sizeof(e));
     e.type = NXW_EV_DISCONNECTED;
@@ -285,6 +307,8 @@ static uint16_t expected_len(uint16_t op) {
         case NXW_OP_OPEN_PATH:     return g.info.proto_minor >= 1 ? (uint16_t)sizeof(nxw_open_path_t) : 0;
         case NXW_OP_WINDOW_LIST_REPLY:
             return g.info.proto_minor >= 2 ? (uint16_t)sizeof(nxw_window_list_reply_t) : 0;
+        case NXW_OP_CLIP_DATA:     return g.info.proto_minor >= 3 ? (uint16_t)sizeof(nxw_clip_data_t) : 0;
+        case NXW_OP_CLIP_CHANGED:  return g.info.proto_minor >= 3 ? (uint16_t)sizeof(nxw_clip_changed_t) : 0;
         default:                   return 0;
     }
 }
@@ -292,6 +316,37 @@ static uint16_t expected_len(uint16_t op) {
 /* A WIN_CREATED nobody waits for (its call timed out): the window exists
  * on the server, so destroy it instead of leaking it. */
 static void destroy_orphan(uint32_t id);
+
+/* CLIP_DATA: map the text (if any) and queue it as an event. The handle is
+ * always closed here; 0 = the message had none. */
+static void handle_clip_data(const uint8_t *data, nx_handle_t h) {
+    nxw_clip_data_t m;
+    c_mem(&m, data, sizeof(m));
+    const char *bad = NULL;
+    int64_t addr = 0;
+    uint64_t size = 0;
+    if ((m.bytes > 0) != (h > 0) || m.bytes > NXW_CLIP_MAX) bad = "wrong length or handle";
+    nxwl_win_t *s = win_by_id(m.win);
+    if (!bad && s && h > 0) {
+        addr = nx_shm_map(h, NX_SHM_PROT_READ, &size);
+        if (addr <= 0) bad = "cannot map the text";
+        else if (size < m.bytes) bad = "less text than it says";
+    }
+    if (h > 0) nx_handle_close(h);      /* the mapping keeps the memory alive */
+    if (bad) {
+        if (addr > 0) clip_unmap((const char *)(uintptr_t)addr);
+        lg_begin(); lg_str("dropped a CLIP_DATA: "); lg_str(bad); lg_end();
+        return;
+    }
+    if (!s) return;                     /* the window that asked is gone */
+    nxw_event_t e;
+    z_mem(&e, sizeof(e));
+    e.type = NXW_EV_CLIPBOARD;
+    e.window = token_of(slot_index(s));
+    e.clipboard.text = addr > 0 ? (const char *)(uintptr_t)addr : NULL;
+    e.clipboard.bytes = m.bytes;
+    q_push(&e);
+}
 
 static void handle_msg(const uint8_t *data, uint32_t len) {
     if (len < sizeof(nxw_hdr_t)) {
@@ -420,6 +475,13 @@ static void handle_msg(const uint8_t *data, uint32_t len) {
     case NXW_OP_CLOSE_REQUEST:
         e.type = NXW_EV_CLOSE;
         break;
+    case NXW_OP_CLIP_CHANGED: {
+        nxw_clip_changed_t m;
+        c_mem(&m, data, sizeof(m));
+        e.type = NXW_EV_CLIP_CHANGED;
+        e.clip_changed.bytes = m.bytes;
+        break;
+    }
     case NXW_OP_KEY: {
         nxw_key_t m;
         c_mem(&m, data, sizeof(m));
@@ -489,8 +551,15 @@ static int pump(void) {
             go_dead("receive failed");
             return -NXW_ENOTCONN;
         }
+        nxw_hdr_t h = { 0, 0, 0 };
+        if (m.data_len >= sizeof(h)) c_mem(&h, g_rx, sizeof(h));
+        if (h.op == NXW_OP_CLIP_DATA && m.handle_count <= 1 && h.len == m.data_len &&
+            h.len == expected_len(h.op)) {
+            handle_clip_data(g_rx, m.handle_count ? hs[0] : 0);
+            continue;
+        }
         if (m.handle_count > 0) {
-            /* The protocol sends no handles to clients */
+            /* No other message brings a handle to a client */
             for (uint32_t i = 0; i < m.handle_count && i < NX_CHAN_HANDLES_MAX; i++) nx_handle_close(hs[i]);
             lg_begin(); lg_str("dropped a server message carrying handles"); lg_end();
             continue;
@@ -704,6 +773,8 @@ void nxw_disconnect(void) {
         if (!g.wins[i].used) continue;
         nxw_window_destroy(token_of(i));
     }
+    q_clear();
+    clip_release();
     nx_handle_close(g.chan);
     lg_begin(); lg_str("disconnected"); lg_end();
     z_mem(&g, sizeof(g));
@@ -866,6 +937,78 @@ int nxw_window_close_other(uint32_t window, uint32_t pid, uint32_t flags) {
     if (r != 0) return fail("nxw_window_close_other", "send failed", r);
     lg_begin(); lg_str(flags & NXW_CLOSE_FORCE ? "force close" : "close"); lg_str(" asked for window ");
     lg_dec(window); lg_str(" of PID "); lg_dec(pid); lg_end();
+    return 0;
+}
+
+/* ============ Protocol 1.3: cursor shape and text clipboard ============ */
+
+/* live(), and the server speaks 1.3 */
+static nxwl_win_t *live_1_3(const char *call, nxw_window_t *w, int *err) {
+    nxwl_win_t *s = live(call, w, err);
+    if (s && g.info.proto_minor < 3) {
+        *err = fail(call, "the server speaks protocol 1.2 or older", -NXW_ENOTSUP);
+        return NULL;
+    }
+    return s;
+}
+
+int nxw_window_set_cursor(nxw_window_t *w, uint32_t shape) {
+    const char *call = "nxw_window_set_cursor";
+    int err = 0;
+    nxwl_win_t *s = live_1_3(call, w, &err);
+    if (!s) return err;
+    if (shape >= NXW_CURSOR_COUNT) return fail(call, "unknown shape", -NXW_EINVAL);
+    nxw_win_set_cursor_t m;
+    z_mem(&m, sizeof(m));
+    hdr(&m.hdr, NXW_OP_WIN_SET_CURSOR, (uint16_t)sizeof(m), next_seq());
+    m.win = s->id;
+    m.shape = shape;
+    int r = send_msg(&m, (uint16_t)sizeof(m), 0);
+    if (r != 0) return fail(call, "send failed", r);
+    return 0;
+}
+
+int nxw_clipboard_set_text(nxw_window_t *w, const char *text, uint32_t bytes) {
+    const char *call = "nxw_clipboard_set_text";
+    int err = 0;
+    nxwl_win_t *s = live_1_3(call, w, &err);
+    if (!s) return err;
+    if (!text || bytes == 0 || bytes > NXW_CLIP_MAX) return fail(call, "no text, or longer than 1 MiB", -NXW_EINVAL);
+    nx_handle_t shm = nx_shm_create(bytes, 0);
+    if (shm <= 0) return fail(call, "shm.create failed", shm < 0 ? shm : -NXW_ENOMEM);
+    int64_t addr = nx_shm_map(shm, NX_SHM_PROT_READ | NX_SHM_PROT_WRITE, 0);
+    if (addr <= 0) {
+        nx_handle_close(shm);
+        return fail(call, "shm.map failed", addr < 0 ? (int)addr : -NXW_ENOMEM);
+    }
+    c_mem((void *)(uintptr_t)addr, text, bytes);
+    clip_unmap((const char *)(uintptr_t)addr);
+    nx_handle_t ro = nx_handle_dup(shm, NX_RIGHT_READ | NX_RIGHT_MAP | NX_RIGHT_TRANSFER);
+    nx_handle_close(shm);
+    if (ro <= 0) return fail(call, "handle.dup failed", ro < 0 ? ro : -NXW_ENOMEM);
+    nxw_clip_set_t m;
+    z_mem(&m, sizeof(m));
+    hdr(&m.hdr, NXW_OP_CLIP_SET, (uint16_t)sizeof(m), next_seq());
+    m.win = s->id;
+    m.bytes = bytes;
+    int r = send_msg(&m, (uint16_t)sizeof(m), ro);
+    if (r != 0) {
+        nx_handle_close(ro);            /* a failed send moves nothing */
+        return fail(call, "send failed", r);
+    }
+    return 0;
+}
+
+int nxw_clipboard_get_text(nxw_window_t *w) {
+    int err = 0;
+    nxwl_win_t *s = live_1_3("nxw_clipboard_get_text", w, &err);
+    if (!s) return err;
+    nxw_clip_get_t m;
+    z_mem(&m, sizeof(m));
+    hdr(&m.hdr, NXW_OP_CLIP_GET, (uint16_t)sizeof(m), next_seq());
+    m.win = s->id;
+    int r = send_msg(&m, (uint16_t)sizeof(m), 0);
+    if (r != 0) return fail("nxw_clipboard_get_text", "send failed", r);
     return 0;
 }
 
@@ -1034,6 +1177,7 @@ int nxw_frame_commit(nxw_window_t *w, const nxw_rect_t *rects, uint32_t count) {
 int nxw_poll_event(nxw_event_t *ev) {
     if (!ev) return fail("nxw_poll_event", "event is NULL", -NXW_EINVAL);
     if (!g.connected) return -NXW_ENOTCONN;
+    clip_release();
     if (g.q_count == 0 && !g.dead) pump();
     if (q_pop(ev)) {
         if (ev->type == NXW_EV_DISCONNECTED) g.dead_delivered = 1;

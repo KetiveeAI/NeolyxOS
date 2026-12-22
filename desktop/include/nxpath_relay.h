@@ -93,6 +93,8 @@ typedef enum {
  * validated: 1..31 chars of [A-Za-z0-9._-], not starting with '.'.
  * Returns NXRELAY_OK or NXRELAY_ERR_INVALID. */
 int nxrelay_set_user(const char *name);
+/* The name set last, "" before the first (static, never NULL). */
+const char *nxrelay_user(void);
 
 /* Create /Users/<name> and its standard folders (Desktop, Documents,
  * Downloads, Pictures, Music) where missing. Existing folders are left
