@@ -62,6 +62,7 @@
 #define NXACCT_MAX_ITERATIONS  10000000u
 
 typedef enum {
+    NXACCT_PENDING       =  1,   /* nxacct_verify_step: not finished yet */
     NXACCT_OK            =  0,
     NXACCT_ERR_INVALID   = -1,   /* bad argument or a field breaks the rules */
     NXACCT_ERR_POLICY    = -2,   /* password refused by the password policy */
@@ -113,6 +114,22 @@ int nxacct_create_first(const char *name, const char *full_name,
  * or a load error.
  */
 int nxacct_verify(const char *name, const char *password, size_t password_len);
+
+/*
+ * The same check in small steps, so the desktop keeps drawing while the
+ * slow hash runs (about half a second in one go).
+ *
+ * begin returns NXACCT_PENDING when a check started, else the final answer
+ * (NXACCT_ERR_DENIED for an empty or too long password, or a load error).
+ * The password is not needed after begin: the caller wipes its copy then.
+ * step runs at most max_iterations and returns NXACCT_PENDING until the
+ * final answer. Only NXACCT_OK means the password is right. One check at a
+ * time: begin ends an unfinished one, as does cancel. After an answer,
+ * step returns NXACCT_ERR_INVALID until the next begin.
+ */
+int  nxacct_verify_begin(const char *name, const char *password, size_t password_len);
+int  nxacct_verify_step(uint32_t max_iterations);
+void nxacct_verify_cancel(void);
 
 /*
  * Public fields of the accounts in the file. *count is set to how many

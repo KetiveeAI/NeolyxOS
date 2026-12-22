@@ -56,7 +56,7 @@ kill another process. AHCI and e1000 driver loops have timeouts.
 
 | # | Problem | Evidence |
 | --- | --- | --- |
-| 21 | The lock screen calls `session_unlock(const char *)` and reads a return value, but the linked function is `void session_unlock(void)`: the result is undefined. Nothing shows the lock screen today. | V. `lock_screen.c:14,280`, `userspace_stubs.c:88` |
+| 21 | The lock screen calls `session_unlock(const char *)` and reads a return value, but the linked function is `void session_unlock(void)`: the result is undefined. Nothing shows the lock screen today. **Fixed 2026-12-22:** the stub is gone; the lock screen and sign-in check the password against the account store (`docs/desktop/lock-screen.md`). | V. `lock_screen.c:14,280`, `userspace_stubs.c:88` |
 | 22 | About 70 of 201 kernel `.c` files are not built. Some would be harmful if re-enabled (`main.c:82-93` puts a heap at 0x100000, over the kernel image). | V |
 | 23 | System-wide limits let one app starve the others: 64 sockets, 32 named ports, 16 MB kernel heap, 256 processes. No per-process quota. | I. `tcpip.c:45`, `nx_ipc.h:54` |
 | 24 | `SECURITY.md` says to email the maintainers and gives no address. | V |

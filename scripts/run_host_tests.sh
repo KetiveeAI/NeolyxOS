@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test ahci_cmd_test bootlog_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxbus_check_test nxconfig_test
+KNOWN=(acpi_power_test ahci_cmd_test bootlog_test lock_flow_test mem_reclaim_test mmap_area_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxbus_check_test nxconfig_test
        nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_damage_test nxsec_test nxsh_parse_test nxvideo_avi_test nxvideo_codec_test
        nxvideo_convert_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
 
@@ -129,6 +129,10 @@ run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
 run_test nxaccount_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include -Ilib/nxcrypto/include \
     tests/host/nxaccount_test.c desktop/lib/nxaccount.c desktop/lib/nxpassword.c \
+    lib/nxcrypto/src/util.c lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/hash.c \
+    lib/nxcrypto/src/hmac.c lib/nxcrypto/src/pbkdf2.c
+run_test lock_flow_test -- -std=gnu11 -O2 -Wall -Wextra -Idesktop/include -Ilib/nxcrypto/include \
+    tests/host/lock_flow_test.c desktop/shell/lock_flow.c desktop/lib/nxaccount.c desktop/lib/nxpassword.c \
     lib/nxcrypto/src/util.c lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/hash.c \
     lib/nxcrypto/src/hmac.c lib/nxcrypto/src/pbkdf2.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \

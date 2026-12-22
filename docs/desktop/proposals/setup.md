@@ -14,6 +14,10 @@ the long-term design (kernel-only storage, `account.verify` with rate limits
 for the lock screen and sign-in); `pending_creation` no longer exists because
 Setup cannot finish without an account.
 
+Update 2026-12-22: the lock screen and sign-in check the password against that
+file (`docs/desktop/lock-screen.md`); the `session_unlock` stub described below
+is gone.
+
 ## Problem
 
 The userspace Setup Assistant collects the first administrator account (full
