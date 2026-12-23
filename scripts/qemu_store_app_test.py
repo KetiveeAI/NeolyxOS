@@ -96,10 +96,11 @@ def main():
                 f.write("catalogue active test-catalogue k/test-catalogue.pub\npackage %s test-release k/test-release.pub\n" % release)
             q.run(NXSTORE, "keys", os.path.join(work, "keys.txt"), "-k", os.path.join(work, "k/test-root.key"), "-o", web + "/v1/keys.nxk")
 
-        def publish(*packages):
+        def publish(*packages, oldest=None):
             with open(os.path.join(work, "store.txt"), "w") as f:
                 for p, summary in packages:
-                    f.write("app %s\ndeveloper NeolyxOS\nsummary %s\ndescription %s It prints a line and ends.\n\n" % (p, summary, summary))
+                    f.write("app %s\ndeveloper NeolyxOS\nsummary %s\ndescription %s It prints a line and ends.\n" % (p, summary, summary))
+                    f.write("min-version %s\n\n" % oldest if oldest and p == packages[0][0] else "\n")
             q.run(NXSTORE, "build", os.path.join(work, "store.txt"), "-k", os.path.join(work, "k/test-catalogue.key"),
                   "--roots", os.path.join(work, "roots"), "-o", web + "/v1")
 
@@ -187,6 +188,17 @@ def main():
             time.sleep(3)
             check(installed() == "1.1.0", "update: 1.1.0 is on the disk")
             vm.key("ret", 0.5)
+
+        # The installed version is withdrawn while the desktop runs
+        publish((make_app(work, "Anna", "1.2.0", "app-clock.nxi"), "A test app from the store."), (other, "Another test app."), oldest="1.2.0")
+        time.sleep(max(0, 11 - (time.time() - checked)))
+        check(b"withdrawn by the store" not in vm.text(), "withdrawn: no warning before")
+        at(CHECK_BUTTON)
+        check(vm.wait(b"installed, but withdrawn by the store: ", 60), "withdrawn: the desktop warns when the new catalogue arrives")
+        checked = time.time()
+        time.sleep(1.5)
+        shot("5b-withdrawn")
+        check(installed() == "1.1.0", "withdrawn: nothing is removed")
 
         with open(web + "/v1/catalogue.nxc", "wb") as f:
             f.write(first["catalogue.nxc"])
