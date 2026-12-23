@@ -445,6 +445,11 @@ nxmanifest_status_t nxmanifest_parse(const char *json, size_t len,
     return p.status;
 }
 
+int nxmanifest_name_ok(const char *s) { return s && valid_name(s); }
+int nxmanifest_version_ok(const char *s) { return s && valid_version(s); }
+int nxmanifest_bundle_id_ok(const char *s) { return s && valid_bundle_id(s); }
+int nxmanifest_category_ok(const char *s) { return s && in_list(nxmanifest_categories, s); }
+
 /* One part of a version: skip leading zeros, then measure the digits */
 static const char *version_part(const char **s, size_t *len) {
     while (**s == '0') (*s)++;

@@ -104,11 +104,59 @@ nxsign_status_t nxsign_key_init(nxsign_key_t *key, const uint8_t pub[NXSIGN_KEY_
 
 /* ============ Sign and verify ============ */
 
-/* msg = block[0..39] || SHA-256(package[0..total-1]) */
-static nxsign_status_t make_message(const uint8_t *pkg, uint32_t total, const uint8_t *block,
+/* msg = block[0..39] || SHA-256(data) */
+static nxsign_status_t make_message(const uint8_t *data, size_t len, const uint8_t *block,
                                     uint8_t msg[MSG_LEN]) {
     for (size_t i = 0; i < BLOCK_SIGNED_PART; i++) msg[i] = block[i];
-    if (nxc_sha256(pkg, total, msg + BLOCK_SIGNED_PART) != NXC_OK) return NXSIGN_ERR_CRYPTO;
+    if (nxc_sha256(data, len, msg + BLOCK_SIGNED_PART) != NXC_OK) return NXSIGN_ERR_CRYPTO;
+    return NXSIGN_OK;
+}
+
+nxsign_status_t nxsign_block_make(const char magic[4], const uint8_t *data, size_t len,
+                                  const uint8_t seed[NXSIGN_KEY_LEN], uint8_t block[NXSIGN_BLOCK_SIZE]) {
+    if (!magic || !data || !seed || !block) return NXSIGN_ERR_ARG;
+    uint8_t pub[NXSIGN_KEY_LEN];
+    if (nxc_ed25519_public(pub, seed) != NXC_OK) return NXSIGN_ERR_CRYPTO;
+    nxsign_key_t key;
+    if (nxsign_key_init(&key, pub, "") != NXSIGN_OK) return NXSIGN_ERR_CRYPTO;
+
+    for (size_t i = 0; i < NXSIGN_BLOCK_SIZE; i++) block[i] = 0;
+    for (size_t i = 0; i < 4; i++) block[i] = (uint8_t)magic[i];
+    wr16(block + 4, NXSIGN_VERSION);
+    wr16(block + 6, NXSIGN_ALG_ED25519);
+    for (size_t i = 0; i < NXSIGN_ID_LEN; i++) block[8 + i] = key.id[i];
+
+    uint8_t msg[MSG_LEN];
+    if (make_message(data, len, block, msg) != NXSIGN_OK) return NXSIGN_ERR_CRYPTO;
+    if (nxc_ed25519_sign(block + 40, msg, sizeof(msg), seed) != NXC_OK) return NXSIGN_ERR_CRYPTO;
+    /* Never hand out a signature that does not verify */
+    if (nxsign_block_verify(magic, data, len, block, &key, 1, 0) != NXSIGN_OK) return NXSIGN_ERR_CRYPTO;
+    return NXSIGN_OK;
+}
+
+nxsign_status_t nxsign_block_verify(const char magic[4], const uint8_t *data, size_t len,
+                                    const uint8_t block[NXSIGN_BLOCK_SIZE],
+                                    const nxsign_key_t *keys, size_t n, size_t *which) {
+    if (!magic || !data || !block || (n > 0 && !keys)) return NXSIGN_ERR_ARG;
+    const uint8_t *b = block;
+    for (size_t i = 0; i < 4; i++) {
+        if (b[i] != (uint8_t)magic[i]) return NXSIGN_ERR_BLOCK;
+    }
+    if (rd16(b + 4) != NXSIGN_VERSION || rd16(b + 6) != NXSIGN_ALG_ED25519) return NXSIGN_ERR_BLOCK;
+    for (size_t i = 104; i < NXSIGN_BLOCK_SIZE; i++) {
+        if (b[i] != 0) return NXSIGN_ERR_BLOCK;
+    }
+
+    size_t k = 0;
+    for (; k < n; k++) {
+        if (same(keys[k].id, b + 8, NXSIGN_ID_LEN)) break;
+    }
+    if (k == n) return NXSIGN_ERR_UNKNOWN_KEY;
+
+    uint8_t msg[MSG_LEN];
+    if (make_message(data, len, b, msg) != NXSIGN_OK) return NXSIGN_ERR_CRYPTO;
+    if (nxc_ed25519_verify(b + 40, msg, sizeof(msg), keys[k].pub) != NXC_OK) return NXSIGN_ERR_BAD_SIGNATURE;
+    if (which) *which = k;
     return NXSIGN_OK;
 }
 
@@ -125,54 +173,20 @@ nxsign_status_t nxsign_sign(const uint8_t *pkg, size_t len, const uint8_t seed[N
     wr16(out + 6, (uint16_t)(rd16(out + 6) | NXPKG_FLAG_SIGNED));
     wr32(out + 44, nxpkg_crc32(0, out, 44));
 
-    uint8_t pub[NXSIGN_KEY_LEN];
-    if (nxc_ed25519_public(pub, seed) != NXC_OK) return NXSIGN_ERR_CRYPTO;
-    nxsign_key_t key;
-    if (nxsign_key_init(&key, pub, "") != NXSIGN_OK) return NXSIGN_ERR_CRYPTO;
+    nxsign_status_t st = nxsign_block_make(NXSIGN_MAGIC, out, len, seed, out + len);
+    if (st != NXSIGN_OK) return st;
 
-    uint8_t *block = out + len;
-    for (size_t i = 0; i < NXPKG_SIGNATURE_SIZE; i++) block[i] = 0;
-    block[0] = 'N'; block[1] = 'X'; block[2] = 'S'; block[3] = 'G';
-    wr16(block + 4, NXSIGN_VERSION);
-    wr16(block + 6, NXSIGN_ALG_ED25519);
-    for (size_t i = 0; i < NXSIGN_ID_LEN; i++) block[8 + i] = key.id[i];
-
-    uint8_t msg[MSG_LEN];
-    if (make_message(out, (uint32_t)len, block, msg) != NXSIGN_OK) return NXSIGN_ERR_CRYPTO;
-    if (nxc_ed25519_sign(block + 40, msg, sizeof(msg), seed) != NXC_OK) return NXSIGN_ERR_CRYPTO;
-
-    /* Read back: never hand out a package that does not verify */
+    /* Read back: never hand out a package that does not open */
     nxpkg_t check;
-    size_t which = 0;
     *out_len = len + NXPKG_SIGNATURE_SIZE;
-    if (nxpkg_open(out, *out_len, &check) != NXPKG_OK ||
-        nxsign_verify(&check, &key, 1, &which) != NXSIGN_OK) {
-        return NXSIGN_ERR_CRYPTO;
-    }
+    if (nxpkg_open(out, *out_len, &check) != NXPKG_OK || !check.signature) return NXSIGN_ERR_PACKAGE;
     return NXSIGN_OK;
 }
 
 nxsign_status_t nxsign_verify(const nxpkg_t *pkg, const nxsign_key_t *keys, size_t n, size_t *which) {
     if (!pkg || !pkg->base || (n > 0 && !keys)) return NXSIGN_ERR_ARG;
     if (!(pkg->flags & NXPKG_FLAG_SIGNED) || !pkg->signature) return NXSIGN_ERR_UNSIGNED;
-    const uint8_t *b = pkg->signature;
-    if (b[0] != 'N' || b[1] != 'X' || b[2] != 'S' || b[3] != 'G') return NXSIGN_ERR_BLOCK;
-    if (rd16(b + 4) != NXSIGN_VERSION || rd16(b + 6) != NXSIGN_ALG_ED25519) return NXSIGN_ERR_BLOCK;
-    for (size_t i = 104; i < NXPKG_SIGNATURE_SIZE; i++) {
-        if (b[i] != 0) return NXSIGN_ERR_BLOCK;
-    }
-
-    size_t k = 0;
-    for (; k < n; k++) {
-        if (same(keys[k].id, b + 8, NXSIGN_ID_LEN)) break;
-    }
-    if (k == n) return NXSIGN_ERR_UNKNOWN_KEY;
-
-    uint8_t msg[MSG_LEN];
-    if (make_message(pkg->base, pkg->total_size, b, msg) != NXSIGN_OK) return NXSIGN_ERR_CRYPTO;
-    if (nxc_ed25519_verify(b + 40, msg, sizeof(msg), keys[k].pub) != NXC_OK) return NXSIGN_ERR_BAD_SIGNATURE;
-    if (which) *which = k;
-    return NXSIGN_OK;
+    return nxsign_block_verify(NXSIGN_MAGIC, pkg->base, pkg->total_size, pkg->signature, keys, n, which);
 }
 
 const char *nxsign_strerror(nxsign_status_t status) {

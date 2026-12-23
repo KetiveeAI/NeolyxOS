@@ -12,6 +12,7 @@
 #   app-package   build $(APP_PACKAGE), an .nxpkg file, then verify it
 #   app-info      print the package's manifest fields and file list
 #   nxpkg-tool    build the host tool only
+#   nxstore-tool  build the host tool for the store's files
 #
 # Variables (override before the include or on the command line):
 #   APP_BUNDLE_DIR   the bundle folder                (default: .)
@@ -44,15 +45,25 @@ NXPKG_HDRS     := $(NXPKG_LIB_DIR)/nxpkg.h $(NXPKG_LIB_DIR)/nxmanifest.h $(NXPKG
 NXPKG_CFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE \
                   -I$(NXPKG_LIB_DIR) -I$(NXCRYPTO_DIR)/include
 
+# nxstore: builds, signs and checks the store's key list and catalogue
+NXSTORE        := $(NXPKG_SDK_DIR)/tools/nxstore/nxstore
+NXSTORE_SRCS   := $(NXPKG_SDK_DIR)/tools/nxstore/main.c $(filter-out $(NXPKG_TOOL_DIR)/main.c,$(NXPKG_SRCS)) \
+                  $(NXPKG_LIB_DIR)/nxcatalogue.c
+
 APP_BUNDLE_DIR ?= .
 APP_PACKAGE    ?= build/$(basename $(notdir $(abspath $(APP_BUNDLE_DIR)))).nxpkg
 
-.PHONY: nxpkg-tool app-check app-package app-info
+.PHONY: nxpkg-tool nxstore-tool app-check app-package app-info
 
 nxpkg-tool: $(NXPKG)
 
 $(NXPKG): $(NXPKG_SRCS) $(NXPKG_HDRS)
 	$(HOST_CC) $(NXPKG_CFLAGS) $(NXPKG_SRCS) -o $@
+
+nxstore-tool: $(NXSTORE)
+
+$(NXSTORE): $(NXSTORE_SRCS) $(NXPKG_HDRS) $(NXPKG_LIB_DIR)/nxcatalogue.h
+	$(HOST_CC) $(NXPKG_CFLAGS) $(NXSTORE_SRCS) -o $@
 
 app-check: $(NXPKG) $(APP_PACKAGE_DEPS)
 	$(NXPKG) check $(APP_BUNDLE_DIR)

@@ -299,6 +299,8 @@ started again).
 - No uninstall, and the dock does not show installed bundles.
 - Double-clicking a package in Files does not start an install yet.
 
+The store's signed key list and catalogue: `nxstore.md`.
+
 ---
 
 Copyright (c) 2025-2026 KetiveeAI

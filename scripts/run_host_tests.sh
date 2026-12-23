@@ -161,6 +161,10 @@ run_test nxinstall_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg -Ilib/nxcrypto
     lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
 run_test app_install_text_test -- -std=c11 -O1 -Wall -Wextra -fsanitize=address,undefined -Idesktop/include -Isdk/nxpkg \
     tests/host/app_install_text_test.c desktop/shell/app_install_text.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxpkg.c
+run_test nxcatalogue_test -- -std=c11 -O2 -Wall -Wextra -fsanitize=address,undefined -Isdk/nxpkg -Ilib/nxcrypto/include \
+    tests/host/nxcatalogue_test.c sdk/nxpkg/nxcatalogue.c sdk/nxpkg/nxsign.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c \
+    lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c \
+    lib/nxcrypto/src/util.c
 # The install engine on the real VFS and FAT driver, power cut at every write.
 # kernel/include has its own stdint.h, so it is searched after the host's.
 run_test install_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
@@ -273,6 +277,15 @@ if command -v valgrind > /dev/null 2>&1; then
     run_suite nxcrypto_ct_test -C lib/nxcrypto ct-test
 else
     echo "  SKIP  nxcrypto_ct_test (valgrind not installed)"
+fi
+# The store tool: builds, signs and checks a small store with throwaway keys
+if tests/host/nxstore_tool_test.sh > "$OUT/nxstore_tool_test.log" 2>&1; then
+    echo "  PASS  nxstore_tool_test"
+    PASSED=$((PASSED + 1))
+else
+    echo "  FAIL  nxstore_tool_test (see $OUT/nxstore_tool_test.log)"
+    tail -15 "$OUT/nxstore_tool_test.log" | sed 's/^/        /'
+    FAILED=$((FAILED + 1)); FAILED_NAMES+=(nxstore_tool_test)
 fi
 # nxlibc: printf, scanf, strtod, math, malloc, stdio, time and ABI checks
 run_suite nxlibc_tests -C sdk/libc check-host
