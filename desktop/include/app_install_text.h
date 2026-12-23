@@ -33,4 +33,13 @@ void app_install_title(char *out, int cap, const nxmanifest_t *m, const nxmanife
 void app_install_describe(char *out, int cap, const nxmanifest_t *m, const nxmanifest_t *installed,
                           const char *signer, const char *requester);
 
+/**
+ * app_remove_title - "Remove Name?".
+ * app_remove_describe - What goes and what stays.
+ * @m:         the installed manifest
+ * @withdrawn: the store withdrew this version
+ */
+void app_remove_title(char *out, int cap, const nxmanifest_t *m);
+void app_remove_describe(char *out, int cap, const nxmanifest_t *m, int withdrawn);
+
 #endif /* NEOLYX_APP_INSTALL_TEXT_H */

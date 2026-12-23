@@ -54,6 +54,7 @@
 #include "../include/nxicon_pack.h"
 #include "nxserver/nxserver.h"
 #include "../include/app_install.h"
+#include "../include/store_state.h"
 #include "nxserver/nxs_damage.h"
 #include "nxserver/nxs_clip.h"
 #include "nxserver/nxs_cursor.h"
@@ -1479,6 +1480,12 @@ static void render_tile_preview(nxc_canvas_t *frame, float dt) {
  *       window opened/closed/refocused/retitled, a snapshot capture) damages
  *       the whole screen, and keeps doing so for SETTLE_MS after the last
  *       activity so delayed effects (tooltips, auto-hide) are drawn;
+ *     - except a quiet pointer move (pointer_move_quiet): one that starts
+ *       and ends in the content of the same app (client) window, with no
+ *       button change, where nothing the shell draws reacts to the pointer.
+ *       The app draws its own hover and commits it; the shell damages only
+ *       the cursor (nothing with the hardware cursor). Amendment of
+ *       Decision 3 approved by the owner on 2026-12-23;
  *     - client commits damage their rectangles (desktop_damage_window_content);
  *     - a window that only moved or resized damages its old and new frame
  *       plus shadow; windows drawn by the shell's own views damage their
@@ -1533,6 +1540,7 @@ static uint32_t g_items_sig = 0;
 /* Frame log (over FRAME_LOG_TICKS ticks) */
 static struct {
     uint32_t ticks, full, partial, skipped, passes;
+    uint32_t quiet_moves;           /* pointer moves that redrew no shell part */
     uint64_t partial_px, partial_px_max;
     uint64_t draw_ms, present_ms;
     uint32_t verify_bad_frames;
@@ -2089,7 +2097,9 @@ static void frame_log(void) {
     serial_dec((int64_t)g_fs.partial_px_max);
     serial_puts(" px), ");
     serial_dec(g_fs.skipped);
-    serial_puts(" skipped; per drawn frame: draw ");
+    serial_puts(" skipped, ");
+    serial_dec(g_fs.quiet_moves);
+    serial_puts(" quiet pointer moves; per drawn frame: draw ");
     serial_dec(drawn ? (int64_t)(g_fs.draw_ms / drawn) : 0);
     serial_puts(" ms, present ");
     serial_dec(drawn ? (int64_t)(g_fs.present_ms / drawn) : 0);
@@ -2792,6 +2802,49 @@ static int shell_overlay_open(void) {
            control_center_is_visible() || notification_center_is_visible();
 }
 
+/*
+ * Pointer at (x, y): the id of the app (client) window whose content it is
+ * over, when nothing the shell draws can react to the pointer there; else 0.
+ * Errs towards 0 (0 means: redraw as for any input). Checked: no overlay,
+ * menu, dialog, OSD, gesture, animation or Stage; not the menu bar strip;
+ * nowhere the dock could react (magnification, tooltips, autohide edges);
+ * no sidebar window (its tab sits outside its frame) and no picture-in-
+ * picture window (drawn above all others whatever its z order); no window's
+ * controls under the point (they draw hover, and can show through a
+ * translucent window); the topmost window there is a client window, the
+ * point is in its content (not its title bar), not on a resize edge, and no
+ * window has the pointer captured.
+ */
+static uint32_t pointer_quiet_window(int32_t x, int32_t y) {
+    if (shell_overlay_open() || shell_busy() || stage_active() || g_mouse_capture_id != 0) return 0;
+    if (y < (int32_t)WM_MENUBAR_H + 2) return 0;
+    if (dock_pointer_may_react(x, y)) return 0;
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        desktop_window_t *o = &g_windows[i];
+        if (!o->id) continue;
+        wm_window_state_t *st = wm_get_window_state(o->id);
+        if (st && (st->mode == WIN_MODE_SIDEBAR || st->mode == WIN_MODE_PIP)) return 0;
+        if (o->visible && !o->minimized && traffic_light_at(o, x, y) >= 0) return 0;
+    }
+    desktop_window_t *w = window_at_point(x, y);
+    if (!w || !nxserver_owns_window(w->id)) return 0;
+    if (y < w->y + WIN_TITLE_H) return 0;
+    uint32_t edges = 0;
+    if (resize_target_at(x, y, &edges) != NULL) return 0;
+    return w->id;
+}
+
+/*
+ * A mouse event, given the pointer and buttons before it was handled: was
+ * it a quiet move (see pointer_quiet_window)? Checked after handling too,
+ * so a handler that opened something (a menu, a drag) makes it not quiet.
+ */
+static int pointer_move_quiet(uint32_t before_id, uint8_t before_buttons, const input_event_t *ev) {
+    if (!ev || ev->type != INPUT_TYPE_MOUSE_MOVE || ev->mouse.wheel != 0) return 0;
+    if (before_id == 0 || ev->mouse.buttons != before_buttons || g_desktop.mouse_buttons != before_buttons) return 0;
+    return pointer_quiet_window(g_desktop.mouse_x, g_desktop.mouse_y) == before_id;
+}
+
 void desktop_handle_scroll(int32_t notches) {
     if (notches == 0) return;
     static int s_logged;
@@ -3448,6 +3501,7 @@ static const struct {
     { "Notes",      "/apps/Notes" },     /* the text editor: Notes view in desktop/viewhost */
     { "Task Manager", "/apps/TaskManager" }, /* Task Manager view in desktop/viewhost */
     { "System Settings", "/apps/Settings" }, /* Settings view in desktop/viewhost; settings_service.c */
+    { "Store",      "/apps/Store" },     /* desktop/apps/Store.app, hosted by desktop/viewhost */
 };
 
 /* Other names the dock, app drawer, search and Settings use for the apps
@@ -3626,6 +3680,18 @@ const char *desktop_app_id_for_pid(uint32_t pid) {
     return e ? e->path : 0;
 }
 
+int desktop_app_runs_under(const char *folder) {
+    uint64_t now = nx_gettime();
+    for (int k = 0; folder && k < STARTED_SLOTS; k++) {
+        const started_proc_t *e = &g_started[k];
+        if (!started_valid(e, now)) continue;
+        int n = 0;
+        while (folder[n] && e->path[n] == folder[n]) n++;
+        if (n > 0 && !folder[n] && e->path[n] == '/') return 1;
+    }
+    return 0;
+}
+
 /*
  * Tell the app policy store (nxpolicy.h) which apps exist, then load the
  * stored policy. Shell views are system views (they run inside the desktop
@@ -3658,6 +3724,7 @@ static void desktop_policy_init(void) {
         }
     }
     (void)nxpolicy_load();
+    app_install_tidy_permissions();
 
     /* Password rules (System Settings > Passwords), "passwords" section of
      * the user config. Out-of-range values keep the built-in defaults. */
@@ -4116,6 +4183,7 @@ int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pit
     /* Repair an install a power cut interrupted. First of all: before the
      * desktop writes any file (see app_install.h) and before apps are listed. */
     app_install_recover();
+    store_state_init();                 /* the same, for the store's lists */
     
     /* For userspace mode, use syscalls to get framebuffer */
     /* If parameters are 0, use syscall to get FB info */
@@ -4233,6 +4301,7 @@ int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pit
     (void)nxbus_desktop_init();
     /* Settings asks the desktop to apply and save changes over that bus */
     (void)settings_service_init();
+    app_install_warn_withdrawn();
     
     nx_debug_print("[DESKTOP] All init done! Starting main loop...\n");
     
@@ -4434,14 +4503,19 @@ void desktop_run(void) {
         input_event_t event;
         
         while (nx_input_poll(&event) > 0) {
-            had_input = 1;
             input_count++;
             g_last_input_ms = nx_gettime();
             
             if (event.type == INPUT_TYPE_MOUSE_MOVE || event.type == INPUT_TYPE_MOUSE_BUTTON) {
-                /* Mouse event */
+                /* Mouse event. A quiet move (pointer_move_quiet) is not
+                 * shell activity: no full redraw for it. */
+                uint32_t quiet_before = event.type == INPUT_TYPE_MOUSE_MOVE
+                                        ? pointer_quiet_window(g_desktop.mouse_x, g_desktop.mouse_y) : 0;
+                uint8_t buttons_before = g_desktop.mouse_buttons;
                 desktop_handle_mouse(event.mouse.dx, event.mouse.dy, event.mouse.buttons);
                 if (event.mouse.wheel != 0) desktop_handle_scroll(event.mouse.wheel);
+                if (pointer_move_quiet(quiet_before, buttons_before, &event)) g_fs.quiet_moves++;
+                else had_input = 1;
                 
                 /* Debug: log first 10 mouse events */
                 if (input_count <= 10) {
@@ -4457,12 +4531,15 @@ void desktop_run(void) {
                 }
             } else if (event.type == INPUT_TYPE_KEYBOARD) {
                 /* Keyboard event */
+                had_input = 1;
                 g_key_ascii = (char)event.keyboard.ascii;
                 desktop_handle_key(event.keyboard.scancode, event.keyboard.pressed);
                 if (lock_screen_is_active()) {      /* a password character */
                     g_key_ascii = 0;
                     nxpw_wipe(&event, sizeof(event));
                 }
+            } else {
+                had_input = 1;                      /* any other event: as before */
             }
             if (g_lock_request) desktop_lock_service();
         }

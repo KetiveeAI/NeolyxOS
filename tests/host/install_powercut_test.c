@@ -17,6 +17,8 @@
  *     no app, no staging or previous folder is left, other files are
  *     untouched and no two files share a cluster;
  *   - installing again works.
+ * Removing an app is cut the same way: the whole app is there or none of it,
+ * and once it was reported removed it stays removed.
  * The recovery itself is cut at every write too, and disk errors (a write
  * or a flush that fails) are injected at every step.
  *
@@ -36,95 +38,7 @@
 #include "nxsign.h"
 #include <nxcrypto/curve25519.h>
 #include "powercut_disk.h"
-
-/* ============ Engine callbacks: as in desktop/shell/app_install.c ============ */
-
-static int cb_kind(void *ctx, const char *path) {
-    (void)ctx;
-    vfs_node_t *n = vfs_resolve(path);
-    return !n ? NXINSTALL_KIND_NONE : n->type == VFS_DIRECTORY ? NXINSTALL_KIND_DIR : NXINSTALL_KIND_FILE;
-}
-static int cb_mkdir(void *ctx, const char *path) {
-    (void)ctx;
-    return vfs_create(path, VFS_DIRECTORY, 0755) == VFS_OK ? 0 : -1;
-}
-static int cb_write(void *ctx, const char *path, const uint8_t *data, uint32_t size, int exec) {
-    (void)ctx; (void)exec;
-    if (write_all(path, data, size, VFS_O_EXCL) == 0) return 0;
-    (void)vfs_unlink(path);
-    return -1;
-}
-static long cb_read(void *ctx, const char *path, uint8_t *buf, uint32_t cap) {
-    (void)ctx;
-    return read_all(path, buf, cap);
-}
-static int cb_rename(void *ctx, const char *from, const char *to) {
-    (void)ctx;
-    return vfs_rename(from, to) == VFS_OK ? 0 : -1;
-}
-static int cb_remove_tree(void *ctx, const char *path) {
-    vfs_node_t *n = vfs_resolve(path);
-    if (!n) return 0;
-    int r = vfs_unlink(path);
-    if (r == VFS_OK) return 0;
-    if (n->type != VFS_DIRECTORY || r != VFS_ERR_NOT_EMPTY) return -1;
-    for (;;) {
-        static vfs_dirent_t e[64];
-        uint32_t count = 0;
-        int removed = 0;
-        if (vfs_readdir(path, e, 64, &count) != VFS_OK) return -1;
-        char names[64][VFS_NAME_MAX + 1];
-        for (uint32_t i = 0; i < count; i++) memcpy(names[i], e[i].name, sizeof(names[i]));
-        for (uint32_t i = 0; i < count; i++) {
-            if (!strcmp(names[i], ".") || !strcmp(names[i], "..")) continue;
-            char child[NXINSTALL_PATH_MAX];
-            if (snprintf(child, sizeof(child), "%s/%s", path, names[i]) >= (int)sizeof(child)) return -1;
-            if (cb_remove_tree(ctx, child) != 0) return -1;
-            removed++;
-        }
-        if (!removed) break;
-    }
-    return vfs_unlink(path) == VFS_OK ? 0 : -1;
-}
-static int cb_flush(void *ctx, const char *path) {
-    (void)ctx;
-    vfs_file_t *f = vfs_open(path, VFS_O_RDONLY);
-    if (!f) return -1;
-    int r = vfs_sync_node(f->node);
-    vfs_close(f);
-    return r == VFS_OK ? 0 : -1;
-}
-static int cb_find(void *ctx, const char *dir, const char *prefix, uint32_t skip, char *name, uint32_t cap) {
-    (void)ctx;
-    static vfs_dirent_t e[256];
-    uint32_t count = 0;
-    if (vfs_readdir(dir, e, 256, &count) != VFS_OK) return -1;
-    for (uint32_t i = 0; i < count; i++) {
-        if (strncmp(e[i].name, prefix, strlen(prefix)) != 0 || strlen(e[i].name) >= cap) continue;
-        if (skip) { skip--; continue; }
-        strcpy(name, e[i].name);
-        return 1;
-    }
-    return 0;
-}
-/*
- * The desktop appends each line to a file on the same volume. That file is
- * not flushed: with a reordering disk its own last lines, like any file
- * being written at a power cut, can be left pointing at free clusters (FAT
- * has no journal). That is not about installs, so the reordered cuts run
- * without the log file and the ordered ones with it.
- */
-static int log_file;
-static void cb_log(void *ctx, const char *line) {
-    (void)ctx;
-    if (!log_file) return;
-    if (verbose) printf("  %s\n", line);
-    (void)write_all("/Library/install.log", line, (uint32_t)strlen(line), VFS_O_APPEND);
-}
-
-static const nxinstall_fs_t FS = {
-    NULL, cb_kind, cb_mkdir, cb_write, cb_read, cb_rename, cb_remove_tree, cb_flush, cb_find, cb_log
-};
+#include "powercut_fs.h"
 
 /* ============ Packages: two versions of one app ============ */
 
@@ -201,6 +115,7 @@ static int leftovers(void) {
     char name[96];
     return cb_find(NULL, "/Applications", ".", 0, name, sizeof(name)) == 1 &&
            (strncmp(name, ".staging-", 9) == 0 || strncmp(name, ".previous-", 10) == 0 ||
+            cb_find(NULL, "/Applications", ".removing-", 0, name, sizeof(name)) == 1 ||
             cb_find(NULL, "/Applications", ".staging-", 0, name, sizeof(name)) == 1 ||
             cb_find(NULL, "/Applications", ".previous-", 0, name, sizeof(name)) == 1);
 }
@@ -212,12 +127,22 @@ static int others_intact(void) {
 
 static int seen[3];
 
+/* What a run does with the app; the callers' "updating" */
+enum { FIRST = 0, UPDATE = 1, REMOVE = 2 };
+
+static nxinstall_status_t act(int op, nxinstall_result_t *r, char *err) {
+    if (op != REMOVE) return install(&new_v, r, err);
+    memset(r, 0, sizeof(*r));
+    return nxinstall_remove("/Applications", "Hello World", "com.example.hello", &FS, scratch, &r->changed, err);
+}
+
 static void check_after_cut(const char *what, uint32_t k, int mode, int updating, int before) {
     int s = app_state();
     CHECK(s >= 0, "%s, cut %u mode %d%s: a partial bundle has the app's name", what, k, mode, before ? ", before repair" : "");
     if (before) return;
     if (s >= 0) seen[s]++;
-    if (updating) CHECK(s != 0, "%s, cut %u mode %d: the app is gone", what, k, mode);
+    if (updating == REMOVE) CHECK(s != 2 && (k != UINT32_MAX || s == 0), "%s, mode %d: unexpected version, or it is back", what, mode);
+    else if (updating) CHECK(s != 0, "%s, cut %u mode %d: the app is gone", what, k, mode);
     else CHECK(s != 1, "%s, cut %u mode %d: unexpected version", what, k, mode);
     CHECK(!leftovers(), "%s, cut %u mode %d: leftovers after repair", what, k, mode);
     CHECK(others_intact(), "%s, cut %u mode %d: another file was damaged", what, k, mode);
@@ -246,10 +171,11 @@ static void run_cuts(const char *what, int updating, int reordered) {
     main_log.n = 0;
     recording = &main_log;
     disk_ops = 0;
-    CHECK(install(&new_v, &r, err) == NXINSTALL_OK && r.changed == 1, "%s: installs: %s", what, err);
+    CHECK(act(updating, &r, err) == NXINSTALL_OK && r.changed == 1, "%s: works: %s", what, err);
     recording = NULL;
     uint32_t ops = disk_ops;
-    CHECK(app_state() == 2 && !leftovers() && volume_sound(), "%s: result", what);
+    int after = updating == REMOVE ? 0 : 2;
+    CHECK(app_state() == after && !leftovers() && volume_sound(), "%s: result", what);
     disk_revert();
 
     memset(seen, 0, sizeof(seen));
@@ -270,7 +196,7 @@ static void run_cuts(const char *what, int updating, int reordered) {
             CHECK(nxinstall_recover("/Applications", &FS, scratch, NULL, &failed) == NXINSTALL_OK && failed == 0,
                   "%s, cut %u mode %d: repair reported a failure", what, k, mode);
             recording = NULL;
-            check_after_cut(what, k, mode, updating, 0);
+            check_after_cut(what, k == main_log.n ? UINT32_MAX : k, mode, updating, 0);
             if (mode == 0) CHECK(is_text("/Library/boot.txt", "written at boot"), "%s, cut %u: boot file damaged", what, k);
 
             if (mode == 0 || mode == 3) {
@@ -301,7 +227,7 @@ static void run_cuts(const char *what, int updating, int reordered) {
     printf("[POWERCUT] %s, %u-sector clusters, %s: %u disk operations, %d power cuts (%u of them in the repair): "
            "no app %d, old %d, new %d\n", what, spc, reordered ? "reordered" : "ordered", main_log.n,
            seen[0] + seen[1] + seen[2], rec_cuts, seen[0], seen[1], seen[2]);
-    CHECK(seen[2] > 0 && seen[updating ? 1 : 0] > 0, "%s: both outcomes were seen", what);
+    CHECK(seen[after] > 0 && seen[updating ? 1 : 0] > 0, "%s: both outcomes were seen", what);
 
     if (reordered) return;
 
@@ -313,12 +239,12 @@ static void run_cuts(const char *what, int updating, int reordered) {
             disk_ops = 0;
             fail_from = n;
             fail_count = forever ? 0x7FFFFFFF : 1;
-            nxinstall_status_t st = install(&new_v, &r, err);
+            nxinstall_status_t st = act(updating, &r, err);
             fail_from = 0;
             int s = app_state();
             CHECK(s >= 0, "%s, disk error at %u/%d: partial bundle", what, n, forever);
             if (st == NXINSTALL_OK) {
-                CHECK(s == 2, "%s, disk error at %u/%d: reported installed but is not", what, n, forever);
+                CHECK(s == after, "%s, disk error at %u/%d: reported done but is not", what, n, forever);
             } else {
                 refused++;
                 CHECK(err[0] != '\0', "%s, disk error at %u/%d: no message", what, n, forever);
@@ -353,6 +279,7 @@ int main(int argc, char **argv) {
         for (int reordered = 0; reordered < 2; reordered++) {
             run_cuts("first install", 0, reordered);
             run_cuts("update", 1, reordered);
+            run_cuts("removal", REMOVE, reordered);
         }
     }
     printf("[POWERCUT] %d checks, %d failures\n", checks, failures);

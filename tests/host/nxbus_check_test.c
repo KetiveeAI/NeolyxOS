@@ -308,6 +308,15 @@ static void test_policy(void) {
     CHECK(!nxb_default_allow(&anon, NXB_OP_SUBSCRIBE, "sys.secret.*", &t));
     CHECK(!nxb_default_allow(&anon, NXB_OP_PUBLISH, "sys.power.low", &t));
     CHECK(nxb_default_allow(&anon, NXB_OP_HANDLE, "open", &t));
+    static const char *const system_verbs[3] = { "install", "store-keys", "store-catalogue" };
+    for (int i = 0; i < 3; i++) {
+        nxbus_peer_t desk = { 0 };
+        desk.flags = NXB_PEER_SYSTEM;
+        CHECK(nxb_verb_is_system(system_verbs[i]) && nxb_verb_check(system_verbs[i], (char[NXB_VERB_MAX]){ 0 }) == 0);
+        CHECK(!nxb_default_allow(&anon, NXB_OP_HANDLE, system_verbs[i], &t) && nxb_default_allow(&desk, NXB_OP_HANDLE, system_verbs[i], &t));
+        CHECK(nxb_default_allow(&anon, NXB_OP_INVOKE, system_verbs[i], &t));
+    }
+    CHECK(!nxb_verb_is_system("store") && !nxb_verb_is_system("store-keysx") && !nxb_verb_is_system("") && !nxb_verb_is_system(NULL));
     CHECK(!nxb_default_allow(&anon, 0x7777, "x", &t));
     CHECK(!nxb_default_allow(NULL, NXB_OP_HANDLE, "open", &t));
     CHECK(!nxb_default_allow(&anon, NXB_OP_HANDLE, NULL, &t));

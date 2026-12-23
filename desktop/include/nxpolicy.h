@@ -179,6 +179,13 @@ int nxpolicy_set(const char *app_id, nxpolicy_perm_t perm, nxpolicy_state_t stat
 /* Remove every override of one app (audit-logged, saved). */
 int nxpolicy_reset_app(const char *app_id);
 
+/*
+ * Remove the overrides of every app for which @gone returns 1 (audit-logged,
+ * saved once). Also saves what an earlier failed save left in memory only,
+ * so NXPOLICY_OK means that the file holds none of these rules.
+ */
+int nxpolicy_forget_apps(int (*gone)(void *ctx, const char *app_id), void *ctx);
+
 /* Apps known to the store, registered ones first in registration order. */
 int nxpolicy_app_count(void);
 int nxpolicy_app_at(int index, nxpolicy_app_info_t *out);

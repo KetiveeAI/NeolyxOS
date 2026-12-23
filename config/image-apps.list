@@ -82,6 +82,10 @@ tests/userland/powertest     powertest   /apps/powertest
 
 # --- S7: app packages (the Installer asks the desktop to install .nxpkg files) ---
 desktop/apps/Installer.app   bin/installer   /apps/Installer
+# The Store (desktop/apps/Store.app), its download program, and its test in QEMU (scripts/qemu_store_test.py)
+desktop/viewhost             store/Store     /apps/Store
+desktop/apps/Store.app/fetch store-fetch     /bin/store-fetch
+tests/userland/fetchtest     fetchtest       /apps/fetchtest
 
 # --- S1: only system processes reach the screen, the cursor and global input ---
 tests/userland/sectest       sectest     /apps/sectest

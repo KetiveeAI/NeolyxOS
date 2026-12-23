@@ -248,7 +248,10 @@ processes only (`SIP_PROT_ADMIN`), and no app is a system process.
    refused too, wherever the package came from and also when the newer one is
    installed under another name; there is no override. The same version may
    be installed again. Versions compare as three numbers
-   (`nxmanifest_version_compare`). A refusal is shown and logged.
+   (`nxmanifest_version_compare`). The store's key list and catalogue apply
+   to every package as well: a revoked key or a version the store withdrew is
+   refused (`nxstore.md`, "What the desktop keeps"). A refusal is shown and
+   logged.
 3. It shows a dialog with the app, version (for an update both, "Update from
    1.2.0 to 1.3.0"), signer, the declared permissions (for an update the added
    ones first), the app that asked and the bundle id. Only a click on Install continues;
@@ -263,6 +266,28 @@ processes only (`SIP_PROT_ADMIN`), and no app is a system process.
    and `/Library/Logs/install.log`. The app drawer rescans and lists the
    bundle (with its icon) next to the `/apps` programs.
 
+### Removing an app
+
+Only the user can remove an app, in the app drawer: right-click an installed
+app, or select it and press Delete, then click Remove in the dialog. Esc and
+Enter cancel. There is no NXBus verb for it, so an app can neither remove
+another one nor ask for it.
+
+- An app that is open has to be closed first.
+- `nxinstall_remove` renames the folder to `/Applications/.removing-Name.app`,
+  flushes the disk and deletes it. Files the user saved elsewhere stay.
+- Then its App Permissions are forgotten (`desktop/shell/app_remove.c`), in
+  this order, so that a removal that fails or is cut leaves the app with
+  every rule the user set. A power cut or a disk that cannot save may leave
+  rules of an app that is gone: they are forgotten at the next start and
+  before every install. A new app is not installed while that cannot be
+  saved, so it never gets the permissions of an earlier one. A full disk does
+  not stop a removal.
+- Programs in `/apps` are part of the system and cannot be removed.
+- When the store withdraws an installed version, the desktop shows a
+  notification, at start and when a new catalogue arrives. It never blocks
+  or removes the app by itself.
+
 ### Power cuts and disk errors
 
 `/Applications/Name.app` only ever names a whole bundle that is already on
@@ -272,7 +297,8 @@ the old version, the new version or, for a first install, not there.
 - The desktop calls `nxinstall_recover` as the first thing at every start,
   and an install does the same for its own app: with `Name.app` there, the
   `.staging-` and `.previous-` folders are removed; without it, the previous
-  copy gets its name back.
+  copy gets its name back. A `.removing-` folder is always deleted: a power
+  cut during a removal leaves the whole app or none of it.
 - A flush that fails before the new copy is in place and saved fails the
   install ("the disk could not save ..."), and the old copy is put back. If
   the disk refuses that too, the dialog asks for a restart, which repairs
@@ -288,16 +314,20 @@ the old version, the new version or, for a first install, not there.
 Tests: `tests/host/install_powercut_test.c` (the real engine and FAT driver
 on a simulated disk, cut at every write) and
 `scripts/qemu_install_powercut_test.py` (QEMU killed during an update, then
-started again).
+started again); for removing, the same host test and
+`scripts/qemu_uninstall_test.py`.
 
 
 ## Not done yet
 
 - Permissions are declared but not enforced.
-- One release key is trusted (`config/package-keys/neolyx-release.pub`); no
-  key rotation or revocation yet.
-- No uninstall, and the dock does not show installed bundles.
+- Keys can be rotated and revoked with the store's key list, but no image has
+  a store root key yet; until then only the image's keys count
+  (`config/package-keys/neolyx-release.pub`).
+- The dock does not show installed bundles.
 - Double-clicking a package in Files does not start an install yet.
+
+The store's signed key list and catalogue: `nxstore.md`.
 
 ---
 

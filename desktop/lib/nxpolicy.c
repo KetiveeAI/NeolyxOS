@@ -45,6 +45,7 @@ typedef struct {
 static app_t g_apps[NXPOLICY_MAX_APPS];
 static int   g_loaded;
 static int   g_load_rc;
+static int   g_unsaved;       /* a save failed: the file still has older rules */
 static int   g_loading;
 
 static nxpolicy_denial_t g_denials[NXPOLICY_DENIALS];
@@ -286,6 +287,7 @@ void nxpolicy_reset_store(void) {
     for (int i = 0; i < NXPOLICY_MAX_APPS; i++) g_apps[i].used = 0;
     g_loaded = 0;
     g_load_rc = 0;
+    g_unsaved = 0;
     g_loading = 0;
     g_bus_attached = 0;
     nxpolicy_clear_denials();
@@ -553,6 +555,7 @@ int nxpolicy_load(void) {
     }
     g_loaded = 1;
     g_load_rc = rc;
+    g_unsaved = 0;
     g_loading = 0;
     return rc;
 }
@@ -573,6 +576,7 @@ int nxpolicy_save(void) {
         plog("ERROR: ", NXPOLICY_PATH, " could not be read at start; not overwritten, the change lasts until restart");
         return NXPOLICY_ERR_IO;
     }
+    g_unsaved = 1;
     size_t len = 0;
     int rc = nxpolicy_serialize(g_io, sizeof(g_io), &len);
     if (rc != NXPOLICY_OK) {
@@ -583,6 +587,7 @@ int nxpolicy_save(void) {
         plog("ERROR: could not write ", NXPOLICY_PATH, "; the change lasts until restart");
         return NXPOLICY_ERR_IO;
     }
+    g_unsaved = 0;
     return NXPOLICY_OK;
 }
 
@@ -712,6 +717,21 @@ int nxpolicy_reset_app(const char *app_id) {
                                        : ": all permissions reset to defaults (save failed)");
     drop_if_empty(a);
     return rc == NXPOLICY_OK ? NXPOLICY_OK : NXPOLICY_ERR_IO;
+}
+
+int nxpolicy_forget_apps(int (*gone)(void *ctx, const char *app_id), void *ctx) {
+    if (!gone) return NXPOLICY_ERR_ARG;
+    ensure_loaded();
+    int dropped = 0;
+    for (int i = 0; i < NXPOLICY_MAX_APPS; i++) {
+        app_t *a = &g_apps[i];
+        if (!a->used || a->cls == NXPOLICY_CLASS_SYSTEM_VIEW || app_overrides(a) == 0 || !gone(ctx, a->id)) continue;
+        for (int k = 0; k < NXPERM_COUNT; k++) a->ov[k] = OV_NONE;
+        plog("", a->id, ": permissions forgotten, the app is not installed");
+        drop_if_empty(a);
+        dropped = 1;
+    }
+    return dropped || g_unsaved ? nxpolicy_save() : NXPOLICY_OK;
 }
 
 /* ============ Iteration ============ */

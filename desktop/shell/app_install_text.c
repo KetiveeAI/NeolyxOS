@@ -97,3 +97,27 @@ void app_install_describe(char *out, int cap, const nxmanifest_t *m, const nxman
     put(&t, m->bundle_id);
     put(&t, ").");
 }
+
+void app_remove_title(char *out, int cap, const nxmanifest_t *m) {
+    if (!out || cap <= 0) return;
+    out[0] = '\0';
+    if (!m) return;
+    text_t t = { out, cap, 0 };
+    put(&t, "Remove ");
+    put(&t, m->name);
+    put(&t, "?");
+}
+
+void app_remove_describe(char *out, int cap, const nxmanifest_t *m, int withdrawn) {
+    if (!out || cap <= 0) return;
+    out[0] = '\0';
+    if (!m) return;
+    text_t t = { out, cap, 0 };
+    if (withdrawn) put(&t, "The store has withdrawn this version. ");
+    put(&t, "Version ");
+    put(&t, m->version);
+    put(&t, " will be deleted from this computer, and the permissions you gave it are forgotten. "
+            "Files you saved with it stay. (");
+    put(&t, m->bundle_id);
+    put(&t, ")");
+}

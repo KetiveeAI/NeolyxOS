@@ -55,6 +55,9 @@ fixes the hash and size of all others.
 
 ## 3. Catalogue format (`catalogue.nxc`)
 
+The exact rules, with the details settled while building, are in
+`System/Library/Specs/nxstore.md`.
+
 Binary, little-endian, fixed-size records, like `.nxpkg`: there is no text
 parser to attack, and every offset can be checked before use.
 
@@ -114,7 +117,10 @@ bad record refuses the whole file.
 
 **Rollback of the catalogue.** The desktop keeps the highest `serial` it has
 accepted, for the catalogue and for the key list, and refuses a lower one.
-The same serial with other bytes is refused and logged. The image ships a key
+The same serial with other bytes is refused and logged. Catalogues are
+compared by the key list serial they name first, then by their own serial, so
+that a catalogue made after a new key list is always newer than one made with
+a key that list revokes. The image ships a key
 list and minimum serials, so a new machine is protected back to the image
 date.
 
@@ -133,7 +139,10 @@ changed or not. A key list is valid for 90 days. After that:
 **The clock.** Expiry is only as good as the clock, and NeolyxOS has no
 network time yet. The client uses the latest of: the hardware clock, the
 image's build time, and the newest `issued` it has accepted. A clock set back
-therefore cannot revive a list older than one already seen. A clock that is
+therefore cannot revive a list older than one already seen. A catalogue moves
+this time at most to the day its key list expires, and what it added is taken
+back when its key is revoked; otherwise a stolen catalogue key could make
+every list look expired. A clock that is
 far ahead makes everything look expired; the message then says to check the
 date. A clock that is behind on a machine that has never seen a newer list
 weakens freeze protection down to the image date. HTTPS certificates have the
@@ -144,7 +153,7 @@ same dependency.
 | Key | Signs | Kept | If it is stolen |
 | --- | --- | --- | --- |
 | Root (two: one in use, one spare) | The key list, about every 60 days and at every change | Offline, on two separate devices | New image needed |
-| Catalogue | The catalogue, weekly | On the build machine | New key list. The thief can hide updates and offer older, still signed packages, but cannot sign a package |
+| Catalogue | The catalogue, weekly | On the build machine | New key list that revokes it, then a catalogue made with that list. The thief can hide updates and offer older, still signed packages, but cannot sign a package |
 | Package (today's `neolyx-release`) | Packages | On the build machine, as today | New key list, all packages signed again |
 
 The catalogue and package keys must be different keys, so that the key used
@@ -181,7 +190,13 @@ distance (decision 6).
 
 **How fast it works.** A machine learns of a revocation when it next fetches
 the list. If an attacker blocks that, a stolen catalogue or package key stays
-usable on that machine until its key list expires, at most 90 days.
+usable on that machine until its key list expires, at most 90 days: from then
+on no new catalogue is accepted there until a new key list is.
+
+**The catalogue of a key that was only replaced** (retired, or past its
+not_after) offers nothing any more, but its `min_version` and signer rules
+hold until the next catalogue, so a rotation never makes a withdrawn version
+installable. After a revocation they do not: a thief may have written them.
 
 ## 6. Who checks what
 
