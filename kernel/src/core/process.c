@@ -428,7 +428,7 @@ static int alloc_kernel_stack(process_t *proc) {
         serial_puts("[PROC] ERROR: cannot allocate kernel stack\n");
         return -1;
     }
-    if (proc->kernel_stack + KERNEL_STACK_SIZE > 0x100000000ULL ||
+    if (!pmm_kernel_reachable(proc->kernel_stack, KERNEL_STACK_SIZE) ||
         (proc->kernel_stack < USER_WINDOW_END &&
          proc->kernel_stack + KERNEL_STACK_SIZE > USER_WINDOW_BASE)) {
         serial_puts("[PROC] ERROR: kernel stack outside kernel-reachable memory\n");
@@ -814,7 +814,7 @@ static int read_program_file(const char *path, uint64_t *phys, uint64_t *pages, 
         vfs_close(file);
         return -ENOMEM;
     }
-    if (buf + npages * PAGE_SIZE > 0x100000000ULL) {
+    if (!pmm_kernel_reachable(buf, npages * PAGE_SIZE)) {
         pmm_free_pages(buf, npages);
         vfs_close(file);
         return -ENOMEM;

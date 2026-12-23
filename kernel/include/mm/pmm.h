@@ -31,10 +31,22 @@
 #define ALIGN_UP(addr)      (((addr) + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1))
 #define IS_PAGE_ALIGNED(addr) (((addr) & (PAGE_SIZE - 1)) == 0)
 
-/* Maximum supported physical memory (16 GB) */
-#define MAX_PHYSICAL_MEMORY (16ULL * 1024 * 1024 * 1024)
+/* Maximum supported physical memory (64 GB; D7, docs/kernel/proposals/
+ * beta-memory-layout.md). RAM above it is ignored and logged once. The kernel
+ * identity map (paging_init) uses the ranges recorded by pmm_init, which stop
+ * at the same limit, so the PMM never hands out a page the kernel cannot
+ * touch. The limit must stay below AS_SHARED_BASE (mm/addrspace.h). */
+#define MAX_PHYSICAL_MEMORY (64ULL * 1024 * 1024 * 1024)
 #define MAX_PAGES           (MAX_PHYSICAL_MEMORY / PAGE_SIZE)
 #define BITMAP_SIZE         (MAX_PAGES / 8)
+
+/* Always identity-mapped, and the reach of a device with 32-bit DMA */
+#define PMM_4GB             (4ULL * 1024 * 1024 * 1024)
+
+/* Separate RAM ranges above 4 GB that are tracked. Adjacent descriptors are
+ * merged first; firmware normally reports one to three. A range that does not
+ * fit is neither mapped nor handed out (logged). */
+#define PMM_HIGH_RANGES_MAX 64
 
 /* ============ Page Index Conversion ============ */
 
@@ -104,6 +116,15 @@ typedef struct {
     uint64_t attribute;
 } __attribute__((packed)) uefi_memory_descriptor_t;
 
+/* UEFI descriptor attribute: the range may be mapped write-back */
+#define UEFI_MEMORY_WB      0x8ULL
+
+/* A physical address range [base, end), both page aligned */
+typedef struct {
+    uint64_t base;
+    uint64_t end;
+} pmm_range_t;
+
 /* ============ PMM Statistics ============ */
 
 typedef struct {
@@ -148,6 +169,24 @@ uint64_t pmm_alloc_page(void);
  * The pages are NOT zeroed (see pmm_alloc_page).
  */
 uint64_t pmm_alloc_pages(size_t count);
+
+/**
+ * Allocate contiguous physical pages that lie entirely below an address.
+ *
+ * For DMA buffers of devices that cannot reach every address, such as an
+ * AHCI controller without 64-bit support (limit PMM_4GB).
+ *
+ * @param count Number of pages to allocate.
+ * @param limit Physical address the last byte must stay below. It is rounded
+ *              down to a page and capped at MAX_PHYSICAL_MEMORY.
+ * @return Physical address of first page, or 0 on failure (logged). It never
+ *         falls back to memory at or above the limit.
+ *
+ * Ordinary allocations take the lowest pages first, so low memory can run
+ * out while high memory is free: allocate at driver start, not per transfer.
+ * Free with pmm_free_pages(). The pages are NOT zeroed (see pmm_alloc_page).
+ */
+uint64_t pmm_alloc_pages_below(size_t count, uint64_t limit);
 
 /**
  * Free a previously allocated page.
@@ -234,6 +273,29 @@ int pmm_pressure_take_change(void);
  * Used for MMIO regions, kernel, framebuffer, etc.
  */
 void pmm_reserve_region(uint64_t start, uint64_t size);
+
+/**
+ * Whether the kernel can use [addr, addr + size) through the identity map:
+ * below 4 GB, or inside one RAM range above 4 GB that paging_init() maps.
+ * Every page the PMM hands out qualifies. Device memory above 4 GB does not
+ * (see paging_mmio_is_mapped).
+ * @return 1 if reachable, 0 otherwise (also for size 0 or a wrapping range).
+ */
+int pmm_kernel_reachable(uint64_t addr, uint64_t size);
+
+/**
+ * RAM ranges above 4 GB from the UEFI memory map, sorted and disjoint, for
+ * paging_init(). They include RAM that is never handed out (ACPI NVS,
+ * runtime services) but no holes and no device memory.
+ * @return 1 and the range in *out, or 0 when index is past the last one.
+ */
+int pmm_high_ram_range(int index, pmm_range_t *out);
+
+/**
+ * Give up [from, end of its range): paging_init() calls this when it cannot
+ * map RAM above 4 GB, so that those pages are never handed out.
+ */
+void pmm_drop_high_ram(uint64_t from);
 
 /**
  * Check if a physical address is within allocatable memory.
