@@ -7,8 +7,8 @@
  * Last, every byte of the headers is damaged in turn: the tool must refuse
  * or convert, never read outside the file (AddressSanitizer watches).
  *
- * With arguments ELF PE it also checks that a real pair, made by the build,
- * agrees section by section and relocation by relocation.
+ * With arguments ELF PE [ELF PE ...] it also checks that real pairs, made by
+ * the build, agree section by section and relocation by relocation.
  *
  * gcc -std=c11 -O1 -Wall -Wextra -fsanitize=address,undefined tests/host/elf2pe_test.c \
  *     -o /tmp/elf2pe_test && /tmp/elf2pe_test
@@ -399,7 +399,7 @@ int main(int argc, char **argv) {
     damage(0, ELF_HEADER_SIZE);
     damage(SHDRS, N_SECTIONS * ELF_SECTION_SIZE);
     damage(RELAS, N_RELOCS * ELF_RELA_SIZE);
-    if (argc == 3) test_pair(argv[1], argv[2]);
+    for (int i = 1; i + 1 < argc; i += 2) test_pair(argv[i], argv[i + 1]);
     printf("%d checks, %d failures\n", checks, failures);
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
     return failures != 0;

@@ -103,15 +103,16 @@ run_test bootlog_test -- -std=gnu11 -Wall -Wextra -iquote kernel/include -iquote
 run_test cursor_image_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/cursor_image_test.c kernel/src/core/nx_cursor.c
 # UEFI loader build (boot/): headers, library, and elf2pe on a file made here
-# and on the pair the "hello" build makes
+# and on the pairs the "hello" and loader builds make
 run_test nxefi_headers_test -- -std=gnu11 -O1 -Wall -Wextra -fshort-wchar -Iboot/include tests/host/nxefi_headers_test.c
 run_test nxefi_lib_test -- -std=gnu11 -O1 -Wall -Wextra -fshort-wchar -fsanitize=address,undefined -DNXEFI_HOST_TEST \
     -Iboot/include tests/host/nxefi_lib_test.c boot/lib/nx_init.c boot/lib/nx_print.c boot/lib/nx_mem.c boot/lib/nx_devpath.c
-if make -B -C boot/hello CC="gcc ${EXTRA[*]}" > "$OUT/nxefi_hello.log" 2>&1; then
-    run_test elf2pe_test boot/build/hello/hello.elf boot/build/hello/hello.efi -- \
+if { make -B -C boot/hello CC="gcc ${EXTRA[*]}" && make -B -C boot build/BOOTX64.EFI NXEFI_BUILD=build CC="gcc ${EXTRA[*]}"; } \
+        > "$OUT/nxefi_build.log" 2>&1; then
+    run_test elf2pe_test boot/build/hello/hello.elf boot/build/hello/hello.efi boot/build/BOOTX64.elf boot/build/BOOTX64.EFI -- \
         -std=c11 -O1 -Wall -Wextra -fsanitize=address,undefined tests/host/elf2pe_test.c
 else
-    echo "  FAIL  elf2pe_test (boot/hello build; see $OUT/nxefi_hello.log)"
+    echo "  FAIL  elf2pe_test (boot/ build; see $OUT/nxefi_build.log)"
     FAILED=$((FAILED + 1)); FAILED_NAMES+=(elf2pe_test)
 fi
 run_test fat_alloc_test -- -std=c11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
