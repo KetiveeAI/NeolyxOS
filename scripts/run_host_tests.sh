@@ -68,9 +68,9 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test bootlog_test cursor_image_test dock_owner_test fat_alloc_test fat_powercut_test fat_truncate_test install_powercut_test lock_flow_test log_path_test
+KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test bootlog_test cursor_image_test dock_owner_test fat_alloc_test fat_powercut_test fat_truncate_test install_powercut_test lock_flow_test log_path_test
        mem_reclaim_test mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test
-       nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxconfig_test nxfiles_test nxgfx_canvas_test
+       nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxconfig_test elf2pe_test nxefi_headers_test nxefi_lib_test nxfiles_test nxgfx_canvas_test
        nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test
        nxsh_parse_test nxterm_test nxui_cursor_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test
        nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test settings_check_test sip_test virtio_proto_test)
@@ -102,6 +102,19 @@ run_test bootlog_test -- -std=gnu11 -Wall -Wextra -iquote kernel/include -iquote
     tests/host/bootlog_test.c kernel/src/video/bootlog.c
 run_test cursor_image_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/cursor_image_test.c kernel/src/core/nx_cursor.c
+# UEFI loader build (boot/): headers, library, and elf2pe on a file made here
+# and on the pairs the "hello" and loader builds make
+run_test nxefi_headers_test -- -std=gnu11 -O1 -Wall -Wextra -fshort-wchar -Iboot/include tests/host/nxefi_headers_test.c
+run_test nxefi_lib_test -- -std=gnu11 -O1 -Wall -Wextra -fshort-wchar -fsanitize=address,undefined -DNXEFI_HOST_TEST \
+    -Iboot/include tests/host/nxefi_lib_test.c boot/lib/nx_init.c boot/lib/nx_print.c boot/lib/nx_mem.c boot/lib/nx_devpath.c
+if { make -B -C boot/hello CC="gcc ${EXTRA[*]}" && make -B -C boot build/BOOTX64.EFI NXEFI_BUILD=build CC="gcc ${EXTRA[*]}"; } \
+        > "$OUT/nxefi_build.log" 2>&1; then
+    run_test elf2pe_test boot/build/hello/hello.elf boot/build/hello/hello.efi boot/build/BOOTX64.elf boot/build/BOOTX64.EFI -- \
+        -std=c11 -O1 -Wall -Wextra -fsanitize=address,undefined tests/host/elf2pe_test.c
+else
+    echo "  FAIL  elf2pe_test (boot/ build; see $OUT/nxefi_build.log)"
+    FAILED=$((FAILED + 1)); FAILED_NAMES+=(elf2pe_test)
+fi
 run_test fat_alloc_test -- -std=c11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/fat_alloc_test.c kernel/src/fs/fat.c
 run_test fat_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
@@ -146,6 +159,8 @@ run_test nxinstall_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg -Ilib/nxcrypto
     tests/host/nxinstall_test.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxapp.c \
     sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c \
     lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
+run_test app_install_text_test -- -std=c11 -O1 -Wall -Wextra -fsanitize=address,undefined -Idesktop/include -Isdk/nxpkg \
+    tests/host/app_install_text_test.c desktop/shell/app_install_text.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxpkg.c
 # The install engine on the real VFS and FAT driver, power cut at every write.
 # kernel/include has its own stdint.h, so it is searched after the host's.
 run_test install_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \

@@ -6,8 +6,7 @@
  * Copyright (c) 2025 Ketivee Organization - KetiveeAI License
  */
 
-#include <efi.h>
-#include <efilib.h>
+#include <nxefi/nxefi.h>
 #include "graphics.h"
 #include "logo.h"
 
@@ -18,25 +17,17 @@ static UINT32 gWidth = 0;
 static UINT32 gHeight = 0;
 static UINT32 gPixelsPerScanLine = 0;
 
-/* Use gnu-efi's built-in GOP GUID */
-#define GraphicsOutputProtocol gEfiGraphicsOutputProtocolGuid
-
-
 /* Initialize Graphics */
 EFI_STATUS graphics_init(EFI_SYSTEM_TABLE *ST) {
     EFI_STATUS status;
     
     /* Locate GOP */
-    status = uefi_call_wrapper(
-        ST->BootServices->LocateProtocol,
-        3,
-        &GraphicsOutputProtocol,
+    status = ST->BootServices->LocateProtocol(&nx_guid_graphics_output,
         NULL,
-        (VOID**)&gGOP
-    );
+        (VOID**)&gGOP);
     
     if (EFI_ERROR(status) || gGOP == NULL) {
-        Print(L"ERROR: Graphics Output Protocol not found!\n");
+        nx_print(L"ERROR: Graphics Output Protocol not found!\n");
         return status;
     }
     
@@ -154,7 +145,7 @@ void graphics_draw_text(UINT32 x, UINT32 y, CHAR16 *text, UINT32 color, UINT32 s
 void show_graphical_splash(EFI_SYSTEM_TABLE *ST, CHAR16 *message, UINT32 progress) {
     if (!gFramebuffer) {
         /* Fallback to text mode */
-        Print(message);
+        nx_print(L"%s", message);
         return;
     }
     
@@ -182,6 +173,6 @@ void show_graphical_splash(EFI_SYSTEM_TABLE *ST, CHAR16 *message, UINT32 progres
 void graphics_animate_progress(EFI_SYSTEM_TABLE *ST, UINT32 start, UINT32 end, UINT32 delay_ms) {
     for (UINT32 p = start; p <= end; p += 5) {
         show_graphical_splash(ST, L"Loading...", p);
-        uefi_call_wrapper(ST->BootServices->Stall, 1, delay_ms * 1000);
+        ST->BootServices->Stall(delay_ms * 1000);
     }
 }

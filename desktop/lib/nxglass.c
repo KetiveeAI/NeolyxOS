@@ -1145,6 +1145,7 @@ static int wrap_text(nxc_canvas_t *c, nxui_text_style_t style, const char *text,
 #define DIALOG_PAD   20.0f
 #define DIALOG_BTN_H 28.0f
 #define DIALOG_LINE  17.0f
+#define DIALOG_LINES 10          /* text past this is not shown */
 
 static nxc_rect_t dialog_button_rect(nxc_rect_t r, int count, int i) {
     float gap = 8.0f;
@@ -1155,7 +1156,7 @@ static nxc_rect_t dialog_button_rect(nxc_rect_t r, int count, int i) {
 
 nxc_rect_t nxglass_dialog_rect(float center_x, float center_y, const char *message) {
     int lines = wrap_text(0, NXUI_TEXT_FOOTNOTE, message, 0.0f, 0.0f, DIALOG_W - 2.0f * DIALOG_PAD,
-                          DIALOG_LINE, 0, 6);
+                          DIALOG_LINE, 0, DIALOG_LINES);
     float h = DIALOG_PAD + 52.0f + 24.0f + (float)lines * DIALOG_LINE + 18.0f + DIALOG_BTN_H + DIALOG_PAD;
     return nxc_rect(center_x - DIALOG_W * 0.5f, center_y - h * 0.5f, DIALOG_W, h);
 }
@@ -1181,7 +1182,7 @@ nxc_status_t nxglass_dialog(nxc_canvas_t *c, nxc_rect_t r, int icon, const char 
                           t->label, NXC_ALIGN_CENTER);
     y += 24.0f;
     wrap_text(c, NXUI_TEXT_FOOTNOTE, message, r.x + DIALOG_PAD, y, r.w - 2.0f * DIALOG_PAD, DIALOG_LINE,
-              t->label_secondary, 6);
+              t->label_secondary, DIALOG_LINES);
     for (int i = 0; i < count; i++) {
         uint32_t s = 0;
         if (i == hovered) s |= NXGLASS_HOVER;
