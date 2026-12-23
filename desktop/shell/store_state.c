@@ -90,6 +90,7 @@ int store_state_take(store_file_t what, const char *path, const char *caller) {
                                     : nxstore_accept_catalogue(&g_store, buf, (size_t)got, nx_rtc_unix(), 0);
     }
     nx_mfree(buf);
+    if (r == NXSTORE_OK && what == STORE_FILE_CATALOGUE) app_install_warn_withdrawn();
     switch (r) {
     case NXSTORE_OK:
     case NXSTORE_SAME:           return 0;

@@ -88,6 +88,24 @@ int main(void) {
     app_install_describe(NULL, 10, &neu, NULL, NULL, NULL);
     app_install_title(NULL, 10, &neu, NULL);
 
+    app_remove_title(out, sizeof(out), &neu);
+    CHECK(strncmp(out, "Remove ", 7) == 0 && strstr(out, neu.name) && out[strlen(out) - 1] == '?', "remove title");
+    app_remove_describe(out, sizeof(out), &neu, 0);
+    CHECK(strstr(out, neu.version) && strstr(out, neu.bundle_id) && strstr(out, "stay") && !strstr(out, "withdrawn"), "what goes and what stays");
+    app_remove_describe(out, sizeof(out), &big, 1);
+    CHECK(strstr(out, "The store has withdrawn") == out && out[strlen(out) - 1] == ')', "withdrawn comes first, the longest fits");
+    for (int cap = 0; cap < 200; cap++) {
+        char small[202];
+        memset(small, 'Z', sizeof(small));
+        app_remove_describe(small, cap, &neu, 1);
+        if (cap && !memchr(small, '\0', (size_t)cap)) bounded = 0;
+        for (int i = cap; i < 202; i++) if (small[i] != 'Z') bounded = 0;
+    }
+    CHECK(bounded, "remove text never writes past the buffer");
+    app_remove_describe(out, sizeof(out), NULL, 0);
+    CHECK(out[0] == '\0', "no manifest: empty text");
+    app_remove_title(NULL, 5, &neu);
+
     printf("[INSTALLTEXT] %d checks, %d failures\nRESULT: %s\n", checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

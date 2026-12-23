@@ -56,6 +56,25 @@
 int app_install_request(const char *path, const char *requester);
 
 /*
+ * app_remove_request - Ask the user whether to remove an installed app; it
+ * goes only on a click on Remove. No app can call this: the app drawer does,
+ * on the user's own input. An app that is running has to be closed first.
+ * @bundle:  "/Applications/<name>.app"
+ * @program: its program file, the app id of its permissions. They are
+ *           forgotten before the app goes, so that another app installed
+ *           under the same name later does not get them.
+ * Returns 0 when a dialog is shown, else a negative errno-style code.
+ */
+int app_remove_request(const char *bundle, const char *program);
+
+/*
+ * app_install_warn_withdrawn - Notify the user about installed apps the
+ * store has withdrawn. Nothing is blocked or deleted. Called at start and
+ * when a newer catalogue was accepted.
+ */
+void app_install_warn_withdrawn(void);
+
+/*
  * app_install_recover - Repair what an install cut by a power loss or a
  * crash left in /Applications (nxinstall_recover). Call once at start,
  * before the app drawer first lists the apps and before anything else is
