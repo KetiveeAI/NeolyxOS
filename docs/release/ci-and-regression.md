@@ -14,7 +14,7 @@ push to `main`, and by hand (`workflow_dispatch`).
 |-----|---------|------------|
 | Syscall registry | `scripts/check_syscall_registry.sh` | a number is registered twice, in an unallocated range or above `SYS_MAX`; a number the registry lists as in use is missing; `SYS_MAX != NX_SYSCALL_MAX` |
 | Build | `./build_all.sh --werror`, `./rebuild_image.sh`, `make -C boot` | any C file fails with the GCC 15 error flags, the loader does not build from source, or an image program is missing |
-| Host tests | `scripts/run_host_tests.sh --werror` | a test in `tests/host/` fails, or a new test file has no entry in the script |
+| Host tests | `scripts/run_host_tests.sh --werror` | a test in `tests/host/` fails, a new test file has no entry in the script, or the desktop preview harness (`desktop/tools/preview`) does not build and render a frame |
 | QEMU boot smoke | `scripts/qemu_run.sh --run fdtest --run wintest:300` | the desktop does not reach `[DESKTOP] Initial render complete`, the kernel halts, the desktop exits, or a test does not print `RESULT: PASS` |
 
 The GCC 15 error flags are `-Werror=implicit-function-declaration
