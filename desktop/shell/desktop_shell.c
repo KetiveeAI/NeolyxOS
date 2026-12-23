@@ -3470,13 +3470,17 @@ static const char *disk_app_name(const char *name) {
 
 /* Is w the window behind a launch name? For a program of g_disk_apps the
  * title is not enough: any app can call its window "System Settings", and
- * must not come up in its place. */
+ * must not come up in its place. The same goes for the views the shell
+ * draws itself ("Shell", "Font Manager") and the Trash: no process owns
+ * their windows. */
 static int window_is_named_app(const desktop_window_t *w, const char *name) {
     if (w->id == 0 || !shell_streq_ci(w->title, name)) return 0;
     for (int i = 0; i < DISK_APP_COUNT; i++) {
         if (shell_streq_ci(name, g_disk_apps[i].name))
             return desktop_app_started_pid(g_disk_apps[i].name, nxserver_window_pid(w->id));
     }
+    if (app_view_find(name) || shell_streq_ci(name, "Trash"))
+        return nxserver_window_pid(w->id) == 0;
     return 1;
 }
 
