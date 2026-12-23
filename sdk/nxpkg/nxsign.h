@@ -20,6 +20,10 @@
  * flag set, manifest, table, data). Every byte of the file except the
  * signature itself is therefore covered, including the key that is claimed.
  *
+ * The same block, with another magic, signs the store's files
+ * (sdk/nxpkg/nxcatalogue.h). The magic is part of the signed message, so a
+ * signature of one kind of file can never pass for another kind.
+ *
  * Keys are text files, one line each:
  *   public:  "nxpkg-ed25519-public <64 hex digits>"
  *   secret:  "nxpkg-ed25519-secret <64 hex digits of the seed>"
@@ -41,6 +45,9 @@
 #include "nxpkg.h"
 
 #define NXSIGN_MAGIC          "NXSG"
+#define NXSIGN_MAGIC_KEYS     "NXKS"  /* key list of the store */
+#define NXSIGN_MAGIC_CATALOGUE "NXCS" /* catalogue of the store */
+#define NXSIGN_BLOCK_SIZE     NXPKG_SIGNATURE_SIZE
 #define NXSIGN_VERSION        1
 #define NXSIGN_ALG_ED25519    1
 #define NXSIGN_KEY_LEN        32
@@ -106,6 +113,23 @@ nxsign_status_t nxsign_sign(const uint8_t *pkg, size_t len, const uint8_t seed[N
  * whose signature verifies. Anything else means "do not trust".
  */
 nxsign_status_t nxsign_verify(const nxpkg_t *pkg, const nxsign_key_t *keys, size_t n, size_t *which);
+
+/**
+ * nxsign_block_make - Sign @len bytes at @data and write the block.
+ * @magic: NXSIGN_MAGIC, NXSIGN_MAGIC_KEYS or NXSIGN_MAGIC_CATALOGUE
+ * @block: receives NXSIGN_BLOCK_SIZE bytes; must not overlap @data
+ * The block is verified before NXSIGN_OK is returned.
+ */
+nxsign_status_t nxsign_block_make(const char magic[4], const uint8_t *data, size_t len,
+                                  const uint8_t seed[NXSIGN_KEY_LEN], uint8_t block[NXSIGN_BLOCK_SIZE]);
+
+/**
+ * nxsign_block_verify - Check a block over @len bytes at @data.
+ * @keys, @n, @which: as for nxsign_verify
+ */
+nxsign_status_t nxsign_block_verify(const char magic[4], const uint8_t *data, size_t len,
+                                    const uint8_t block[NXSIGN_BLOCK_SIZE],
+                                    const nxsign_key_t *keys, size_t n, size_t *which);
 
 /** nxsign_strerror - Fixed English text for a status. Never NULL. */
 const char *nxsign_strerror(nxsign_status_t status);

@@ -75,6 +75,15 @@ nxmanifest_status_t nxmanifest_parse(const char *json, size_t len,
                                      nxmanifest_t *out, char *error);
 
 /**
+ * The rules of single fields, for other files that name an app (the store's
+ * catalogue). Each returns 1 when @s is valid, 0 when not or NULL.
+ */
+int nxmanifest_name_ok(const char *s);
+int nxmanifest_version_ok(const char *s);
+int nxmanifest_bundle_id_ok(const char *s);
+int nxmanifest_category_ok(const char *s);
+
+/**
  * nxmanifest_version_compare - Order two MAJOR.MINOR.PATCH versions.
  * The three parts compare as numbers of any length ("1.10.0" is newer than
  * "1.9.0", "01.0.0" equals "1.0.0").
