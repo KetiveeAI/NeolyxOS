@@ -11,6 +11,8 @@
  * against (nxpassword.h) and offers a generator that draws from the
  * kernel's random generator. Rules are stored in the "passwords" section
  * of the user config and applied at desktop start (desktop_policy_init).
+ * The desktop holds both stores; Settings asks it for every change
+ * (settings_client.c).
  *
  * Devices lists only what the desktop can read today (display, processor,
  * memory, network adapters) and says plainly which device classes the
@@ -43,7 +45,13 @@ static void build_apps(sui_t *ui) {
     sui_header(ui, "apps", "App Permissions",
                "Choose what each app may do. Ask is treated as Deny until the system can show a prompt.");
 
-    int count = nxpolicy_app_count();
+    static uint64_t s_seen_ms;
+    uint64_t now = settings_sys_uptime_ms();
+    if (sset_connected() && ui->pass == SUI_MEASURE && (s_seen_ms == 0 || now - s_seen_ms >= 1000u)) {
+        s_seen_ms = now;
+        if (sset_apps_refresh() != 0) settings_log("app permissions: the desktop did not send the list");
+    }
+    int count = sset_app_count();
     if (count <= 0) {
         sui_card_begin(ui);
         sui_status(ui, "Apps", "None registered", th->text_tertiary);
@@ -52,12 +60,12 @@ static void build_apps(sui_t *ui) {
     }
     int g_app_sel = 0;
     for (int i = 0; i < count; i++) {
-        nxpolicy_app_info_t info;
-        if (nxpolicy_app_at(i, &info) == NXPOLICY_OK && sx_streq(info.id, g_app_sel_id)) { g_app_sel = i; break; }
+        const settings_app_t *info = sset_app_at(i);
+        if (info && sx_streq(info->id, g_app_sel_id)) { g_app_sel = i; break; }
     }
 
-    int load_rc = 0;
-    if (nxpolicy_loaded(&load_rc) && load_rc < 0) {
+    int load_rc = sset_state()->policy_load;
+    if (load_rc < 0) {
         sui_card_begin(ui);
         int unreadable = load_rc == NXPOLICY_ERR_IO || load_rc == NXPOLICY_ERR_SIZE;
         sui_status(ui, "Stored permissions", unreadable ? "Unreadable" : "Damaged", th->destructive);
@@ -72,34 +80,35 @@ static void build_apps(sui_t *ui) {
     sui_section(ui, "Apps");
     sui_card_begin(ui);
     for (int i = 0; i < count; i++) {
-        nxpolicy_app_info_t info;
-        if (nxpolicy_app_at(i, &info) != NXPOLICY_OK) continue;
+        const settings_app_t *info = sset_app_at(i);
+        if (!info) continue;
         char detail[96], n[12];
         detail[0] = '\0';
-        sx_strcpy(detail, class_name(info.cls), (int)sizeof(detail));
-        if (!info.registered) sx_strcat(detail, ", not installed", (int)sizeof(detail));
-        if (info.overrides > 0) {
+        sx_strcpy(detail, class_name((nxpolicy_class_t)info->cls), (int)sizeof(detail));
+        if (!info->registered) sx_strcat(detail, ", not installed", (int)sizeof(detail));
+        if (info->overrides > 0) {
             sx_strcat(detail, ", ", (int)sizeof(detail));
-            sx_strcat(detail, sx_itoa(info.overrides, n, (int)sizeof(n)), (int)sizeof(detail));
-            sx_strcat(detail, info.overrides == 1 ? " change" : " changes", (int)sizeof(detail));
+            sx_strcat(detail, sx_itoa((int64_t)info->overrides, n, (int)sizeof(n)), (int)sizeof(detail));
+            sx_strcat(detail, info->overrides == 1 ? " change" : " changes", (int)sizeof(detail));
         }
         int sel = i == g_app_sel;
-        if (sui_button_row(ui, info.name, detail, sel ? "Selected" : "Choose",
+        if (sui_button_row(ui, info->name, detail, sel ? "Selected" : "Choose",
                            sel ? NXGLASS_BUTTON_PRIMARY : NXGLASS_BUTTON_DEFAULT, 1)) {
             g_app_sel = i;
-            sx_strcpy(g_app_sel_id, info.id, (int)sizeof(g_app_sel_id));
+            sx_strcpy(g_app_sel_id, info->id, (int)sizeof(g_app_sel_id));
             g_policy_err = 0;
         }
     }
     sui_card_end(ui);
 
-    nxpolicy_app_info_t app;
-    if (nxpolicy_app_at(g_app_sel, &app) != NXPOLICY_OK) return;
+    const settings_app_t *sel_app = sset_app_at(g_app_sel);
+    if (!sel_app) return;
+    const settings_app_t app = *sel_app;        /* a change below reads the list again */
 
     sui_section(ui, app.name);
     sui_card_begin(ui);
     sui_info(ui, "App", app.id);
-    if (app.cls == NXPOLICY_CLASS_SYSTEM_VIEW) {
+    if (app.cls == (uint32_t)NXPOLICY_CLASS_SYSTEM_VIEW) {
         sui_status(ui, "Permissions", "Always allowed", th->text_secondary);
         sui_card_end(ui);
         sui_note(ui, "This part of the system runs inside the desktop, so a permission cannot restrict it.");
@@ -107,18 +116,18 @@ static void build_apps(sui_t *ui) {
         static const char *const states[3] = { "Allow", "Ask", "Deny" };
         for (int k = 0; k < NXPERM_COUNT; k++) {
             nxpolicy_perm_t perm = (nxpolicy_perm_t)k;
-            int st = (int)nxpolicy_query(app.id, perm);
+            int st = app.state[k];
             char label[64];
             sx_strcpy(label, nxpolicy_perm_title(perm), (int)sizeof(label));
-            if (nxpolicy_enforcer(perm) == NXPOLICY_ENFORCER_NONE) sx_strcat(label, " *", (int)sizeof(label));
+            if (!app.enforced[k]) sx_strcat(label, " *", (int)sizeof(label));
             if (sui_segmented(ui, label, states, 3, &st)) {
-                g_policy_err = nxpolicy_set(app.id, perm, (nxpolicy_state_t)st);
+                g_policy_err = sset_perm_set(app.id, (uint32_t)perm, (uint32_t)st);
             }
         }
         int has_changes = app.overrides > 0;
         if (sui_button_row(ui, "Reset this app", "Every permission back to its default", "Reset",
                            NXGLASS_BUTTON_DEFAULT, has_changes)) {
-            g_policy_err = nxpolicy_reset_app(app.id);
+            g_policy_err = sset_perm_reset(app.id);
         }
         sui_card_end(ui);
         if (g_policy_err == NXPOLICY_ERR_IO)
@@ -131,24 +140,28 @@ static void build_apps(sui_t *ui) {
 
     sui_section(ui, "Recently refused");
     sui_card_begin(ui);
-    int nd = nxpolicy_denial_count();
+    int nd = sset_refusal_count();
     if (nd == 0) {
         sui_info(ui, "Nothing refused since startup", NULL);
     } else {
         for (int i = 0; i < nd && i < 8; i++) {
-            nxpolicy_denial_t d;
-            if (nxpolicy_denial_at(i, &d) != NXPOLICY_OK) continue;
+            const settings_refusal_t *d = sset_refusal_at(i);
+            const char *title = d ? nxpolicy_perm_title((nxpolicy_perm_t)d->perm) : NULL;
+            if (!title) continue;
             char value[96], n[12];
-            sx_strcpy(value, nxpolicy_perm_title(d.perm), (int)sizeof(value));
-            if (d.count > 1) {
+            sx_strcpy(value, title, (int)sizeof(value));
+            if (d->count > 1) {
                 sx_strcat(value, " (", (int)sizeof(value));
-                sx_strcat(value, sx_itoa(d.count, n, (int)sizeof(n)), (int)sizeof(value));
+                sx_strcat(value, sx_itoa((int64_t)d->count, n, (int)sizeof(n)), (int)sizeof(value));
                 sx_strcat(value, " times)", (int)sizeof(value));
             }
-            sui_info(ui, d.id, value);
+            sui_info(ui, d->id, value);
         }
         if (sui_button_row(ui, "Clear this list", NULL, "Clear", NXGLASS_BUTTON_DEFAULT, 1))
-            nxpolicy_clear_denials();
+        {
+            (void)sset_action(SETTINGS_ACT_CLEAR_REFUSALS);
+            s_seen_ms = 0;
+        }
     }
     sui_card_end(ui);
 }
@@ -182,32 +195,20 @@ void settings_passwords_forget(void) {
     g_gen_error = 0;
 }
 
-static void apply_password_policy(const nxpw_policy_t *p) {
-    if (nxpw_policy_set(p) != 0) {
-        settings_log("passwords: rejected an out-of-range rule set; previous rules stay");
-        return;
-    }
-    (void)sprefs_set_int("passwords", "min_length", p->min_length, NXPW_MIN_LENGTH_FLOOR, NXPW_MIN_LENGTH_CEIL);
-    (void)sprefs_set_int("passwords", "max_failed_attempts", p->max_failed_attempts,
-                         NXPW_ATTEMPTS_MIN, NXPW_ATTEMPTS_MAX);
-    (void)sprefs_set_int("passwords", "auto_lock_minutes", p->auto_lock_minutes, 0, NXPW_AUTOLOCK_MAX_MIN);
-}
-
 static void build_passwords(sui_t *ui) {
     const nxui_theme_t *th = nxui_theme();
     sui_header(ui, "passwords", "Passwords",
                "Rules for new passwords on this computer, and a generator for strong ones.");
 
-    nxpw_policy_t p = *nxpw_policy();
     /* -1 (nothing highlighted) when a stored value is not one of the choices */
-    int ml = index_of(k_minlen, 5, p.min_length, -1);
-    int at = index_of(k_attempts, 3, p.max_failed_attempts, -1);
-    int lk = index_of(k_lock, 5, p.auto_lock_minutes, -1);
-    int changed = 0;
+    int ml = index_of(k_minlen, 5, sset_get(SET_PASSWORDS_MIN_LENGTH), -1);
+    int at = index_of(k_attempts, 3, sset_get(SET_PASSWORDS_MAX_ATTEMPTS), -1);
+    int lk = index_of(k_lock, 5, sset_get(SET_PASSWORDS_AUTO_LOCK), -1);
 
     sui_section(ui, "Password rules");
     sui_card_begin(ui);
-    if (sui_segmented(ui, "Minimum length", k_minlen_l, 5, &ml)) { p.min_length = k_minlen[ml]; changed = 1; }
+    if (sui_segmented(ui, "Minimum length", k_minlen_l, 5, &ml))
+        (void)sset_set(SET_PASSWORDS_MIN_LENGTH, k_minlen[ml], 0);
     /* Always on (nxpassword.h): Setup has always enforced both. */
     sui_status(ui, "Require a mix", "Always on", th->text_secondary);
     sui_status(ui, "Refuse common passwords", "Always on", th->text_secondary);
@@ -216,21 +217,15 @@ static void build_passwords(sui_t *ui) {
 
     sui_section(ui, "Lock and sign-in");
     sui_card_begin(ui);
-    if (sui_segmented(ui, "Wrong passwords before a wait", k_attempts_l, 3, &at)) {
-        p.max_failed_attempts = k_attempts[at];
-        changed = 1;
-    }
-    if (sui_segmented(ui, "Lock after inactivity", k_lock_l, 5, &lk)) {
-        p.auto_lock_minutes = k_lock[lk];
-        changed = 1;
-    }
+    if (sui_segmented(ui, "Wrong passwords before a wait", k_attempts_l, 3, &at))
+        (void)sset_set(SET_PASSWORDS_MAX_ATTEMPTS, k_attempts[at], 0);
+    if (sui_segmented(ui, "Lock after inactivity", k_lock_l, 5, &lk))
+        (void)sset_set(SET_PASSWORDS_AUTO_LOCK, k_lock[lk], 0);
     sui_card_end(ui);
-    sui_note(ui, "Stored for the sign-in window. They take effect when accounts have passwords "
-                 "(the account service is a proposal awaiting approval).");
+    sui_note(ui, "The sign-in window and the lock screen use these rules.");
     if (ml < 0 || at < 0 || lk < 0)
         sui_note(ui, "A stored value is not one of these choices (none is highlighted); "
                      "it applies until you pick one.");
-    if (changed) apply_password_policy(&p);
 
     sui_section(ui, "Password generator");
     sui_card_begin(ui);

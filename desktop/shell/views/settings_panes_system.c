@@ -12,7 +12,6 @@
  */
 
 #include "settings_internal.h"
-#include "control_center.h"
 #include "config/nlc_config.h"
 
 /* ============ Formatting helpers ============ */
@@ -343,16 +342,16 @@ static void build_privacy(sui_t *ui) {
     const nxui_theme_t *th = nxui_theme();
     sui_header(ui, "privacy", "Privacy & Security",
                "Protection for your data and control over what the system lets apps do.");
-    control_center_state_t *cc = control_center_get_state();
+    const settings_state_t *st = sset_state();
     char n[24];
 
     sui_section(ui, "Firewall");
     sui_card_begin(ui);
-    if (cc) {
-        int on = cc->firewall.enabled;
+    if (sset_connected()) {
+        int on = st->firewall_on != 0;
         sui_status(ui, "Firewall", on ? "Active" : "Off", on ? th->success : th->text_tertiary);
-        sui_info(ui, "Connections blocked since startup", sx_itoa(cc->blocked_count, n, (int)sizeof(n)));
-        sui_info(ui, "Active connections", sx_itoa(cc->active_connections, n, (int)sizeof(n)));
+        sui_info(ui, "Connections blocked since startup", sx_itoa((int64_t)st->firewall_blocked, n, (int)sizeof(n)));
+        sui_info(ui, "Active connections", sx_itoa((int64_t)st->firewall_active, n, (int)sizeof(n)));
     } else {
         sui_status(ui, "Firewall", "Unknown", th->text_tertiary);
     }

@@ -7,8 +7,6 @@
  */
 
 #include "settings_internal.h"
-#include "control_center.h"
-#include "notification_center.h"
 
 /*
  * A slider backed by an integer preference in [min, max]. The value is
@@ -22,7 +20,7 @@ static int pref_slider(sui_t *ui, pref_slider_t *ps, const char *label, const ch
     if (!ps || max <= min) return 0;
     if (!ps->loaded) {
         ps->v = (float)(sprefs_get_int(sec, key, def, min, max) - min) / (float)(max - min);
-        ps->loaded = 1;
+        ps->loaded = sset_connected();      /* defaults until the desktop has answered */
     }
     int r = sui_slider(ui, label, &ps->v, lo, hi);
     if (r == 2) {
@@ -38,19 +36,20 @@ static int pref_slider(sui_t *ui, pref_slider_t *ps, const char *label, const ch
 static void build_sound(sui_t *ui) {
     const nxui_theme_t *th = nxui_theme();
     sui_header(ui, "sound", "Sound", "Output volume and the sounds the system plays.");
-    control_center_state_t *cc = control_center_get_state();
+    static int drag = -1;               /* the level while the slider is held */
 
     sui_section(ui, "Output");
     sui_card_begin(ui);
     sui_status(ui, "Output device", "None detected", th->text_tertiary);
-    if (cc) {
-        float vol = (float)cc->volume / 100.0f;
-        int r = sui_slider(ui, "Output volume", &vol, NULL, NULL);
-        if (r) {
-            int v = (int)(vol * 100.0f + 0.5f);
-            control_center_set_volume(v);
-            if (r == 2) sprefs_set_int("sound", "volume", v, 0, 100);
-        }
+    float vol = (float)(drag >= 0 ? drag : sset_get(SET_SOUND_VOLUME)) / 100.0f;
+    int r = sui_slider(ui, "Output volume", &vol, NULL, NULL);
+    if (r) {
+        int v = (int)(vol * 100.0f + 0.5f);
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        drag = r == 2 ? -1 : v;
+        if (r == 2) (void)sset_set(SET_SOUND_VOLUME, v, 0);
+        else if (v != sset_get(SET_SOUND_VOLUME)) (void)sset_set(SET_SOUND_VOLUME, v, 1);
     }
     sui_card_end(ui);
     sui_note(ui, "NeolyxOS does not expose an audio driver to the desktop yet. The volume level is kept by the shell, shared with Control Center, and used once audio output is available.");
@@ -149,20 +148,15 @@ static void build_notifications(sui_t *ui) {
     sui_card_end(ui);
     sui_note(ui, "These preferences are saved; Notification Center starts honoring them when it reads user preferences.");
 
-    int count = notification_get_count();
+    int count = (int)sset_state()->notifications;
     char n[16];
     sui_section(ui, "Notification Center");
     sui_card_begin(ui);
     sui_info(ui, "Notifications", sx_itoa(count < 0 ? 0 : count, n, (int)sizeof(n)));
-    if (sui_button_row(ui, "Send a test notification", NULL, "Send Test", NXGLASS_BUTTON_DEFAULT, 1)) {
-        uint32_t id = notification_push("System Settings", "Test notification",
-                                        "Notifications are working.", 0xFF0A84FF);
-        settings_log(id ? "notifications: test sent" : "notifications: test failed (center full?)");
-    }
-    if (sui_button_row(ui, "Remove all notifications", NULL, "Clear All", NXGLASS_BUTTON_DESTRUCTIVE, count > 0)) {
-        notification_clear_all();
-        settings_log("notifications: cleared all");
-    }
+    if (sui_button_row(ui, "Send a test notification", NULL, "Send Test", NXGLASS_BUTTON_DEFAULT, 1))
+        (void)sset_action(SETTINGS_ACT_NOTIFY_TEST);
+    if (sui_button_row(ui, "Remove all notifications", NULL, "Clear All", NXGLASS_BUTTON_DESTRUCTIVE, count > 0))
+        (void)sset_action(SETTINGS_ACT_NOTIFY_CLEAR);
     sui_card_end(ui);
 }
 
