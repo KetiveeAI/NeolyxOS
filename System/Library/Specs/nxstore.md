@@ -107,6 +107,113 @@ before. That is the desktop's job, because it needs a state and a clock.
 A catalogue that names a newer key list than the reader has is answered with
 `NXCAT_ERR_NEEDS_KEYS`: fetch `keys.nxk` first.
 
+## What the desktop keeps
+
+Only the desktop decides (`sdk/nxpkg/nxstore.h`; `desktop/shell/store_state.c`
+connects it). Apps can read these files, not write them.
+
+| Path | What | Written by |
+| --- | --- | --- |
+| `/System/Library/Keys/store/*.pub` | root keys, at most 4 | the image |
+| `/System/Library/Store/source` | the server's address, one `https://` line | the image |
+| `/System/Library/Store/keys.nxk` | optional first key list | the image |
+| `/System/Library/Store/minimums` | lines `built <unix time>`, `keys-serial <n>`, `catalogue-serial <n>` | the image |
+| `/Library/Store/keys.nxk`, `catalogue.nxc` | the newest accepted files | the desktop |
+| `/Library/Store/state` | what may never go back | the desktop |
+
+An app hands over a downloaded file with NXBus INVOKE `store-keys` or
+`store-catalogue` and its path under `/Users`. The answer is
+`NXB_INVOKED_SYSTEM` when the file is in use now (or was already), or:
+
+| Code | Meaning |
+| --- | --- |
+| `-NXB_EPERM` | not signed as it must be, older than the accepted one, or it needs a newer key list |
+| `-NXB_EAGAIN` | the same program used this verb less than 10 seconds ago |
+| `-NXB_ENOENT`, `-NXB_EINVAL`, `-NXB_EMSGSIZE` | no such file, a path outside `/Users`, or empty or too large |
+| `-NXB_ENOMEM` | out of memory, or the disk could not save it |
+| `-NXB_ENOEXEC` | this system has no store root key |
+
+The reason is in `/Library/Logs/install.log`.
+
+**State file.** Little-endian: `NXSS`, u16 version 2, u16 0, u64 key list
+serial, SHA-256 of that file, u64 catalogue serial, SHA-256 of that file, u64
+key list serial which that catalogue names, u64 newest `issued` of a key list,
+u64 newest `issued` of a catalogue and the id of the key that signed it, u32
+number of revoked keys (at most 256), 12 bytes 0, then 32 bytes per revoked key id, then the SHA-256 of everything before. A
+damaged state is dropped, logged and made again from the saved lists and the
+image's minimums. A key list that would revoke more than 256 keys in all is
+refused, so that none is forgotten.
+
+**Saving.** `X.new` is written and flushed, `X` becomes `X.old`, `X.new`
+becomes `X`, flushed, `X.old` is removed. The list is saved before the state.
+At start the desktop ends whatever a power cut interrupted, before anything
+else writes.
+
+**Order.** A key list is newer when its serial is higher. A catalogue is newer
+when the key list it names (`keys_serial`) is newer, or that is the same and
+its own serial is higher. Something older is refused, and so are other bytes
+with the same serials.
+
+**Time** is the latest of the hardware clock, the image's build time and the
+newest `issued` accepted. A newer key list that has already expired is still
+accepted, because its revocations count, but nothing is offered from it. A new
+catalogue is refused when the key list has expired, or would have on the
+catalogue's `issued`; so a catalogue never moves the time past that day.
+
+**A stolen catalogue key** ends with a key list that revokes it: its catalogue
+and its part of the time are dropped, and a catalogue that names the new key
+list is accepted whatever serial the thief used. That catalogue has to be made
+after the new key list; `nxstore build` names the key list in its folder.
+
+**A replaced catalogue key** (retired, or past its not_after): nothing is
+offered from its last catalogue, which goes on refusing packages and warning
+about withdrawn apps until a newer one is there. Keep the key in the list as
+retired until then: a catalogue whose key is not listed cannot be checked and
+is dropped.
+
+**Packages.** The keys of `/System/Library/Keys/packages` and the list's
+package keys are trusted, except revoked ones and any key the list names for
+the catalogue. A package of a retired key, or of one past its not_after, is
+accepted only when the current catalogue lists exactly that file. If the
+catalogue lists the app, the package must be signed by the key it names and
+must not be below min_version. These rules hold for every caller and every
+file, also after the lists have expired or the catalogue's key was replaced.
+
+## Downloading
+
+`/bin/store-fetch` (`desktop/apps/Store.app/fetch`) downloads one file for the
+Store. It takes the server's address from the image, never from its caller,
+and trusts only the image's web roots:
+
+```
+store-fetch keys
+store-fetch catalogue
+store-fetch icons   SHA256 SIZE
+store-fetch package SHA256 SIZE NAME-VERSION.nxpkg
+```
+
+Files go to `/Users/Shared/Downloads`: `.store-keys.nxk`,
+`.store-catalogue.nxc`, `.store-icons-<16 hash digits>.bin`, or the package's name (`NAME-2`
+and so on when another file has it). Its output is one line per event:
+`progress DONE TOTAL`, `retry SECONDS`, `done PATH`, `failed WORD`, with WORD
+one of `argument`, `offline`, `certificate`, `server`, `damaged`, `full`,
+`disk`, `stopped`.
+
+- A file with a hash is written to `.store-<16 hash digits>.part`, with a
+  `.note` that holds its start time and final name. It is flushed every 4 MiB,
+  goes on where it was after a cut, a stop or a power cut, and gets its name
+  only after its size and SHA-256 are right as read back from the disk.
+- An answer is refused unless its status, range, length and encoding are
+  exactly what was asked for. Redirects are refused. A server that ignores the
+  range makes it start again. After a wrong answer or wrong bytes it starts
+  again once.
+- Lost connections are tried again after 2, 8 and 30 seconds.
+- A package needs free space for itself, its installed copy and 8 MiB.
+- Its own downloads that nobody touched for 7 days are deleted at the next
+  start; a file that has changed since is left alone.
+
+`fetch_client.h` starts the program and reads its lines.
+
 ## Making the files
 
 ```
@@ -120,6 +227,8 @@ The text formats are described at the top of `sdk/tools/nxstore/main.c`. Each
 run gives the file a serial one above the one it replaces. `build` writes the
 packages and icons first and the catalogue last, so a server can serve the
 folder while it is updated.
+
+How the owner opens the real store: `docs/beta/store-setup.md`.
 
 Tests: `tests/host/nxcatalogue_test.c` (every byte changed, every field set to
 bad values and signed again, random damage) and

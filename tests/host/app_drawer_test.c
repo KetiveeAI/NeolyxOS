@@ -52,6 +52,15 @@ void serial_puts(const char *s) {
 
 void *nx_malloc(size_t n) { return malloc(n); }
 void nx_mfree(void *p) { free(p); }
+/* The remove dialog (app_install.c): what the drawer asked for */
+static int g_remove_calls;
+static char g_remove_bundle[160];
+int app_remove_request(const char *bundle) {
+    g_remove_calls++;
+    snprintf(g_remove_bundle, sizeof(g_remove_bundle), "%s", bundle);
+    return 0;
+}
+
 int desktop_spawn_tracked(const char *path, char *const argv[], int disk_app) {
     (void)argv; (void)disk_app;
     snprintf(g_launched, sizeof(g_launched), "%s", path);
@@ -149,6 +158,34 @@ int main(void) {
     start(5, 60, 1);
     const app_entry_t *b = find("Last");
     CHECK(b && b->bundle && !strcmp(b->exec_path, "/Applications/Last.app/bin/last"), "see the log");
+
+    /* Only an installed app can be removed: Delete, and a right click */
+    app_drawer_open();
+    app_drawer_handle_key(0x53, 1);
+    int last = (int)g_drawer.filtered_count - 1;
+    for (int i = 0; i <= last; i++) {
+        g_drawer.selected_index = i;
+        if (!g_drawer.filtered[i]->bundle) app_drawer_handle_key(0x53, 1);
+    }
+    CHECK(g_remove_calls == 0, "%d requests for system apps", g_remove_calls);
+    int at = -1;
+    for (int i = 0; i <= last; i++) if (g_drawer.filtered[i]->bundle) at = i;
+    g_drawer.selected_index = at;
+    app_drawer_handle_key(0x53, 0);
+    CHECK(at >= 0 && g_remove_calls == 0, "a key release asks");
+    app_drawer_handle_key(0x53, 1);
+    CHECK(g_remove_calls == 1 && !strcmp(g_remove_bundle, "/Applications/Last.app"), "%s", g_remove_bundle);
+    int per_page = APP_DRAWER_COLS * APP_DRAWER_ROWS;
+    for (int i = 0; i <= last; i++) {
+        g_drawer.current_page = (uint32_t)(i / per_page);
+        int32_t cx = (int32_t)g_drawer.grid_x + (i % per_page % APP_DRAWER_COLS) * (APP_DRAWER_ICON_SIZE + APP_DRAWER_ICON_GAP) + 5;
+        int32_t cy = (int32_t)g_drawer.grid_y + (i % per_page / APP_DRAWER_COLS) *
+                     (APP_DRAWER_ICON_SIZE + APP_DRAWER_LABEL_HEIGHT + APP_DRAWER_ICON_GAP) + 5;
+        g_remove_calls = 0;
+        g_launched[0] = '\0';
+        app_drawer_handle_mouse(cx, cy, 0x02);
+        CHECK(g_remove_calls == (i == at) && !g_launched[0] && app_drawer_is_open(), "right click on %s", g_drawer.filtered[i]->name);
+    }
 
     /* The scan limit counts "." and "..": exactly full is not truncated */
     start(1, APP_SCAN_MAX - 2, 0);

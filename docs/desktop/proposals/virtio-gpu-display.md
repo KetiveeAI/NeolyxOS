@@ -551,6 +551,16 @@ hardware cursor removes the cursor's own drawing and damage; making a bare
 pointer move draw nothing needs hover-aware damage in the desktop, which
 changes that approved spec, so it is left for the owner.
 
+Follow-up (2026-12-23, owner's go-ahead in chat): Decision 3 now has a
+"quiet pointer moves" amendment. A move that stays in one app window's
+content, with nothing the shell draws reacting to the pointer there, is
+no longer shell activity. Measured in QEMU with wintest's window and 41
+pointer moves (one into the window, 40 inside it): 39 to 40 moves were
+quiet on each image, and while they ran the desktop drew no full frames,
+only wintest's own damage (about 5500 px per frame) plus, without the
+hardware cursor, the cursor's two rectangles. The damage self-check build
+(`DESKTOP_DAMAGE_VERIFY`) found 0 differing shell pixels in every frame.
+
 Reviewed on 2026-12-22 by five parallel passes (syscall security, virtio
 spec and hostile device, cursor state machine, desktop and ABI, docs and
 registry). Fixed from that: `fb.flip` lost the arrow for good after a

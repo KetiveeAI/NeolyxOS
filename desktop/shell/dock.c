@@ -25,6 +25,7 @@
  */
 
 #include "dock_internal.h"
+#include "nxserver/nxserver.h"
 #include "../include/nxconfig.h"
 #include <stddef.h>
 
@@ -111,6 +112,32 @@ static int kind_for_name(const char *name) {
 static int same_app(const char *la, int ka, const char *lb, int kb) {
     if (ka != NXAPP_GENERIC || kb != NXAPP_GENERIC) return ka == kb;
     return dock_streq_ci(la, lb);
+}
+
+/* Kinds whose Dock item stands for something this system ships: a program
+ * the desktop starts (g_disk_apps in desktop_shell.c), a view the shell
+ * draws itself (app_views.c), or the Trash. */
+static int kind_is_builtin(int kind) {
+    switch (kind) {
+        case NXAPP_FILES: case NXAPP_NOTES: case NXAPP_CALCULATOR:
+        case NXAPP_SETTINGS: case NXAPP_MONITOR:
+        case NXAPP_TERMINAL: case NXAPP_FONTS: case NXAPP_TRASH:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* Icon kind of a window. Any app can call its window "System Settings", so
+ * the title only leads to a built-in item when the shell draws the window
+ * (PID 0) or started its process as the program of that name. Any other
+ * window with such a title is generic and gets its own item. */
+static int kind_for_window(const desktop_window_t *w) {
+    int kind = kind_for_name(w->title);
+    if (!kind_is_builtin(kind)) return kind;
+    uint32_t pid = nxserver_window_pid(w->id);
+    if (pid == 0 || desktop_app_started_pid(w->title, pid)) return kind;
+    return NXAPP_GENERIC;
 }
 
 static uint32_t key_for_app(const char *label, int kind) {
@@ -531,7 +558,8 @@ static uint32_t window_signature(void) {
         uint32_t v = 0;
         if (w) {
             v = w->id * 2654435761u ^ ((uint32_t)w->minimized << 1) ^ ((uint32_t)w->visible << 2) ^
-                ((uint32_t)w->focused << 3) ^ ((uint32_t)w->title[0] << 8) ^ ((uint32_t)w->title[1] << 16);
+                ((uint32_t)w->focused << 3) ^ ((uint32_t)w->title[0] << 8) ^ ((uint32_t)w->title[1] << 16) ^
+                ((uint32_t)kind_for_window(w) << 24);
         }
         sig = (sig ^ v) * 16777619u;
     }
@@ -579,7 +607,7 @@ void dock_model_refresh(void) {
         dw->minimized = w->minimized ? 1 : 0;
         dw->focused = (w->focused && w->visible && !w->minimized) ? 1 : 0;
         dock_strlcpy(dw->title, w->title, (int)sizeof(dw->title));
-        dw->kind = kind_for_name(w->title);
+        dw->kind = kind_for_window(w);
         dw->item = -1;
         if (dw->kind == NXAPP_TRASH) {
             trash_wins++;
@@ -859,6 +887,29 @@ static int dock_over(int x, int y) {
     int last = g_dock_model.nitems - 1;
     float a = g_tpos[0] - SHELF_PAD, b = g_tpos[last] + g_tsize[last] + SHELF_PAD;
     return pc >= 0.0f && pc <= reach && pm >= a && pm <= b;
+}
+
+/* Conservative: could the dock or taskbar change what it draws if the
+ * pointer were at (x, y)? Covers magnification at full size, tooltips,
+ * autohide reveal at any screen edge, the context menu and drags. Used by
+ * the shell to skip full redraws for pointer moves far from the dock. */
+#define DOCK_REACT_SLACK  64.0f   /* tooltip and reveal band beyond the magnified shelf */
+#define DOCK_EDGE_PX      4       /* autohide reveal strip at a screen edge */
+int dock_pointer_may_react(int x, int y) {
+    if (!g_dock_initialized) return 0;
+    if (dock_menu_is_open() || g_dragging) return 1;
+    if (x < DOCK_EDGE_PX || y < DOCK_EDGE_PX ||
+        x >= (int)g_dock.screen_width - DOCK_EDGE_PX || y >= (int)g_dock.screen_height - DOCK_EDGE_PX) return 1;
+    if (g_cfg.layout == DOCK_LAYOUT_TASKBAR) {
+        nxc_rect_t r = taskbar_rect();
+        return (float)x >= r.x - DOCK_REACT_SLACK && (float)x <= r.x + r.w + DOCK_REACT_SLACK &&
+               (float)y >= r.y - DOCK_REACT_SLACK && (float)y <= r.y + r.h + DOCK_REACT_SLACK;
+    }
+    float pm, pc;
+    to_dock_space(x, y, &pm, &pc);
+    float mag = g_cfg.mag_on ? (g_cfg.mag_size - 1.0f) * g_base : 0.0f;
+    (void)pm;   /* the whole band along the dock's edge counts */
+    return pc <= shelf_margin() + shelf_thick() + mag + DOCK_REACT_SLACK;
 }
 
 int dock_minimize_target(int *out_x, int *out_y) {

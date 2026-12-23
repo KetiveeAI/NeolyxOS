@@ -160,7 +160,17 @@ builds. `scripts/qemu_run.sh --low-ram 1G` puts half of a 2 GB guest above
 
 | Test (QEMU with KVM) | Result |
 |------|--------|
-@@ROWS@@
+| q35 8 GB, `PMM_STRESS=2`: every free page | PASS: 2,027,351 pages, 1,572,864 above 4 GB, highest `0x27FFFF000`; free count restored; disk read above 4 GB matches |
+| Same guest, no free RAM below 4 GB afterwards | Desktop runs; `fdtest` and `wintest` pass |
+| pc 8 GB, `PMM_STRESS=1` | PASS: 2,027,352 pages, 1,310,720 above 4 GB, highest `0x23FFFF000`; desktop and `fdtest` pass |
+| q35 2 GB split 1 + 1 GB, `PMM_STRESS=2` | PASS; then `fdtest`, `mmaptest`, `shmtest`, `proctest` and `sectest` pass |
+| Same split, normal kernel | `memstress` passes, with memory refused at the expected levels; free memory before and after is the same |
+| Same split, virtio-gpu forced on | Screen buffer and cursor above 4 GB; the display works |
+| Same split, AHCI forced to 32-bit | Disk reads and writes above 4 GB match |
+| Normal kernel, q35 and pc, 2 GB and 8 GB | Desktop runs, `fdtest` passes |
+| Page tables for RAM above 4 GB | 24 KB (q35 8 GB), 20 KB (pc 8 GB) |
+| Same stress test with the new map switched off | Kernel stops at `0x100000000`, as in section 1 |
+| Host tests | `pmm_test` 56 checks, `pmm_high_test` 59, `ahci_cmd_test` 86 |
 
 Not tested: 16 GB and 64 GB guests (the test machine has 31 GB, shared with
 other work), real hardware, and a real 32-bit AHCI controller.

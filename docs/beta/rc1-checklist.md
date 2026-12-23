@@ -35,15 +35,15 @@ decision), **Unknown** (not verified).
 | 13 | Apps cannot read or draw over the whole screen or take global input | Met on c358312 with standard VGA | #96, #101 and #103. sectest: every such call is refused for an ordinary app, `cursor.set` included. Not run on virtio-gpu since the merge with #103 | S1 |
 | 14 | The regression passes again after those pull requests are merged | Met on c358312 | `report/2026-12-22-regression-c358312.md`: #95 to #103 and #106 are covered. #105 and #107 were merged during the run and do not change the kernel or the desktop. It has to run again on the RC1 commit | S10 |
 | 15 | A power cut while a file is being written cannot damage other files | Met in QEMU once #115 is merged | Ops #608, reproduced and fixed on FAT: `fat_powercut_test` failed before and passes now for writes, resizes, renames and moves, cut at every disk write. `scripts/qemu_install_powercut_test.py`: 5 of 5 cut points. Not tried on real hardware | S9 |
-| 16 | The image contains a loader built from the RC1 source | Met once the D8 pull requests are merged | `build_all.sh` now builds the loader on this machine and stops if that fails; it uses the committed `BOOTX64.EFI` only without GCC. Checked 2026-12-23: the loader in the image is the file built from source, byte for byte. Check it again on the RC1 commit | S9, S10 |
+| 16 | The image contains a loader built from the RC1 source | Met on c1956c7 | `build_all.sh` now builds the loader on this machine and stops if that fails; it uses the committed `BOOTX64.EFI` only without GCC. Checked 2026-12-23 on c1956c7: the loader in the image is the file built from source, byte for byte. Check it again on the RC1 commit | S9, S10 |
 | 17 | Nothing in the image or the public repository breaks a font or software licence | Owner | See decisions 8 and 9 | Owner |
 | 18 | The app signing key has a backup | Owner | Ops #218, overdue since 2026-12-16: one copy exists. If it is lost, no app update can be signed with the key the image trusts | Owner |
 | 19 | RC1 is tagged, with the image, its SHA-256 and release notes | Open | No git tag, GitHub release or written release procedure exists | S10 |
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
-| 21 | The store client and Store app work | Open | Design approved 2026-12-23 (decision 11). Being built in six pull requests; the first is the version check | S7 |
+| 21 | The store client and Store app work | PR open | Design approved 2026-12-23 (decision 11). Built in six stacked pull requests, all up for review (#122, #123, #125, #127, #128 and the one after it); tested with throwaway keys and a local server. Then the owner opens the store: `docs/beta/store-setup.md` | S7 |
 | 22 | Settings runs as its own process | PR open | `/apps/Settings`, asks the desktop for each change (`docs/desktop/proposals/settings-process.md`); `scripts/qemu_settings_test.sh`, `settings_check_test` | S2 |
-| 23 | RAM above 4 GB is safe to use | Met in QEMU once the D7 pull request is merged | The kernel maps all RAM up to 64 GB and the allocator uses the same limit. With 8 GB on q35 and pc, a test kernel wrote and checked every free page, and the desktop runs with no free RAM left below 4 GB. Guests larger than 8 GB and real hardware were not tried (`docs/kernel/proposals/beta-memory-layout.md`, section 4) | S9 |
-| 24 | The loader builds without gnu-efi | Met in QEMU once the D8 pull requests are merged | Own headers, library and `tools/elf2pe`; `make -C boot check` finds no third-party code and two builds are identical. Boots to the desktop on q35 and pc, with and without `diagnose.flg`, with the same text as the gnu-efi build except two memory addresses the firmware chooses. Not tried on real hardware | S9 |
+| 23 | RAM above 4 GB is safe to use | Met in QEMU once the D7 pull request is merged | The kernel maps all RAM up to 64 GB and the allocator uses the same limit. With 8 GB on q35 and pc, a test kernel wrote and checked every free page, and the desktop runs with no free RAM left below 4 GB (q35). Guests larger than 8 GB and real hardware were not tried (`docs/kernel/proposals/beta-memory-layout.md`, section 4) | S9 |
+| 24 | The loader builds without gnu-efi | Met in QEMU on c1956c7 | #117, #118 and #119. Own headers, library and `tools/elf2pe`; `make -C boot check` finds no third-party code and two builds are identical. Boots to the desktop on q35 and pc, with and without `diagnose.flg`, with the same text as the gnu-efi build except two memory addresses the firmware chooses. That comparison, `scripts/qemu_power_test.sh` and `scripts/qemu_setup_test.sh` (all checks passed) ran on the #119 branch; CI booted c1956c7 itself to the desktop on pc. Not tried on real hardware | S9 |
 
 ## 2. Owner decisions still open
 
@@ -76,7 +76,8 @@ decision), **Unknown** (not verified).
 - **If the desktop crashes, the screen is gone until a restart** (same
   document, item 4; not checked again).
 - **One account**, and its password cannot be changed.
-- **No store**, no app removal, no signing key rotation or revocation.
+- **No store** and no app removal. Signing keys can be rotated and revoked only
+  once the owner has created a store root key and it is on the image.
 - **No sound for apps**, no IPv6, TLS 1.3 only.
 - **Setup says "Not connected" on wired networks**, because it only looks at
   Wi-Fi (`setup_pages.c:772`), and Files opens `/Users` instead of the user's

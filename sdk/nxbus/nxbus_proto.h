@@ -175,12 +175,28 @@ _Static_assert(sizeof(nxb_ok_t) == 8, "nxb_ok_t layout");
 
 #define NXB_INVOKED_APP        1u       /* an app's handler got the INTENT */
 #define NXB_INVOKED_SHELL      2u       /* no handler; the shell opened the path */
-#define NXB_INVOKED_SYSTEM     3u       /* "install": the system installer took the request */
+#define NXB_INVOKED_SYSTEM     3u       /* a system verb (nxb_verb_is_system): the desktop took the request */
 
 /* INVOKE verb served by the system itself, never by an app's handler: the
  * path is an .nxpkg file; the desktop verifies it and asks the user
  * before installing it (docs/desktop/proposals/nxbus.md, "Installing apps") */
 #define NXB_VERB_INSTALL       "install"
+/* The path is a key list or a catalogue of the store; the desktop checks it
+ * and keeps it when it is correctly signed and newer
+ * (docs/desktop/proposals/store-client.md, section 6) */
+#define NXB_VERB_STORE_KEYS      "store-keys"
+#define NXB_VERB_STORE_CATALOGUE "store-catalogue"
+
+/* 1 for a verb the system itself serves. @verb: NUL-terminated, lower case */
+static inline int nxb_verb_is_system(const char *verb) {
+    static const char *const names[3] = { NXB_VERB_INSTALL, NXB_VERB_STORE_KEYS, NXB_VERB_STORE_CATALOGUE };
+    for (int i = 0; verb && i < 3; i++) {
+        const char *a = verb, *b = names[i];
+        while (*a && *a == *b) { a++; b++; }
+        if (*a == *b) return 1;
+    }
+    return 0;
+}
 
 typedef struct {
     int32_t  code;          /* negative NXB_E* */

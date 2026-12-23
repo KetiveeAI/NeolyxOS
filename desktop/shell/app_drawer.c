@@ -11,6 +11,7 @@
 #include "../include/nxui.h"
 #include "../include/nxevent.h"
 #include "../include/desktop_shell.h"
+#include "../include/app_install.h"
 #include <string.h>
 #include "../include/nxsyscall.h"
 #include "../include/nxicons.h"
@@ -760,6 +761,13 @@ void app_drawer_render(nxc_canvas_t *c) {
                           app->name, th->text_primary, NXC_ALIGN_CENTER);
     }
 
+    /* How to remove the installed app under the pointer or the selection */
+    int32_t at = g_drawer.hover_index >= 0 ? g_drawer.hover_index : g_drawer.selected_index;
+    if (at >= 0 && at < (int32_t)g_drawer.filtered_count && g_drawer.filtered[at]->bundle) {
+        nxui_text_in_rect(c, NXUI_TEXT_CAPTION, nxc_rect(sheet.x, sheet.y + sheet.h - 42.0f, sheet.w, 16.0f),
+                          "Right-click or press Delete to remove this app", th->text_secondary, NXC_ALIGN_CENTER);
+    }
+
     /* Page dots */
     if (g_drawer.total_pages > 1) {
         float dw = (float)g_drawer.total_pages * 14.0f;
@@ -813,6 +821,10 @@ int app_drawer_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
             if (buttons & 0x01) {
                 app_drawer_launch_app(idx);
                 app_drawer_close();
+            } else if ((buttons & 0x02) && g_drawer.filtered[idx]->bundle) {
+                /* Right click on an installed app: ask whether to remove it */
+                (void)app_remove_request(g_drawer.filtered[idx]->path);
+                return 1;
             }
             break;
         }
@@ -908,6 +920,14 @@ int app_drawer_handle_key(uint8_t scancode, uint8_t pressed) {
         return 1;
     }
     
+    /* Delete: ask whether to remove the selected installed app */
+    if (scancode == 0x53) {
+        int32_t s = g_drawer.selected_index;
+        if (s >= 0 && s < (int32_t)g_drawer.filtered_count && g_drawer.filtered[s]->bundle)
+            (void)app_remove_request(g_drawer.filtered[s]->path);
+        return 1;
+    }
+
     /* Enter to launch */
     if (scancode == 0x1C && g_drawer.selected_index >= 0) {  /* ENTER */
         app_drawer_launch_app(g_drawer.selected_index);
