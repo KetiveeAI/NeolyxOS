@@ -1,8 +1,9 @@
 /*
  * NeolyxOS virtio-gpu driver (NXGPU phase G3)
  *
- * Off unless the loader reports \EFI\BOOT\virtiogpu.flg (boot flag
- * NEOLYX_BOOT_FLAG_VIRTIO_GPU). When on, the probe finds the virtio-gpu PCI
+ * On by default since G3.4; off when the loader reports
+ * \EFI\BOOT\novirtiogpu.flg (boot flag NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU).
+ * When on, the probe finds the virtio-gpu PCI
  * device (1AF4:1050), negotiates VIRTIO_F_VERSION_1, sets up the control
  * and cursor queues and sends GET_DISPLAY_INFO (G3.1).
  *
@@ -29,13 +30,14 @@
 
 /* virtio_gpu_probe results */
 #define VIRTIO_GPU_PROBE_OK         0   /* device ready; scanout set up on the first frame */
-#define VIRTIO_GPU_PROBE_DISABLED   1   /* flag file absent: nothing touched */
-#define VIRTIO_GPU_PROBE_NO_DEVICE  2   /* enabled, no virtio-gpu device */
+#define VIRTIO_GPU_PROBE_DISABLED   1   /* novirtiogpu.flg: nothing touched */
+#define VIRTIO_GPU_PROBE_NO_DEVICE  2   /* on, but no virtio-gpu device */
 /* negative: probe or setup failed (logged); the device was reset, GOP stays */
 
 /**
- * virtio_gpu_set_enabled - Record whether the loader enabled virtio-gpu.
- * Called once from boot_apply_loader_flags, before the drivers start.
+ * virtio_gpu_set_enabled - Record whether virtio-gpu may be used (default
+ * 1; 0 when the loader reports novirtiogpu.flg). Called from
+ * boot_apply_loader_flags, before the drivers start.
  */
 void virtio_gpu_set_enabled(int on);
 

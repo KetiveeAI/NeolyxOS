@@ -585,9 +585,15 @@ static void boot_apply_loader_flags(const NeolyxBootInfo *info) {
     if (flags & NEOLYX_BOOT_FLAG_WRITE_PROTECT) {
         storage_write_guard_enable();
     }
-    if (flags & NEOLYX_BOOT_FLAG_VIRTIO_GPU) {
-        virtio_gpu_set_enabled(1);
-        serial_puts("[BOOT] virtiogpu.flg: virtio-gpu probe enabled for this boot\n");
+    /* NXGPU G3.4: virtio-gpu is used by default when present; the loader
+     * reports \EFI\BOOT\novirtiogpu.flg to turn it off. Bit 2 is the old
+     * opt-in (virtiogpu.flg) from a loader that predates G3.4. */
+    if (flags & NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU) {
+        virtio_gpu_set_enabled(0);
+        serial_puts("[BOOT] novirtiogpu.flg: virtio-gpu turned off for this boot "
+                    "(a VIRTIO_GPU_TEST_FORCE_ON test kernel ignores it; see [VIRTIO-GPU])\n");
+    } else if (flags & NEOLYX_BOOT_FLAG_VIRTIO_GPU) {
+        serial_puts("[BOOT] virtiogpu.flg from an older loader: ignored, virtio-gpu is on by default\n");
     }
     if (flags & NEOLYX_BOOT_FLAG_VERBOSE) {
         bootlog_set_mirror(1);

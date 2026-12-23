@@ -232,6 +232,22 @@ int main(void) {
     check(bootlog_boot_flags(NEOLYX_BOOT_FLAG_VIRTIO_GPU, &flags, NULL) == 0 && flags == 0,
           "boot flags: virtio-gpu bit without the magic is ignored");
 
+    /* Bit 3: novirtiogpu.flg (NXGPU G3.4 off switch). Reaches the kernel
+     * alone, apart from bit 2 and the pixel format; an old loader (no
+     * magic) never sets it, so the default (on) holds. */
+    check(NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU == 0x8u && NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU != NEOLYX_BOOT_FLAG_VIRTIO_GPU,
+          "boot flags: the off switch is bit 3");
+    word = ((uint64_t)NEOLYX_BOOT_FLAGS_MAGIC << 32) |
+           ((uint64_t)NEOLYX_PIXFMT_BGRX8 << NEOLYX_BOOT_FLAGS_PIXFMT_SHIFT) |
+           NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU;
+    check(bootlog_boot_flags(word, &flags, &fmt) == 1 && flags == NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU &&
+          fmt == NEOLYX_PIXFMT_BGRX8, "boot flags: virtio-gpu off bit alone");
+    word = ((uint64_t)NEOLYX_BOOT_FLAGS_MAGIC << 32) | (0xFFULL << NEOLYX_BOOT_FLAGS_PIXFMT_SHIFT);
+    check(bootlog_boot_flags(word, &flags, &fmt) == 1 && !(flags & NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU),
+          "boot flags: pixel format bits never set the off switch");
+    check(bootlog_boot_flags(0, &flags, NULL) == 0 && !(flags & NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU),
+          "boot flags: an old loader never turns virtio-gpu off");
+
     printf(g_fail ? "RESULT: FAIL\n" : "RESULT: PASS\n");
     return g_fail;
 }

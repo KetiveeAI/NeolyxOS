@@ -3,16 +3,16 @@
  * G3.3 hardware cursor)
  *
  * See include/drivers/virtio_gpu.h and
- * docs/desktop/proposals/virtio-gpu-display.md. Off unless the loader found
- * \EFI\BOOT\virtiogpu.flg. Every step is logged with [VIRTIO-GPU]; every
+ * docs/desktop/proposals/virtio-gpu-display.md. On by default when the
+ * device is present (G3.4); off when the loader found
+ * \EFI\BOOT\novirtiogpu.flg. Every step is logged with [VIRTIO-GPU]; every
  * failure resets the device, so no path leaves it half set up, and the GOP
  * framebuffer is the screen again.
  *
  * Test-only build switches (never set in a normal build; each one logs a
  * WARNING at boot when compiled in):
- *   VIRTIO_GPU_TEST_FORCE_ON      enable without the loader flag, for a
- *                                 kernel booted by a loader that cannot set
- *                                 it (ops #30)
+ *   VIRTIO_GPU_TEST_FORCE_ON      on even when the loader reports
+ *                                 novirtiogpu.flg (the off flag is ignored)
  *   VIRTIO_GPU_TEST_FAIL_AFTER=N  flush N is queued but never notified, so
  *                                 the device really never answers and the
  *                                 timeout and fallback path runs
@@ -56,11 +56,8 @@ extern uint32_t g_framebuffer_pitch;
 _Static_assert(CURSOR_HW_DIM == VIRTIO_GPU_CURSOR_DIM, "cursor picture and cursor resource sizes must match");
 #define VGPU_SCANOUT          0u
 
-#ifdef VIRTIO_GPU_TEST_FORCE_ON
+/* On by default (G3.4); boot_firmware.c turns it off for novirtiogpu.flg */
 static int g_virtio_gpu_enabled = 1;
-#else
-static int g_virtio_gpu_enabled = 0;
-#endif
 
 void virtio_gpu_set_enabled(int on) {
 #ifdef VIRTIO_GPU_TEST_FORCE_ON
@@ -602,7 +599,7 @@ int virtio_gpu_cursor_move(int32_t x, int32_t y, int visible) {
 
 int virtio_gpu_probe(void) {
 #ifdef VIRTIO_GPU_TEST_FORCE_ON
-    serial_puts(TAG "WARNING: test build, enabled without the loader flag\n");
+    serial_puts(TAG "WARNING: test build, on even with novirtiogpu.flg\n");
 #endif
 #ifdef VIRTIO_GPU_TEST_FAIL_AFTER
     serial_puts(TAG "WARNING: test build, flush ");
@@ -610,13 +607,13 @@ int virtio_gpu_probe(void) {
     serial_puts(" will be forced to time out\n");
 #endif
     if (!g_virtio_gpu_enabled) {
-        serial_puts(TAG "off (no \\EFI\\BOOT\\virtiogpu.flg); not probing\n");
+        serial_puts(TAG "off (\\EFI\\BOOT\\novirtiogpu.flg); not probing\n");
         return VIRTIO_GPU_PROBE_DISABLED;
     }
 
     pci_device_t *pci = pci_find_device(VIRTIO_PCI_VENDOR_ID, VIRTIO_PCI_DEVICE_GPU);
     if (!pci) {
-        serial_puts(TAG "enabled, but no virtio-gpu device (1AF4:1050) found\n");
+        serial_puts(TAG "no virtio-gpu device (1AF4:1050); the GOP framebuffer is the display\n");
         return VIRTIO_GPU_PROBE_NO_DEVICE;
     }
 

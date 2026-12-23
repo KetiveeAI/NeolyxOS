@@ -6,8 +6,10 @@
 #               REOX apps with reoxc built from KetiveeAI/Reox,
 #               then the boot image; uploads the image for the smoke job
 #   host-tests  every test in tests/host, built with the same flags
-#   qemu-smoke  boots the "hello" UEFI programs, then the image, in QEMU
-#               (OVMF), waits for the desktop and runs fdtest and wintest from the app drawer
+#   qemu-smoke  boots the "hello" UEFI programs, then the image in QEMU (OVMF),
+#               waits for the desktop and runs fdtest and wintest from the app
+#               drawer; the image boots three ways: no virtio-gpu, virtio-gpu
+#               (on by default, plus fbtest and nxgpudemo) and novirtiogpu.flg
 #
 # Every step calls a script in the repository, so a failure can be
 # reproduced locally with the same command. Owner: stream S10.
@@ -100,7 +102,7 @@ jobs:
     name: QEMU boot smoke
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install QEMU and OVMF
@@ -127,12 +129,44 @@ jobs:
           scripts/qemu_run.sh --image neolyx.img --cpus 2 --mem 2G \
             --boot-timeout 420 --run fdtest --run wintest:300 \
             --screenshot --out build/qemu-smoke
+          # No virtio-gpu device: the GOP framebuffer is the display
+          grep -a -q "\[VIRTIO-GPU\] no virtio-gpu device" build/qemu-smoke/serial.log
+          if grep -a -q "\[VIRTIO-GPU\] display active" build/qemu-smoke/serial.log; then
+            echo "virtio-gpu became the display without the device"; exit 1
+          fi
+      # NXGPU G3.4: virtio-gpu is the display by default when the device is
+      # present, and novirtiogpu.flg turns it off (docs/desktop/proposals/
+      # virtio-gpu-display.md, "G3.4 as built")
+      - name: Boot with virtio-gpu (on by default) and run the display tests
+        run: |
+          scripts/qemu_run.sh --image neolyx.img --cpus 2 --mem 2G --virtio-gpu \
+            --boot-timeout 420 --run fbtest --run nxgpudemo:300 --run fdtest --run wintest:300 \
+            --screenshot --out build/qemu-smoke/virtio
+          grep -a -q "\[VIRTIO-GPU\] display active" build/qemu-smoke/virtio/serial.log
+          if grep -a -q "\[VIRTIO-GPU\] .*falling back" build/qemu-smoke/virtio/serial.log; then
+            echo "virtio-gpu fell back to GOP"; exit 1
+          fi
+      - name: Boot with virtio-gpu and novirtiogpu.flg (off switch)
+        run: |
+          scripts/qemu_run.sh --image neolyx.img --cpus 2 --mem 2G --virtio-gpu \
+            --flag novirtiogpu.flg --boot-timeout 420 --run fdtest \
+            --out build/qemu-smoke/virtio-off
+          grep -a -q "\[VIRTIO-GPU\] off (" build/qemu-smoke/virtio-off/serial.log
+          if grep -a -q "\[VIRTIO-GPU\] display active" build/qemu-smoke/virtio-off/serial.log; then
+            echo "novirtiogpu.flg did not turn virtio-gpu off"; exit 1
+          fi
       - name: Show the summary
         if: always()
-        run: cat build/qemu-smoke/summary.txt 2>/dev/null || true
+        run: |
+          for d in build/qemu-smoke build/qemu-smoke/virtio build/qemu-smoke/virtio-off; do
+            echo "== $d"; cat "$d/summary.txt" 2>/dev/null || true
+          done
       - name: Name the functions in a kernel crash report
         if: failure()
-        run: scripts/symbolize.sh build/qemu-smoke/serial.log kernel/kernel.elf || true
+        run: |
+          for d in build/qemu-smoke build/qemu-smoke/virtio build/qemu-smoke/virtio-off; do
+            [ -f "$d/serial.log" ] && scripts/symbolize.sh "$d/serial.log" kernel/kernel.elf || true
+          done
       - name: Keep the serial log
         if: always()
         uses: actions/upload-artifact@v4

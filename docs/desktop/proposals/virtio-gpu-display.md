@@ -4,8 +4,10 @@ Status: **approved by the project owner (PR #72, 2026-11-29). G3.1 (probe)
 and G3.2 (2D display with GOP fallback) are implemented; see "G3.1 as built"
 and "G3.2 as built" at the end. G3.3 (hardware cursor) was amended on
 2026-12-22, when the owner chose to add one syscall, `cursor.image` (168),
-and is implemented; see "G3.3 amendment" and "G3.3 as built". G3.4 is not
-started.**
+and is implemented; see "G3.3 amendment" and "G3.3 as built". G3.4 (on
+by default when the device is present, `novirtiogpu.flg` turns it off) was
+chosen by the owner on 2026-12-23 and is implemented; it passed a
+60-minute soak; see "G3.4 as built".**
 It touches the kernel, the display path
 and the boot sequence, which `CLAUDE.md` lists as "ask before acting".
 G3.1 and G3.2 add no syscall and change no syscall number or signature;
@@ -141,7 +143,7 @@ later step.
   mode, scanout, each error, the fallback.
 - A failed or timed-out command resets the device. No path leaves it half set up.
 
-### 7. Rollout: default off
+### 7. Rollout: default off (until G3.4)
 
 Because this changes the display path, it ships **disabled**. It turns on only
 when the boot volume has `\EFI\BOOT\virtiogpu.flg` (the same mechanism as
@@ -149,6 +151,13 @@ when the boot volume has `\EFI\BOOT\virtiogpu.flg` (the same mechanism as
 pass and the owner agrees does a later change make it the default when a device
 is present. A machine without the file, or without the device, runs exactly as
 today.
+
+G3.4 (2026-12-23) is that later change: the kernel uses the device by
+default, and `\EFI\BOOT\novirtiogpu.flg` turns it off. `virtiogpu.flg` no
+longer does anything (the loader says so). A machine without the device runs
+as before. The off switch needs the G3.4 loader: a loader built before it
+does not read `novirtiogpu.flg`, so with an old `BOOTX64.EFI` and a new
+kernel virtio-gpu is on whatever files exist.
 
 ## Open questions and unknowns
 
@@ -196,7 +205,7 @@ Each step ends in a pull request and is merged before the next.
 | **G3.1** | Transport and probe only: find the device, negotiate features, set up both queues, send `GET_DISPLAY_INFO`, log it, reset. No change to the display, off unless the flag file is present | Boots to the desktop as before; log shows the device, its features and the display size; without the device or the flag nothing changes; `scripts/qemu_run.sh` fdtest and wintest pass |
 | **G3.2** | 2D resource, scanout and the flip path, with the fallback | The desktop appears on the virtio head, the screen capture matches the GOP capture; `fbtest` and `nxgpudemo` pass; a forced timeout falls back to GOP and the desktop keeps working; flush latency logged |
 | **G3.3** | Cursor queue, and `cursor.image` (amended 2026-12-22) | Pointer moves with no frame copy (counted in the log); cursor image matches the fallback arrow; the desktop's own cursor is the hardware cursor, and after a forced fallback the desktop draws it again |
-| **G3.4** | Make it the default when the device is present (needs owner agreement after soak) | The CI image boots both ways |
+| **G3.4** | Make it the default when the device is present (needs owner agreement after soak; agreed 2026-12-23: on by default, `novirtiogpu.flg` off switch, 60-minute scripted soak) | The CI image boots both ways (CI boots it three ways: no device, device, device with `novirtiogpu.flg`) |
 
 Host tests (`tests/host/`): the virtqueue ring logic and command encoding against
 a fake device, including hostile responses (wrong length, wrong type, stale
@@ -237,7 +246,9 @@ Switch: the loader sets bit 2 (`NEOLYX_BOOT_FLAG_VIRTIO_GPU`) of the boot flags
 word when `\EFI\BOOT\virtiogpu.flg` exists; the kernel passes it to
 `virtio_gpu_set_enabled`. Without it the probe does nothing at all (not even a
 PCI lookup) and logs one line. The owner approved the new bit on 2026-11-29.
-An old loader leaves the bit at 0, and an old kernel ignores it.
+An old loader leaves the bit at 0, and an old kernel ignores it. (Superseded
+by G3.4: the kernel ignores bit 2 and uses bit 3, `novirtiogpu.flg`, as the
+off switch.)
 
 Behaviour: INTx is disabled in the PCI command register, MSI-X stays off, and
 both queues set `VIRTQ_AVAIL_F_NO_INTERRUPT`. Queues hold 16 entries, one page
@@ -330,7 +341,8 @@ What changed against the design above:
   and never in a normal build. A stamp file rebuilds `virtio_gpu.o`
   whenever the value changes, so a test object cannot end up in a later
   normal build. Switches: `-DVIRTIO_GPU_TEST_FORCE_ON` (enable without the
-  loader flag, for local runs, because of ops #30) and
+  loader flag, for local runs, because of ops #30; since G3.4 it means "on
+  even with `novirtiogpu.flg`") and
   `-DVIRTIO_GPU_TEST_FAIL_AFTER=N` (flush N is queued but never notified,
   so the device really never answers). Each one logs a WARNING at boot.
 - `scripts/qemu_run.sh --virtio-gpu --screenshot` also writes
@@ -582,6 +594,96 @@ Not verified: the kernel arrow shown on screen by the hardware cursor (no
 test program uses `fb.flip` with `cursor.set`; it was defined, hidden, on
 every forced boot, then replaced by the desktop's picture); a cursor-queue
 timeout in QEMU (only host-tested; it uses the same fallback as a flush);
-the loader flag path (ops #30, as before).
+the loader flag path (ops #30, as before; booted in G3.4).
+
+## G3.4 as built (2026-12-23)
+
+Owner decisions of 2026-12-23: the kernel turns virtio-gpu on by default,
+with an off flag; the gate is a scripted 60-minute soak.
+
+**Switch.**
+- `g_virtio_gpu_enabled` in `virtio_gpu.c` now starts at 1. When a
+  1AF4:1050 device is present, the driver probes it and takes over the
+  display on the first `fb.flip` / `fb.flip_rects`, as described in
+  G3.2.
+- With no device it logs `no virtio-gpu device (1AF4:1050); the GOP
+  framebuffer is the display` and does nothing else. This is what every
+  real PC sees, and the only change there is that log line.
+- `\EFI\BOOT\novirtiogpu.flg` turns it off for one boot. The loader
+  sets boot flag bit 3 (`NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU`, 0x8) in the
+  "FLGS" word. `boot_apply_loader_flags` calls
+  `virtio_gpu_set_enabled(0)` before the probe runs, and logs
+  `[BOOT] novirtiogpu.flg: virtio-gpu turned off for this boot`. The
+  driver then logs `off (\EFI\BOOT\novirtiogpu.flg); not probing` and
+  touches no PCI register.
+- The old opt-in `virtiogpu.flg` (bit 2) is ignored:
+  - the G3.4 loader prints that it is no longer needed and no longer
+    sets bit 2;
+  - a kernel that receives bit 2 from an older loader logs that it
+    ignores it.
+- **Old loaders:** a loader built before G3.4 does not read
+  `novirtiogpu.flg`. On such a boot the off switch has no effect, and
+  the shipped G3.4 loader (`boot/BOOTX64.EFI`, rebuilt) is needed.
+- The `VIRTIO_GPU_TEST_FORCE_ON` test build now means "on even with
+  `novirtiogpu.flg`". `VIRTIO_GPU_TEST_FAIL_AFTER` is unchanged.
+- No syscall, structure layout or memory map changed. `bootlog_test`
+  checks bit 3:
+  - it is a different bit from bit 2;
+  - it decodes on its own;
+  - a pixel format never sets it;
+  - an old loader's word never sets it.
+
+**Measured in QEMU with KVM, 2026-12-23** (2 CPUs, 4 GB):
+- **Real loader flag path.** This was the first time it was booted; it
+  had not been booted locally before (ops #30).
+  - With the G3.3 loader, `virtiogpu.flg` gave "virtiogpu.flg found",
+    then `[BOOT] virtiogpu.flg: virtio-gpu probe enabled`, then
+    "display active". `fbtest`, `nxgpudemo`, `fdtest` and `wintest`
+    passed.
+- **Five boots of the G3.4 image:**
+  - **No device:** `fdtest` and `wintest` pass, and the desktop draws
+    its own cursor.
+  - **`--virtio-gpu`:** `fbtest`, `nxgpudemo`, `fdtest` and `wintest`
+    pass, the display is active, and the hardware cursor is defined.
+  - **`--virtio-gpu` with `novirtiogpu.flg`:** the loader and kernel
+    log the off switch, the driver does not probe, `fbtest` and `fdtest`
+    pass, and the cursor is drawn in software.
+  - **`--virtio-gpu` with the old `virtiogpu.flg`:** the loader says it
+    is not needed, the display is active, and `fdtest` passes.
+  - **A `VIRTIO_GPU_TEST_FAIL_AFTER=300` kernel:** after the forced
+    timeout it logged "flush 300 failed: timed out after 100000 us;
+    falling back". The display went back to GOP and the desktop drew
+    its own cursor again. `fbtest`, `nxgpudemo` and `fdtest` passed
+    after that.
+- **60-minute soak with `--virtio-gpu`:** `memprobe`, then 28 rounds of
+  `wintest` (with 32 pointer moves over its window), `fbtest` and
+  `nxgpudemo`, with `memprobe` after round 14 and at the end.
+  - All 87 runs passed. There were no `[VIRTIO-GPU] ERROR` or
+    "falling back" lines.
+  - There were 370,000 frame flushes, averaging 189 us; the slowest was
+    19.9 ms, against the 100 ms limit. Cursor moves averaged 11 to
+    18 us.
+  - Free memory was 3,875,612 KB at the start, 3,870,496 KB after round
+    14 and 3,870,496 KB at the end. The drop happens once, early, and
+    memory stays flat after that.
+  - The kernel heap in use rose from 180 KB to 465 KB to 734 KB, about
+    10 KB per round. A control run of 6 rounds of the same shape grew
+    from 180 KB to 312 KB both with and without virtio-gpu, so this
+    growth was already there before G3.4 and is not caused by this
+    driver. The driver takes only physical pages, once, when the display
+    starts. The heap growth is tracked as its own task.
+
+**CI** (`qemu-smoke`, timeout 60 minutes) boots the image three ways:
+- **No device:** expects the "no virtio-gpu device" line and fails on
+  "display active".
+- **`--virtio-gpu`:** runs `fbtest`, `nxgpudemo`, `fdtest` and
+  `wintest`; expects "display active" and fails on "falling back".
+- **`--virtio-gpu` with `novirtiogpu.flg`:** runs `fdtest`; expects
+  "[VIRTIO-GPU] off (" and fails on "display active".
+
+Not verified:
+- real hardware with a virtio-gpu device (other hypervisors);
+- a cursor-queue timeout in QEMU (host-tested only, as in G3.3);
+- the kernel arrow shown by the hardware cursor (as in G3.3).
 
 Copyright (c) 2025-2026 KetiveeAI

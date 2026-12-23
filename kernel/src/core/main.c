@@ -176,8 +176,9 @@ void init_hardware_drivers(void) {
     }
     
     /* NXGPU G3.1/G3.2: virtio-gpu probe and display setup, after the PCI
-     * scan. Does nothing unless the loader found \EFI\BOOT\virtiogpu.flg;
-     * on any failure the GOP framebuffer stays the screen. */
+     * scan. On by default (G3.4); does nothing without the device or when
+     * the loader found \EFI\BOOT\novirtiogpu.flg; on any failure the GOP
+     * framebuffer stays the screen. */
     extern int virtio_gpu_probe(void);
     int vgpu = virtio_gpu_probe();
     if (vgpu < 0) {
