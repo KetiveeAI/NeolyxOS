@@ -47,7 +47,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gnu-efi mtools dosfstools xxd
+          sudo apt-get install -y -qq mtools dosfstools xxd
       # REOX apps on the image (Calculator) need reoxc and the REOX runtime
       # from the REOX repository (sdk/toolchain.env, REOX_ROOT).
       - name: Check out REOX
@@ -66,11 +66,9 @@ jobs:
         run: ./build_all.sh --werror
       - name: Build the boot image
         run: ./rebuild_image.sh
-      - name: Check that the loader built from source
+      - name: Check the loader (own code only, same source gives the same file)
         run: |
-          # build_all.sh falls back to the committed loader when the build
-          # fails; CI must not hide that.
-          make -C boot CC="gcc -Werror=implicit-function-declaration -Werror=implicit-int -Werror=int-conversion -Werror=incompatible-pointer-types"
+          make -C boot check CC="gcc -Werror=implicit-function-declaration -Werror=implicit-int -Werror=int-conversion -Werror=incompatible-pointer-types"
       - name: Upload the boot image
         uses: actions/upload-artifact@v4
         with:
