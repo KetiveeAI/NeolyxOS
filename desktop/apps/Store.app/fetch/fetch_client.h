@@ -45,7 +45,9 @@ typedef struct {
  */
 int fetch_start(fetch_client_t *f, const char *const *args, int count);
 
-/** fetch_poll - Take what the program said. Returns 1 when something changed. */
+/** fetch_poll - Take what the program said. Returns 1 when something changed.
+ * Need not be called again once fetch_active is 0: the next start ends with
+ * whatever the last program left. */
 int fetch_poll(fetch_client_t *f);
 
 /** fetch_stop - Cancel; what arrived is kept for the next time. */
