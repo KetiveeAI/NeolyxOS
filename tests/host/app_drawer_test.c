@@ -54,11 +54,10 @@ void *nx_malloc(size_t n) { return malloc(n); }
 void nx_mfree(void *p) { free(p); }
 /* The remove dialog (app_install.c): what the drawer asked for */
 static int g_remove_calls;
-static char g_remove_bundle[160], g_remove_program[160];
-int app_remove_request(const char *bundle, const char *program) {
+static char g_remove_bundle[160];
+int app_remove_request(const char *bundle) {
     g_remove_calls++;
     snprintf(g_remove_bundle, sizeof(g_remove_bundle), "%s", bundle);
-    snprintf(g_remove_program, sizeof(g_remove_program), "%s", program);
     return 0;
 }
 
@@ -175,8 +174,7 @@ int main(void) {
     app_drawer_handle_key(0x53, 0);
     CHECK(at >= 0 && g_remove_calls == 0, "a key release asks");
     app_drawer_handle_key(0x53, 1);
-    CHECK(g_remove_calls == 1 && !strcmp(g_remove_bundle, "/Applications/Last.app") &&
-          !strcmp(g_remove_program, "/Applications/Last.app/bin/last"), "%s %s", g_remove_bundle, g_remove_program);
+    CHECK(g_remove_calls == 1 && !strcmp(g_remove_bundle, "/Applications/Last.app"), "%s", g_remove_bundle);
     int per_page = APP_DRAWER_COLS * APP_DRAWER_ROWS;
     for (int i = 0; i <= last; i++) {
         g_drawer.current_page = (uint32_t)(i / per_page);

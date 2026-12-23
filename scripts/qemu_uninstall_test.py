@@ -6,7 +6,9 @@ A small test app (CutTest) is on the image. In the app drawer it is selected
 with the arrow keys and Delete is pressed. The desktop's dialog is answered:
 Enter first, which must not remove anything, then a click on Remove. The
 folder must be gone from the disk, also after another start, with nothing
-left over, no other app touched and a volume fsck.fat finds sound.
+left over, no other app touched and a volume fsck.fat finds sound. The rules
+the user set for it (App Permissions) stay when the removal is cancelled and
+go with the app; those of an app that is not installed go at the start.
 
 Usage: scripts/qemu_uninstall_test.py [--image FILE] [--out DIR]
   --image FILE  image from build_all.sh and rebuild_image.sh (never written)
@@ -25,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -40,6 +43,21 @@ def folder(image, name):
         return sorted(n for n in vol.listing(top[name][0]) if n not in (".", ".."))
     finally:
         vol.close()
+
+
+POLICY = "::/System/Config/app_policy.nlc"
+KEPT = b"rule files deny /apps/Path\n"
+OURS = b"rule files deny /Applications/CutTest.app/bin/cuttest\n"
+GONE = b"rule network allow /Applications/Gone.app/bin/gone\n"
+
+
+def put_rules(image):
+    text = b"nxpolicy 1\n" + KEPT + OURS + GONE
+    q.run("mcopy", "-o", "-i", image, "-", POLICY, input=text + b"checksum crc32 %08x\n" % zlib.crc32(text))
+
+
+def rules(image):
+    return q.run("mtype", "-i", image, POLICY)
 
 
 def main():
@@ -63,6 +81,7 @@ def main():
         image = q.make_image(a.image, work)
         others = [n for n in folder(image, "APPLICATIONS") if n != q.APP]
         programs = folder(image, "APPS")
+        put_rules(image)
         vm = q.Vm(image, os.path.join(a.out, "remove.log"), work)
         if not check(vm.wait(q.READY, 60), "the desktop starts"):
             return 1
@@ -79,6 +98,9 @@ def main():
             return 1
         vm.key("ret", 1)
         check(b"removal cancelled" in vm.text() and q.APP in folder(image, "APPLICATIONS"), "Enter does not remove it")
+        now = rules(image)
+        check(KEPT in now and OURS in now, "its permissions are still there")
+        check(GONE not in now, "those of an app that is not installed were forgotten at the start")
         if b"removal cancelled" in vm.text():
             vm.key("delete", 1.5)
         vm.click(*REMOVE_BUTTON)
@@ -87,6 +109,8 @@ def main():
         vm.cmd("screendump " + os.path.join(os.path.abspath(a.out), "removed.ppm"), 0.5)
         vm.kill()
         check(folder(image, "APPLICATIONS") == others, "nothing of it is left, no other app is touched")
+        now = rules(image)
+        check(KEPT in now and OURS not in now, "its permissions are gone, those of another app are not")
         vm = q.Vm(image, os.path.join(a.out, "after.log"), work)
         check(vm.wait(q.READY, 60), "the desktop starts again")
         text = vm.text()

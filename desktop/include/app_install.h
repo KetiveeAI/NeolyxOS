@@ -60,12 +60,11 @@ int app_install_request(const char *path, const char *requester);
  * goes only on a click on Remove. No app can call this: the app drawer does,
  * on the user's own input. An app that is running has to be closed first.
  * @bundle:  "/Applications/<name>.app"
- * @program: its program file, the app id of its permissions. They are
- *           forgotten before the app goes, so that another app installed
- *           under the same name later does not get them.
+ * The permissions the user gave it are forgotten once it is gone, not before
+ * (app_remove.h).
  * Returns 0 when a dialog is shown, else a negative errno-style code.
  */
-int app_remove_request(const char *bundle, const char *program);
+int app_remove_request(const char *bundle);
 
 /*
  * app_install_warn_withdrawn - Notify the user about installed apps the
@@ -82,6 +81,10 @@ void app_install_warn_withdrawn(void);
  * disk still lists as free, and must be removed before those are given out.
  */
 void app_install_recover(void);
+
+/* Forget the permissions of apps that are not installed any more. Call once
+ * at start, after app_install_recover and nxpolicy_load. */
+void app_install_tidy_permissions(void);
 
 /* The desktop's file system callbacks, for other code of sdk/nxpkg. Its log
  * is the install log. */

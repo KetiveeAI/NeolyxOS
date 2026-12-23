@@ -68,7 +68,7 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test bootlog_test cursor_image_test fat_alloc_test fat_powercut_test fat_truncate_test install_powercut_test lock_flow_test log_path_test
+KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_remove_test bootlog_test cursor_image_test fat_alloc_test fat_powercut_test fat_truncate_test install_powercut_test lock_flow_test log_path_test
        mem_reclaim_test mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test
        elf2pe_test nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxcatalogue_test nxconfig_test nxefi_headers_test
        nxefi_lib_test nxfiles_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_clip_test
@@ -183,6 +183,12 @@ run_test install_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-param
     sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c \
     lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c lib/nxcrypto/src/sha256.c \
     lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
+# Removing an app and its permissions, on the same disk
+run_test app_remove_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
+    -Idesktop/include -Isdk/nxpkg -Ilib/nxcrypto/include tests/host/app_remove_test.c desktop/shell/app_remove.c \
+    desktop/lib/nxpolicy.c kernel/src/fs/fat.c kernel/src/fs/vfs.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c \
+    sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c \
+    lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
 run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
 run_test nxaccount_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include -Ilib/nxcrypto/include \

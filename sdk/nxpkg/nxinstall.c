@@ -475,6 +475,15 @@ nxinstall_status_t nxinstall_check_installed(const char *root, const nxmanifest_
 
 /* ============ Removing an app ============ */
 
+int nxinstall_is_gone(const char *root, const char *folder, const nxinstall_fs_t *fs) {
+    paths_t p;
+    if (!fs_ok(fs) || !folder || !root_ok(root) || make_paths(&p, root, folder) != 0) return -1;
+    if (fs->kind(fs->ctx, root) != NXINSTALL_KIND_DIR) return -1;
+    int kf = fs->kind(fs->ctx, p.final), kp = fs->kind(fs->ctx, p.previous);
+    if (kf < 0 || kp < 0) return -1;
+    return kf == NXINSTALL_KIND_NONE && kp == NXINSTALL_KIND_NONE;
+}
+
 nxinstall_status_t nxinstall_remove(const char *root, const char *name, const char *bundle_id,
                                     const nxinstall_fs_t *fs, uint8_t *scratch, int *changed, char *error) {
     if (error) error[0] = '\0';
