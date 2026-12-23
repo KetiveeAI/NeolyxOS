@@ -69,7 +69,6 @@ build syscall.o: cc src/core/syscall.c
 build process.o: cc src/core/process.c
 build elf.o: cc src/core/elf.c
 build runtime.o: cc src/runtime/runtime.c
-build recovery.o: cc src/core/recovery.c
 build stubs.o: cc src/core/stubs.c
 build boot_guard.o: cc src/core/boot_guard.c
 build session_manager.o: cc src/core/session_manager.c
@@ -191,7 +190,7 @@ build kernel.elf: ld $
     startup.o boot_firmware.o main.o kernel.o boot.o power.o installer.o sysconfig.o nlc_config.o $
     gdt.o idt.o paging.o arch.o isr.o isr_handler.o $
     heap.o pmm.o vmm.o $
-    syscall.o process.o elf.o runtime.o recovery.o stubs.o boot_guard.o session_manager.o app_launcher.o $
+    syscall.o process.o elf.o runtime.o  stubs.o boot_guard.o session_manager.o app_launcher.o $
     security.o safe_mem.o panic_handler.o nxpt.o $
     emergency_stack.o fault_router.o reboot_guard.o watchdog.o $
     drivers.o timer.o pit.o serial.o keyboard.o kbd_queue.o pty.o mouse.o pci.o print.o $

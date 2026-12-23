@@ -15,6 +15,8 @@
  */
 
 #include "core/acpi_power.h"
+#include "include/core/boot_image.h"
+#include "include/core/installer.h"
 #include <stdint.h>
 #include "include/ui/vector_icons_v2.h"
 #include "include/ui/disk_icons.h"
@@ -29,7 +31,6 @@
 #include "fs/nxfs.h"
 #include "storage/ahci_block.h"
 #include "include/config/nlc_config.h"
-#include "browser_session.h"
 
 /* Forward declarations */
 
@@ -295,30 +296,56 @@ static void detect_platform(void) {
     serial_puts(g_is_vm ? "Virtual Machine detected\n" : "Physical hardware detected\n");
 }
 
-/* Main Menu options (left panel) */
-#define MENU_MAIN_COUNT 5
+/*
+ * Nothing in this menu asks for the account password, so nothing in it may
+ * reach personal files or the account store
+ * (docs/kernel/proposals/boot-menu-password.md). The kernel's own Terminal
+ * and disk tool do: developer builds only,
+ * make -C kernel KCFLAGS=-DBOOT_MENU_TOOLS=1. Never in an image for users.
+ */
+#ifndef BOOT_MENU_TOOLS
+#define BOOT_MENU_TOOLS 0
+#endif
+
+/* Main Menu options (left panel), in screen order */
+enum {
+    MAIN_BOOT, MAIN_OPTIONS, MAIN_INSTALL, MAIN_RESTORE,
+#if BOOT_MENU_TOOLS
+    MAIN_DISK,
+#endif
+    MENU_MAIN_COUNT
+};
 static const char *menu_main_labels[MENU_MAIN_COUNT] = {
-    "Boot NeolyxOS",
-
-    "Boot Options",
-    "Install NeolyxOS",
-    "Restore System",
-    "Nucleus Disk"
-
+    [MAIN_BOOT]    = "Boot NeolyxOS",
+    [MAIN_OPTIONS] = "Boot Options",
+    [MAIN_INSTALL] = "Install NeolyxOS",
+    [MAIN_RESTORE] = "Restore System",
+#if BOOT_MENU_TOOLS
+    [MAIN_DISK]    = "Nucleus Disk",
+#endif
 };
 
 
 
 /* Sidebar options (right panel) */
-#define MENU_SIDEBAR_COUNT 7
+enum {
+    SIDE_EXIT, SIDE_UEFI,
+#if BOOT_MENU_TOOLS
+    SIDE_TERMINAL,
+#endif
+    SIDE_DOCS, SIDE_RESCUE, SIDE_BROWSER, SIDE_ABOUT,
+    MENU_SIDEBAR_COUNT
+};
 static const char *menu_sidebar_labels[MENU_SIDEBAR_COUNT] = {
-    "Exit NeolyxOS",
-    "UEFI Settings",
-    "Terminal",
-    "Support/Docs",
-    "Recovery Shell",
-    "Zepra Browser",
-    "About"
+    [SIDE_EXIT]     = "Exit NeolyxOS",
+    [SIDE_UEFI]     = "UEFI Settings",
+#if BOOT_MENU_TOOLS
+    [SIDE_TERMINAL] = "Terminal",
+#endif
+    [SIDE_DOCS]     = "Support/Docs",
+    [SIDE_RESCUE]   = "NeolyxOS Rescue",
+    [SIDE_BROWSER]  = "Zepra Browser - Get Help Online",
+    [SIDE_ABOUT]    = "About",
 };
 
 
@@ -594,6 +621,7 @@ static int mouse_poll(int8_t *dx, int8_t *dy, uint8_t *buttons) {
     /* Check if mouse data available (bit 0 = data ready, bit 5 = from mouse) */
     uint8_t status = inb(MOUSE_STATUS_PORT);
     if (!(status & 0x01)) return 0;  /* No data */
+    if (!(status & 0x20)) return 0;  /* A key: get_key() reads it */
     
     /* Read first byte */
     uint8_t byte1 = inb(MOUSE_DATA_PORT);
@@ -641,21 +669,25 @@ static int mouse_poll(int8_t *dx, int8_t *dy, uint8_t *buttons) {
 
 /* Vector icon pointers for menu items */
 static const vic_path_t *menu_main_icons_v2[MENU_MAIN_COUNT] = {
-    icon_neolyx_v2,
-    icon_settings_v2,
-    icon_install_v2,
-    icon_restore_v2,
-    icon_disk_v2
+    [MAIN_BOOT]    = icon_neolyx_v2,
+    [MAIN_OPTIONS] = icon_settings_v2,
+    [MAIN_INSTALL] = icon_install_v2,
+    [MAIN_RESTORE] = icon_restore_v2,
+#if BOOT_MENU_TOOLS
+    [MAIN_DISK]    = icon_disk_v2,
+#endif
 };
 
 static const vic_path_t *menu_sidebar_icons_v2[MENU_SIDEBAR_COUNT] = {
-    icon_exit_v2,
-    icon_settings_v2,
-    icon_terminal_v2,
-    icon_help_v2,
-    icon_warning_v2,
-    icon_browser_v2,
-    icon_neolyx_v2
+    [SIDE_EXIT]     = icon_exit_v2,
+    [SIDE_UEFI]     = icon_settings_v2,
+#if BOOT_MENU_TOOLS
+    [SIDE_TERMINAL] = icon_terminal_v2,
+#endif
+    [SIDE_DOCS]     = icon_help_v2,
+    [SIDE_RESCUE]   = icon_warning_v2,
+    [SIDE_BROWSER]  = icon_browser_v2,
+    [SIDE_ABOUT]    = icon_neolyx_v2,
 };
 
 /* Draw the new Boot Firmware UI - FULLSCREEN with vector rendering */
@@ -818,10 +850,19 @@ static uint8_t get_key(void) {
 
 /* Wait for key (blocking) - busy wait to verify polling works */
 static uint8_t wait_key(void) {
-    while (!key_available()) {
+    for (;;) {
+        /* Nothing draws the pointer here: drop mouse bytes, which would
+         * otherwise sit in the controller in front of the next key. */
+        if ((inb(KEYBOARD_STATUS_PORT) & 0x21) == 0x21 && ps2_controller_present())
+            (void)inb(KEYBOARD_DATA_PORT);
+        if (key_available()) {
+            uint8_t key = inb(KEYBOARD_DATA_PORT);
+            /* A release (bit 7), e.g. of the Enter that opened this
+             * screen, is not a key press; neither is the 0xE0 prefix. */
+            if (!(key & 0x80)) return key;
+        }
         __asm__ volatile("pause");
     }
-    return inb(KEYBOARD_DATA_PORT);
 }
 
 
@@ -829,6 +870,53 @@ static uint8_t wait_key(void) {
 
 
 
+
+/*
+ * Who reads the PS/2 controller: the boot manager polls its ports, but the
+ * interrupt handlers (IRQ1 keyboard, IRQ12 mouse; on since idt_init) would
+ * take nearly every byte first and the menu would not react. It masks both
+ * while it is on screen, and while the installer runs, which polls too
+ * (kbd_wait_key). The terminal and the kernel proper use the interrupt-
+ * driven drivers: hand input back before calling them.
+ */
+extern void pic_mask_irq(uint8_t irq);
+extern void pic_unmask_irq(uint8_t irq);
+
+static void menu_input_polled(int polled) {
+    if (polled) {
+        pic_mask_irq(1);
+        pic_mask_irq(12);
+    } else {
+        pic_unmask_irq(1);
+        pic_unmask_irq(12);
+    }
+}
+
+/* The installer, from the menu. Returns when nothing was installed. After an
+ * installation the computer starts again: what is in memory belongs to the
+ * system as it was before. */
+extern int installer_run_wizard(void);
+extern void acpi_power_reset(void);
+
+static void install_from_menu(void) {
+#if INSTALLER_WRITES_TARGET
+    int rc = installer_run_wizard();
+    if (rc == 0) {
+        serial_puts("[BOOT] Installed: restarting\n");
+        (void)vfs_sync_all(0);
+        acpi_power_reset();
+    }
+    serial_puts(rc > 0 ? "[BOOT] Installer cancelled\n" : "[BOOT] ERROR: installation failed\n");
+#else
+    /* See INSTALLER_WRITES_TARGET: no disk is erased for nothing */
+    serial_puts("[BOOT] Installing is not available yet\n");
+    fb_clear(COLOR_PURPLE_BG);
+    nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 - 20, "Installing from this menu isn't available yet", 24, COLOR_WHITE, fb_width, fb_height);
+    nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 + 20, "Nothing was changed. Press any key to return...", 20, 0x00808090, fb_width, fb_height);
+    (void)wait_key();
+#endif
+    mouse_init();
+}
 
 /* Execute command */
 
@@ -1604,6 +1692,7 @@ void kernel_main(NeolyxBootInfo *boot_info) {
         
         /* Initial draw - only reached if F2 pressed or not installed */
         splash_hide();   /* the boot manager owns the screen from here */
+        menu_input_polled(1);
         serial_puts("[BOOT] Drawing boot manager...\n");
         draw_boot_manager(selected, in_sidebar);
         cursor_draw();
@@ -1907,7 +1996,7 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                         int compatible_count = count_compatible_disks();
                         if (compatible_count == 0 || !is_disk_compatible(sub_selection)) {
                             /* No compatible disks or selected disk is incompatible - go to Nucleus Disk */
-                            current_view = VIEW_NUCLEUS_DISK;
+                            current_view = BOOT_MENU_TOOLS ? VIEW_NUCLEUS_DISK : VIEW_MAIN;
                             sub_selection = 0;
                             needs_redraw = 1;
                         } else {
@@ -1960,7 +2049,7 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                         serial_puts(menu_main_labels[selected]);
                         serial_puts("\n");
                         
-                        if (selected == 0) { /* Boot NeolyxOS */
+                        if (selected == MAIN_BOOT) {
                             /*
                              * INSTALLATION GATE: NeolyxOS requires installation
                              * No live desktop. No demo shell. Installation is mandatory.
@@ -1984,19 +2073,13 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                                 for (volatile int d = 0; d < 30000000; d++);
                                 
                                 /* Launch installer */
-                                extern int installer_run_wizard(void);
-                                
                                 /* Disable mouse before installer */
                                 mouse_wait_write();
                                 outb(0x64, 0xA7);
                                 mouse_initialized = 0;
                                 serial_puts("[BOOT] Mouse disabled, starting installer...\n");
                                 
-                                installer_run_wizard();
-                                
-                                /* After installation, boot to desktop */
-                                serial_puts("[BOOT] Installation complete, booting...\n");
-                                nx_kernel_start();
+                                install_from_menu();
                                 
                                 draw_boot_manager(selected, in_sidebar);
                                 break;
@@ -2019,28 +2102,32 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             serial_puts("[BOOT] Launching full kernel...\n");
                             
                             /* Launch the full NeolyxOS kernel */
+                            menu_input_polled(0);
                             nx_kernel_start();
+                            menu_input_polled(1);   /* only if the kernel came back */
                             
                             /* If kernel returns, go back to menu */
                             draw_boot_manager(selected, in_sidebar);
                             break;
                         }
                         
-                        if (selected == 1) { /* Boot Options */
+                        if (selected == MAIN_OPTIONS) {
                             current_view = VIEW_BOOT_OPTIONS;
                             sub_selection = 0;
                             needs_redraw = 1;
                             break;
                         }
                         
-                        if (selected == 4) { /* Nucleus Disk */
+#if BOOT_MENU_TOOLS
+                        if (selected == MAIN_DISK) {
                             current_view = VIEW_NUCLEUS_DISK;
                             sub_selection = 0;
                             needs_redraw = 1;
                             break;
                         }
+#endif
                         
-                        if (selected == 2) { /* Install NeolyxOS */
+                        if (selected == MAIN_INSTALL) {
                             /* === QEMU WORKAROUND: Properly shut down mouse before installer === */
                             extern void nx_kernel_start(void);
                             
@@ -2062,20 +2149,14 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             
                             serial_puts("[BOOT] Mouse disabled, starting installer...\n");
                             
-                            extern int installer_run_wizard(void);
-                            installer_run_wizard();
+                            install_from_menu();
                             
-                            /* After installation, re-init mouse and boot */
-                            mouse_init();
-                            serial_puts("[BOOT] Install complete, booting...\n");
-                            nx_kernel_start();
-                            
-                            /* If it returns, go back to menu */
+                            /* Cancelled or failed: back to the menu */
                             draw_boot_manager(selected, in_sidebar);
                             break;
                         }
                         
-                        if (selected == 3) { /* Restore System */
+                        if (selected == MAIN_RESTORE) {
                             fb_clear(COLOR_PURPLE_BG);
                             nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2, "System Restore not available", 24, COLOR_WHITE, fb_width, fb_height);
                             nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 + 30, "Press any key to return...", 20, 0x00808090, fb_width, fb_height);
@@ -2098,7 +2179,7 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                         serial_puts(menu_sidebar_labels[selected]);
                         serial_puts("\n");
                         
-                        if (selected == 0) { /* Exit NeolyxOS */
+                        if (selected == SIDE_EXIT) {
                             fb_clear(COLOR_PURPLE_BG);
                             nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2, "Shutting down...", 24, COLOR_WHITE, fb_width, fb_height);
                             serial_puts("[POWER] Initiating shutdown...\n");
@@ -2113,7 +2194,7 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             goto halt_loop;
                         }
                         
-                        if (selected == 1) { /* UEFI Settings */
+                        if (selected == SIDE_UEFI) {
                             fb_clear(COLOR_PURPLE_BG);
                             nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 - 60, "Rebooting to UEFI Setup...", 24, COLOR_WHITE, fb_width, fb_height);
                             nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 - 20, "After restart, press one of:", 20, COLOR_GRAY, fb_width, fb_height);
@@ -2130,7 +2211,8 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             goto halt_loop;
                         }
                         
-                        if (selected == 2) { /* Terminal */
+#if BOOT_MENU_TOOLS
+                        if (selected == SIDE_TERMINAL) {
                             serial_puts("[BOOT] Launching Terminal Shell...\n");
                             
                             /* Initialize networking subsystem before terminal */
@@ -2147,7 +2229,9 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             /* Launch terminal shell - takes over screen */
                             extern void terminal_shell_run(uint64_t fb_addr, uint32_t width, 
                                                           uint32_t height, uint32_t pitch);
+                            menu_input_polled(0);
                             terminal_shell_run((uint64_t)framebuffer, fb_width, fb_height, fb_pitch);
+                            menu_input_polled(1);
                             
                             /* After terminal exits, redraw boot manager */
                             serial_puts("[BOOT] Terminal exited, returning to boot manager\n");
@@ -2155,71 +2239,32 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             cursor_draw();
                             break;
                         }
+#endif
                         
-                        if (selected == 3) { /* Support/Docs */
+                        if (selected == SIDE_DOCS) {
                             current_view = VIEW_DOCS;
                             sub_selection = 0;
                             needs_redraw = 1;
                             break;
                         }
                         
-                        if (selected == 4) { /* Recovery Shell */
+                        /* NeolyxOS Rescue, alone or with the browser: the
+                         * desktop started in its rescue mode, which runs the
+                         * browser as an ordinary program (docs/RECOVERY.md) */
+                        if (selected == SIDE_RESCUE || selected == SIDE_BROWSER) {
+                            serial_puts("[BOOT] Starting NeolyxOS Rescue...\n");
                             fb_clear(COLOR_PURPLE_BG);
-                            nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2, "Recovery Shell not available", 24, COLOR_WHITE, fb_width, fb_height);
-                            wait_key();
+                            nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2, "Starting NeolyxOS Rescue...", 32, COLOR_WHITE, fb_width, fb_height);
+                            boot_desktop_set_start(selected == SIDE_BROWSER ? BOOT_DESKTOP_RESCUE_BROWSER : BOOT_DESKTOP_RESCUE);
+                            menu_input_polled(0);
+                            nx_kernel_start();
+                            menu_input_polled(1);   /* only if the kernel came back */
+                            boot_desktop_set_start(BOOT_DESKTOP_NORMAL);
                             draw_boot_manager(selected, in_sidebar);
                             break;
                         }
                         
-                        if (selected == 5) { /* Zepra Browser */
-                            serial_puts("[BOOT] Launching Zepra Browser session...\n");
-                            
-                            /* Disable mouse during browser session */
-                            mouse_wait_write();
-                            outb(0x64, 0xA7);  /* Disable auxiliary device (mouse) */
-                            mouse_initialized = 0;
-                            
-                            /* Initialize browser session */
-                            extern void zepra_session_init(BrowserSessionConfig*);
-                            extern BrowserCloseAction zepra_session_start(void);
-                            extern void zepra_session_close(BrowserCloseAction);
-                            extern void zepra_session_draw_launcher(void);
-                            
-                            /* Launch browser - it will use NXRender for UI */
-                            /* When browser closes:
-                             *   0 = CLOSE_ACTION_SHUTDOWN (disconnect + shutdown)
-                             *   1 = CLOSE_ACTION_RELAUNCH (show launcher)
-                             *   2 = CLOSE_ACTION_INSTALL (yield to installer)
-                             */
-                            int close_action = zepra_session_start();
-                            
-                            if (close_action == 0) {
-                                /* Shutdown requested */
-                                serial_puts("[BOOT] Browser requested shutdown\n");
-                                fb_clear(COLOR_PURPLE_BG);
-                                nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2, "Shutting down...", 24, COLOR_WHITE, fb_width, fb_height);
-                                zepra_session_close(0);
-                                goto halt_loop;
-                            } else if (close_action == 2) {
-                                /* Install requested - run installer */
-                                serial_puts("[BOOT] Browser requested install, launching installer...\n");
-                                extern int installer_run_wizard(void);
-                                installer_run_wizard();
-                                nx_kernel_start();
-                            } else {
-                                /* Relaunch - show launcher screen */
-                                serial_puts("[BOOT] Browser closed, showing launcher\n");
-                                zepra_session_draw_launcher();
-                                wait_key();
-                            }
-                            
-                            /* Re-init mouse and redraw */
-                            mouse_init();
-                            draw_boot_manager(selected, in_sidebar);
-                            break;
-                        }
-                        
-                        if (selected == 6) { /* About */
+                        if (selected == SIDE_ABOUT) {
                             current_view = VIEW_ABOUT;
                             needs_redraw = 1;
                             break;

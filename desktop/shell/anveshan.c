@@ -341,7 +341,8 @@ void anveshan_index_apps(void) {
         uint32_t color;
         const char *keywords;
     } builtin_apps[] = {
-        { "Path",         "com.neolyx.path",       0xFFF5C518, "files finder folder browser" },
+        { "Path",         "com.neolyx.path",       0xFFF5C518, "files finder folder" },
+        { "Zepra",        "com.neolyx.zepra",      0xFF3E9CFF, "browser web internet zepra" },
         { "Shell",        "com.neolyx.shell",      0xFF42C5F5, "terminal command console prompt" },
         { "Settings",     "com.neolyx.settings",   0xFF888888, "preferences system config" },
         { "Calculator",   "com.neolyx.calc",       0xFFFF9500, "math calculate" },
@@ -354,7 +355,7 @@ void anveshan_index_apps(void) {
     };
     
     g_app_count = 0;
-    for (int i = 0; i < 10 && g_app_count < MAX_INDEXED_APPS; i++) {
+    for (int i = 0; i < (int)(sizeof(builtin_apps) / sizeof(builtin_apps[0])) && g_app_count < MAX_INDEXED_APPS; i++) {
         anveshan_app_t *app = &g_app_index[g_app_count++];
         av_strcpy(app->name, builtin_apps[i].name, 64);
         av_strcpy(app->bundle_id, builtin_apps[i].bundle_id, 64);

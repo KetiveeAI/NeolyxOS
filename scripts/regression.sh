@@ -17,7 +17,12 @@
 #        - takes a last memory snapshot.
 #   4. scripts/qemu_notes_log_test.sh: note text stays out of the serial log
 #   5. scripts/qemu_settings_test.sh: Settings changes, keeps and survives
-#   6. writes report.md and keeps every log.
+#   6. scripts/qemu_browser_app_test.py: the browser is an ordinary app, and
+#      the F2 boot menu takes the keyboard and starts the desktop
+#   7. scripts/qemu_rescue_test.py: NeolyxOS Rescue from the boot menu
+#   8. scripts/qemu_boot_menu_test.py: nothing behind the boot menu shows or
+#      changes personal files without the password
+#   9. writes report.md and keeps every log.
 #
 # VM profiles (owner decision 2026-11-01: VMs first, low resources matter):
 #   low     1 vCPU, 1 GiB
@@ -252,6 +257,36 @@ log "note text not in the serial log: $notes"
     echo "## Note text stays out of the serial log: $notes"
     echo
     grep -a ' FAIL ' "$OUT/notes-log.log" | sed 's/^/- /'
+    echo
+} >> "$REPORT"
+
+# ---- 6. The browser is an app; the boot menu works ----
+if scripts/qemu_browser_app_test.py --out "$OUT/browser-app" > "$OUT/browser-app.log" 2>&1; then browser=PASS; else browser=FAIL; STATUS=1; fi
+log "browser app and boot menu: $browser"
+{
+    echo "## The browser is an app, and the boot menu works: $browser"
+    echo
+    grep -a ' FAIL ' "$OUT/browser-app.log" | sed 's/^/- /'
+    echo
+} >> "$REPORT"
+
+# ---- 7. NeolyxOS Rescue ----
+if scripts/qemu_rescue_test.py --out "$OUT/rescue" > "$OUT/rescue.log" 2>&1; then rescue=PASS; else rescue=FAIL; STATUS=1; fi
+log "NeolyxOS Rescue: $rescue"
+{
+    echo "## NeolyxOS Rescue: $rescue"
+    echo
+    grep -a ' FAIL ' "$OUT/rescue.log" | sed 's/^/- /'
+    echo
+} >> "$REPORT"
+
+# ---- 8. Boot menu without a password ----
+if scripts/qemu_boot_menu_test.py --out "$OUT/boot-menu" > "$OUT/boot-menu.log" 2>&1; then bmenu=PASS; else bmenu=FAIL; STATUS=1; fi
+log "boot menu without a password: $bmenu"
+{
+    echo "## Boot menu without a password: $bmenu"
+    echo
+    grep -a ' FAIL ' "$OUT/boot-menu.log" | sed 's/^/- /'
     echo
 } >> "$REPORT"
 

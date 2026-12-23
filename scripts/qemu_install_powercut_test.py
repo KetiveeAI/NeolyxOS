@@ -142,12 +142,13 @@ class Volume:
 
 
 class Vm:
-    def __init__(self, image, serial, work):
+    def __init__(self, image, serial, work, extra=()):
         for ovmf in ("/usr/share/ovmf/OVMF.fd", "/usr/share/OVMF/OVMF.fd", "/usr/share/qemu/OVMF.fd"):
             if os.path.exists(ovmf):
                 break
         else:
             stop("OVMF firmware not found")
+        self.image = image
         self.serial, mon = serial, os.path.join(work, "mon.sock")
         open(serial, "wb").close()
         if os.path.exists(mon):
@@ -157,7 +158,7 @@ class Vm:
             ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-bios", ovmf, "-machine", "usb=off",
              "-device", "ahci,id=ahci0", "-drive", drive, "-device", "ide-hd,drive=boot,bus=ahci0.0",
              "-m", "1G", "-smp", "2", "-display", "none", "-serial", "file:" + serial,
-             "-monitor", "unix:%s,server,nowait" % mon, "-no-reboot"],
+             "-monitor", "unix:%s,server,nowait" % mon, "-no-reboot"] + list(extra),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         end = time.time() + 10
         self.mon = socket.socket(socket.AF_UNIX)

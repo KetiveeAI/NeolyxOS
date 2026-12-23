@@ -322,6 +322,8 @@ void nx_kernel_start(void) {
      * process starts. Kernel-internal callers are not affected.
      */
     extern int sip_init(void);
+    extern void sip_set_rescue(void);
+    if (boot_desktop_start_arg()) sip_set_rescue();     /* NeolyxOS Rescue: hide personal files */
     if (sip_init() != 0) {
         serial_puts("[KERNEL] WARNING: System Integrity Protection failed to initialize\n");
     }
@@ -456,7 +458,9 @@ void nx_kernel_start(void) {
              */
             const void *desktop_image = NULL;
             uint64_t desktop_image_size = 0;
-            static const char *const desktop_argv[1] = { "desktop" };
+            /* argv[1]: NeolyxOS Rescue, when it was chosen in the boot menu */
+            const char *desktop_argv[2] = { "desktop", boot_desktop_start_arg() };
+            int desktop_argc = desktop_argv[1] ? 2 : 1;
             int32_t desktop_pid = -1;
             
             /* Seed the kernel CSPRNG before the first user process
@@ -470,7 +474,7 @@ void nx_kernel_start(void) {
                 serial_puts("[KERNEL] Starting desktop process from boot image...\n");
                 desktop_pid = process_spawn_image("desktop", desktop_image,
                                                   desktop_image_size,
-                                                  1, desktop_argv,
+                                                  desktop_argc, desktop_argv,
                                                   PROC_FLAG_SYSTEM | PROC_FLAG_DETACHED);
             }
             if (desktop_pid > 0) {
@@ -478,7 +482,11 @@ void nx_kernel_start(void) {
                 serial_puts("[KERNEL] Desktop service state: RUNNING\n");
                 /* Leave this boot's log on the boot volume for machines
                  * without a serial port (\EFI\NEOLYX\boot.log) */
-                (void)boot_logfile_save("desktop started");
+                if (desktop_argc == 1) {
+                    (void)boot_logfile_save("desktop started");
+                } else {
+                    serial_puts("[KERNEL] NeolyxOS Rescue: the log of the last normal start is kept\n");
+                }
                 /* The desktop owns the screen from here; the boot log stays
                  * in memory for the crash screen. */
                 if (bootlog_mirror_active()) {
@@ -549,11 +557,14 @@ void nx_kernel_start(void) {
         }
         
         if (strcmp(cmd, "help") == 0) {
-            serial_puts("Commands: help, info, exec <file>, exit\n");
+            serial_puts("Commands: help, info, restart, exit\n");
         } else if (strcmp(cmd, "info") == 0) {
             serial_puts("NeolyxOS Kernel v1.0.0 (serial fallback)\n");
-        } else if (strncmp(cmd, "exec ", 5) == 0) {
-            process_exec(cmd + 5, NULL, NULL);
+        } else if (strcmp(cmd, "restart") == 0) {
+            /* No command here starts programs or opens files: nobody has
+             * signed in (docs/kernel/proposals/boot-menu-password.md) */
+            extern void acpi_power_reset(void);
+            acpi_power_reset();
         } else if (strcmp(cmd, "exit") == 0) {
             serial_puts("Shutting down...\n");
             runtime_cleanup();

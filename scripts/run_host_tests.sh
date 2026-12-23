@@ -69,13 +69,13 @@ run_test() {
 }
 
 KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_remove_test bootlog_test cursor_image_test dock_owner_test elf2pe_test
-       fat_alloc_test fat_powercut_test fat_truncate_test fetch_client_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test
+       fat_alloc_test fat_powercut_test fat_truncate_test fetch_client_test install_confirm_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test
        mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test
        nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxcatalogue_test nxconfig_test nxefi_headers_test nxefi_lib_test
        nxfetch_test nxfiles_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
        nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test nxsh_parse_test nxstore_test nxterm_test nxui_cursor_test nxvideo_avi_test
        nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_high_test pmm_test
-       power_flow_test sched_queue_test settings_check_test sip_test store_model_test store_powercut_test store_view_test virtio_proto_test)
+       power_flow_test rescue_flow_test sched_queue_test settings_check_test sip_test store_model_test store_powercut_test store_view_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -235,6 +235,8 @@ run_test lock_flow_test -- -std=gnu11 -O2 -Wall -Wextra -Idesktop/include -Ilib/
     tests/host/lock_flow_test.c desktop/shell/lock_flow.c desktop/lib/nxaccount.c desktop/lib/nxpassword.c \
     lib/nxcrypto/src/util.c lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/hash.c \
     lib/nxcrypto/src/hmac.c lib/nxcrypto/src/pbkdf2.c
+run_test rescue_flow_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
+    tests/host/rescue_flow_test.c desktop/shell/rescue_flow.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxsec_test.c desktop/lib/nxpolicy.c desktop/lib/nxpassword.c
 run_test app_drawer_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -293,6 +295,8 @@ run_test pmm_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include
 # RAM above 4 GB: the PMM ranges and the page tables built from them (D7)
 run_test pmm_high_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include -no-pie \
     -Wl,--defsym=_kernel_end=0x200000 tests/host/pmm_high_test.c
+run_test install_confirm_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
+    tests/host/install_confirm_test.c kernel/src/core/install_confirm.c
 run_test sip_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sip_test.c
 run_test sched_queue_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sched_queue_test.c
 run_test virtio_proto_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \

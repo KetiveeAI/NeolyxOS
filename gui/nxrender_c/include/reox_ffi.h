@@ -54,6 +54,11 @@ int reox_window_get_height(reox_window_t win);
 bool reox_window_is_visible(reox_window_t win);
 bool reox_window_is_focused(reox_window_t win);
 void reox_window_set_root(reox_window_t win, reox_widget_t widget);
+/* Detach and return the window's root widget (NULL when it has none). The
+ * widget is not freed: it belongs to the caller again. */
+reox_widget_t reox_window_take_root(reox_window_t win);
+/* Lay the root widget out again after its tree changed, and redraw. */
+void reox_window_relayout(reox_window_t win);
 void reox_window_set_background(reox_window_t win, reox_color_t color);
 
 /* Button widget - maps to controls.reox */
@@ -100,6 +105,22 @@ reox_widget_t reox_vstack(int gap);
 reox_widget_t reox_grid(int cols, int gap);
 void reox_grid_set_cell_size(reox_widget_t grid, int cell_w, int cell_h);
 void reox_container_add(reox_widget_t container, reox_widget_t child);
+/* Put `child` (which has no parent) at position `index` of the container's
+ * children, 0..count. Returns 0, or -1 (logged) with nothing changed. */
+int reox_container_insert(reox_widget_t container, reox_widget_t child, int index);
+/* Take `child` out of `container`. The child and everything in it stay
+ * alive and belong to the caller again. Returns 0, or -1 (logged). */
+int reox_container_remove(reox_widget_t container, reox_widget_t child);
+/*
+ * Free a widget and everything in it. The widget must have no parent and
+ * must not be the root of a window (take it with reox_window_take_root
+ * first); the caller checks the second. Only trees made of vstack, hstack,
+ * grid, label and button are accepted. `on_free` (may be NULL) is called
+ * for every widget just before it is freed, children before their parent.
+ * Must not be called while an event is being dispatched to the tree.
+ * Returns 0, or -1 (logged) with nothing freed.
+ */
+int reox_widget_destroy(reox_widget_t widget, void (*on_free)(reox_widget_t widget, void* ctx), void* ctx);
 void reox_widget_set_background(reox_widget_t widget, reox_color_t color);
 
 /* Application lifecycle */

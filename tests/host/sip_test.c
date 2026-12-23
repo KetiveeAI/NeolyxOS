@@ -148,6 +148,34 @@ static void test_recovery(void) {
     CHECK(!allowed(AS_USER, "/System/Security/accounts.nlc", SIP_OP_READ));
 }
 
+static void test_rescue(void) {
+    printf("[NeolyxOS Rescue]\n");
+    static const char *const hidden[] = {
+        "/Users", "/Users/ana", "/Users/ana/Documents/Notes/a.txt", "/users/ANA/x", "/home", "/home/ana/x",
+        "/tmp/../Users/ana/x", "//Users//ana"
+    };
+    static const int ops[] = { SIP_OP_READ, SIP_OP_WRITE, SIP_OP_CREATE, SIP_OP_MKDIR, SIP_OP_DELETE, SIP_OP_RENAME };
+    /* A normal start: the user's own files are the user's programs' */
+    CHECK(allowed(AS_USER, "/Users/ana/Documents/Notes/a.txt", SIP_OP_READ));
+    CHECK(allowed(AS_USER, "/Users/ana/x", SIP_OP_CREATE));
+
+    /* Also when failed starts have put boot_guard into recovery mode */
+    for (int mode = 0; mode <= BOOT_MODE_RECOVERY; mode += BOOT_MODE_RECOVERY) {
+        g_boot_mode = mode;
+        sip_set_rescue();
+        sip_init();
+        CHECK(sip_disable() != 0 && sip_is_enabled() == SIP_ENABLED);
+        for (unsigned i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++) {
+            for (unsigned k = 0; k < sizeof(ops) / sizeof(ops[0]); k++) CHECK(!allowed(AS_USER, hidden[i], ops[k]));
+            CHECK(allowed(AS_SYSTEM, hidden[i], SIP_OP_READ));
+        }
+        CHECK(!allowed(AS_USER, "/System/Security/accounts.nlc", SIP_OP_READ));
+        CHECK(allowed(AS_USER, "/tmp/zepra/profile", SIP_OP_CREATE) && allowed(AS_USER, "/tmp/zepra/profile", SIP_OP_READ));
+        CHECK(allowed(AS_USER, "/System/Fonts/NXSans.ttf", SIP_OP_READ) && allowed(AS_USER, "/apps/Zepra", SIP_OP_READ));
+        CHECK(allowed(AS_USER, "/UsersOther/x", SIP_OP_READ));
+    }
+}
+
 int main(void) {
     g_boot_mode = 0;
     sip_init();
@@ -155,6 +183,7 @@ int main(void) {
     test_reads_elsewhere();
     test_refusals_logged();
     test_recovery();
+    test_rescue();          /* last: it stays on */
     printf("%d checks, %d failed\n", g_checks, g_failed);
     printf("RESULT: %s\n", g_failed ? "FAIL" : "PASS");
     return g_failed ? 1 : 0;
