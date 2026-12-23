@@ -35,15 +35,15 @@ decision), **Unknown** (not verified).
 | 13 | Apps cannot read or draw over the whole screen or take global input | Met on c358312 with standard VGA | #96, #101 and #103. sectest: every such call is refused for an ordinary app, `cursor.set` included. Not run on virtio-gpu since the merge with #103 | S1 |
 | 14 | The regression passes again after those pull requests are merged | Met on c358312 | `report/2026-12-22-regression-c358312.md`: #95 to #103 and #106 are covered. #105 and #107 were merged during the run and do not change the kernel or the desktop. It has to run again on the RC1 commit | S10 |
 | 15 | A power cut while a file is being written cannot damage other files | Met in QEMU once #115 is merged | Ops #608, reproduced and fixed on FAT: `fat_powercut_test` failed before and passes now for writes, resizes, renames and moves, cut at every disk write. `scripts/qemu_install_powercut_test.py`: 5 of 5 cut points. Not tried on real hardware | S9 |
-| 16 | The image contains a loader built from the RC1 source | Open | `boot/` does not build on this machine (section 3). The committed `BOOTX64.EFI` dates from 2026-11-01 and `boot/main.c` changed on 2026-11-30 (#74), so locally built images carry an older loader. CI builds it from source on Ubuntu 24.04, but its image leaves out `cxxhello` | S9, S10 |
+| 16 | The image contains a loader built from the RC1 source | Met once the D8 pull requests are merged | `build_all.sh` now builds the loader on this machine and stops if that fails; it uses the committed `BOOTX64.EFI` only without GCC. Checked 2026-12-23: the loader in the image is the file built from source, byte for byte. Check it again on the RC1 commit | S9, S10 |
 | 17 | Nothing in the image or the public repository breaks a font or software licence | Owner | See decisions 8 and 9 | Owner |
 | 18 | The app signing key has a backup | Owner | Ops #218, overdue since 2026-12-16: one copy exists. If it is lost, no app update can be signed with the key the image trusts | Owner |
 | 19 | RC1 is tagged, with the image, its SHA-256 and release notes | Open | No git tag, GitHub release or written release procedure exists | S10 |
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
-| 21 | The store client and Store app work | Open | Design approved 2026-12-23 (decision 11). Built in six stacked pull requests, all up for review (#122, #123, #125, #127 and the two after them); tested with throwaway keys and a local server. Then the owner opens the store: `docs/beta/store-setup.md` | S7 |
-| 22 | Settings runs as its own process | Open | Still inside the desktop process on `main` | S2 |
+| 21 | The store client and Store app work | PR open | Design approved 2026-12-23 (decision 11). Built in six stacked pull requests, all up for review (#122, #123, #125, #127 and the two after them); tested with throwaway keys and a local server. Then the owner opens the store: `docs/beta/store-setup.md` | S7 |
+| 22 | Settings runs as its own process | PR open | `/apps/Settings`, asks the desktop for each change (`docs/desktop/proposals/settings-process.md`); `scripts/qemu_settings_test.sh`, `settings_check_test` | S2 |
 | 23 | RAM above 4 GB is safe to use | Open | Not started; D7 approved 2026-12-22, Option A | S9 |
-| 24 | The loader builds without gnu-efi | Open | `boot/Makefile` still links gnu-efi; D8 approved 2026-12-22, not started | S9 |
+| 24 | The loader builds without gnu-efi | Met in QEMU once the D8 pull requests are merged | Own headers, library and `tools/elf2pe`; `make -C boot check` finds no third-party code and two builds are identical. Boots to the desktop on q35 and pc, with and without `diagnose.flg`, with the same text as the gnu-efi build except two memory addresses the firmware chooses. Not tried on real hardware | S9 |
 
 ## 2. Owner decisions still open
 
@@ -52,7 +52,7 @@ decision), **Unknown** (not verified).
 | 1 | Milestone dates and scope: **decided 2026-12-22**, option B in `docs/beta/workstreams.md` (freeze 2027-01-31, RC1 2027-02-14, RC2 2027-02-21, beta 2027-02-25) | Nothing now | Answered |
 | 2 | Display security: **decided 2026-12-22** for Part A, cursor shapes and text clipboard; translucent windows wait until after the beta. #96 and #101 are merged | Nothing now | Answered |
 | 3 | D7: RAM above 4 GB: **decided 2026-12-22**, Option A (`docs/kernel/proposals/beta-memory-layout.md`) | Nothing now; the work is item 23. Until then the page allocator can hand out memory the kernel has not mapped, and the kernel then stops | Answered |
-| 4 | D8: loader without gnu-efi: **decided 2026-12-22**, as proposed (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | Nothing now; the work is item 24 | Answered |
+| 4 | D8: loader without gnu-efi: **decided 2026-12-22**, as proposed (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | Nothing now; built, see item 24 | Answered |
 | 5 | USB keyboard, mouse and boot stick (S8, paused; due about 2026-12-01) | Use on PCs without PS/2 input, and starting from a stick with a working disk | The beta is for VMs only |
 | 6 | Who may read files under `/System` (SIP read policy, ops #184) | Today any app can read them, except `/System/Security` | The beta ships that way and must say so |
 | 7 | Where the signing key backup goes (ops #218) | Item 18 | The key stays a single copy |
@@ -82,15 +82,11 @@ decision), **Unknown** (not verified).
   Wi-Fi (`setup_pages.c:772`), and Files opens `/Users` instead of the user's
   own folders (`Path.app/main.c:472`).
 - **Secure Boot must be off**: the loader is not signed.
-- **The loader does not build on this machine.** With binutils 2.46, `objcopy`
-  stops with "file format not recognized" and `build_all.sh` falls back to
-  the committed `boot/BOOTX64.EFI`. A failed `make` in `boot/` deletes that
-  file: afterwards always run `git checkout -- boot/BOOTX64.EFI`.
 
 ## 4. How to check a candidate
 
-1. `./build_all.sh --werror && ./rebuild_image.sh`, then make sure the loader
-   came from source (item 16).
+1. `./build_all.sh --werror && ./rebuild_image.sh`, then
+   `make -C boot check` (item 16).
 2. `scripts/regression.sh` (profiles `low` and `normal`).
 3. `scripts/qemu_setup_test.sh`, `scripts/qemu_power_test.sh` and
    `scripts/qemu_install_powercut_test.py`.

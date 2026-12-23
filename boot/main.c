@@ -11,8 +11,7 @@
  * Copyright (c) 2025 KetiveeAI
  */
 
-#include <efi.h>
-#include <efilib.h>
+#include <nxefi/nxefi.h>
 #include "graphics.h"
 #include "boot_menu.h"
 
@@ -115,7 +114,7 @@ static void update_progress(CHAR16 *message, UINT32 percent) {
         graphics_draw_progress_bar(bar_x, bar_y, 300, 16, percent,
                                    COLOR_DARK_GRAY, COLOR_NEOLYX_CYAN);
     }
-    Print(L"    [%3d%%] %s\n", percent, message);
+    nx_print(L"    [%3d%%] %s\n", percent, message);
 }
 
 static void show_error(CHAR16 *error) {
@@ -124,15 +123,15 @@ static void show_error(CHAR16 *error) {
         UINT32 height = graphics_get_height();
         graphics_fill_rect((width - 400) / 2, (height / 2) + 150, 400, 30, COLOR_RED);
     }
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_LIGHTRED);
-    Print(L"\n    ✗ ERROR: %s\n", error);
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_WHITE);
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_LIGHTRED);
+    nx_print(L"\n    ✗ ERROR: %s\n", error);
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_WHITE);
 }
 
 static void show_fatal_error(CHAR16 *error, EFI_STATUS status) {
     show_error(error);
-    Print(L"    Status code: 0x%lx\n", status);
-    Print(L"\n    System cannot continue. Please restart.\n");
+    nx_print(L"    Status code: 0x%lx\n", status);
+    nx_print(L"\n    System cannot continue. Please restart.\n");
     while (1) { __asm__ volatile("hlt"); }
 }
 
@@ -205,14 +204,12 @@ static EFI_STATUS load_elf_segments(void *buffer, UINTN size, Elf64_Ehdr *elf) {
         UINTN pages = (phdr[i].p_memsz + 4095) / 4096;
         EFI_PHYSICAL_ADDRESS segment_addr = phdr[i].p_vaddr;
         
-        status = uefi_call_wrapper(gNeoBS->AllocatePages, 4,
-            AllocateAddress, EfiLoaderData, pages, &segment_addr);
+        status = gNeoBS->AllocatePages(AllocateAddress, EfiLoaderData, pages, &segment_addr);
         
         if (EFI_ERROR(status)) {
             /* Try any address if specific fails */
             segment_addr = 0;
-            status = uefi_call_wrapper(gNeoBS->AllocatePages, 4,
-                AllocateAnyPages, EfiLoaderData, pages, &segment_addr);
+            status = gNeoBS->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &segment_addr);
             if (EFI_ERROR(status)) {
                 show_error(L"Failed to allocate memory for kernel segment");
                 return status;
@@ -221,15 +218,15 @@ static EFI_STATUS load_elf_segments(void *buffer, UINTN size, Elf64_Ehdr *elf) {
         
         /* Copy segment data */
         if (phdr[i].p_filesz > 0) {
-            CopyMem((void*)segment_addr, 
+            nx_memcpy((void*)segment_addr, 
                    (UINT8*)buffer + phdr[i].p_offset, 
                    phdr[i].p_filesz);
         }
         
         /* Zero remaining memory */
         if (phdr[i].p_memsz > phdr[i].p_filesz) {
-            SetMem((void*)(segment_addr + phdr[i].p_filesz),
-                  phdr[i].p_memsz - phdr[i].p_filesz, 0);
+            nx_memset((void*)(segment_addr + phdr[i].p_filesz), 0,
+                  phdr[i].p_memsz - phdr[i].p_filesz);
         }
     }
     
@@ -239,14 +236,14 @@ static EFI_STATUS load_elf_segments(void *buffer, UINTN size, Elf64_Ehdr *elf) {
 /* ============ ACPI Discovery ============ */
 
 static UINT64 find_acpi_rsdp(void) {
-    EFI_GUID acpi20_guid = ACPI_20_TABLE_GUID;
-    EFI_GUID acpi10_guid = ACPI_TABLE_GUID;
+    EFI_GUID acpi20_guid = EFI_ACPI_20_TABLE_GUID;
+    EFI_GUID acpi10_guid = ACPI_10_TABLE_GUID;
     
     for (UINTN i = 0; i < gNeoST->NumberOfTableEntries; i++) {
         EFI_CONFIGURATION_TABLE *table = &gNeoST->ConfigurationTable[i];
         
         /* Prefer ACPI 2.0+ */
-        if (CompareMem(&table->VendorGuid, &acpi20_guid, sizeof(EFI_GUID)) == 0) {
+        if (nx_memcmp(&table->VendorGuid, &acpi20_guid, sizeof(EFI_GUID)) == 0) {
             return (UINT64)table->VendorTable;
         }
     }
@@ -254,7 +251,7 @@ static UINT64 find_acpi_rsdp(void) {
     /* Fallback to ACPI 1.0 */
     for (UINTN i = 0; i < gNeoST->NumberOfTableEntries; i++) {
         EFI_CONFIGURATION_TABLE *table = &gNeoST->ConfigurationTable[i];
-        if (CompareMem(&table->VendorGuid, &acpi10_guid, sizeof(EFI_GUID)) == 0) {
+        if (nx_memcmp(&table->VendorGuid, &acpi10_guid, sizeof(EFI_GUID)) == 0) {
             return (UINT64)table->VendorTable;
         }
     }
@@ -269,40 +266,38 @@ static UINT64 find_acpi_rsdp(void) {
 
 static BOOLEAN check_installed_marker(void) {
     EFI_STATUS status;
-    EFI_LOADED_IMAGE *loaded_image;
+    EFI_LOADED_IMAGE_PROTOCOL *loaded_image;
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs;
-    EFI_FILE *root, *marker_file;
+    EFI_FILE_PROTOCOL *root, *marker_file;
     
     /* Get protocols */
-    status = uefi_call_wrapper(gNeoBS->HandleProtocol, 3,
-        gNeoImageHandle, &gEfiLoadedImageProtocolGuid, (VOID**)&loaded_image);
+    status = gNeoBS->HandleProtocol(gNeoImageHandle, &nx_guid_loaded_image, (VOID**)&loaded_image);
     if (EFI_ERROR(status)) {
         return FALSE;
     }
     
-    status = uefi_call_wrapper(gNeoBS->HandleProtocol, 3,
-        loaded_image->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID**)&fs);
+    status = gNeoBS->HandleProtocol(loaded_image->DeviceHandle, &nx_guid_simple_file_system, (VOID**)&fs);
     if (EFI_ERROR(status)) {
         return FALSE;
     }
     
-    status = uefi_call_wrapper(fs->OpenVolume, 2, fs, &root);
+    status = fs->OpenVolume(fs, &root);
     if (EFI_ERROR(status)) {
         return FALSE;
     }
     
     /* Try to open the marker file */
-    status = uefi_call_wrapper(root->Open, 5, root, &marker_file,
+    status = root->Open(root, &marker_file,
         L"\\EFI\\BOOT\\neolyx.installed", EFI_FILE_MODE_READ, 0);
     
     if (!EFI_ERROR(status)) {
         /* File exists - OS is installed */
-        uefi_call_wrapper(marker_file->Close, 1, marker_file);
-        uefi_call_wrapper(root->Close, 1, root);
+        marker_file->Close(marker_file);
+        root->Close(root);
         return TRUE;
     }
     
-    uefi_call_wrapper(root->Close, 1, root);
+    root->Close(root);
     return FALSE;
 }
 
@@ -310,28 +305,26 @@ static BOOLEAN check_installed_marker(void) {
 
 static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
     EFI_STATUS status;
-    EFI_LOADED_IMAGE *loaded_image;
+    EFI_LOADED_IMAGE_PROTOCOL *loaded_image;
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs;
-    EFI_FILE *root, *kernel_file;
+    EFI_FILE_PROTOCOL *root, *kernel_file;
     
     update_progress(L"Initializing filesystem...", 15);
     
     /* Get protocols */
-    status = uefi_call_wrapper(gNeoBS->HandleProtocol, 3,
-        gNeoImageHandle, &gEfiLoadedImageProtocolGuid, (VOID**)&loaded_image);
+    status = gNeoBS->HandleProtocol(gNeoImageHandle, &nx_guid_loaded_image, (VOID**)&loaded_image);
     if (EFI_ERROR(status)) {
         show_error(L"Failed to get Loaded Image Protocol");
         return status;
     }
     
-    status = uefi_call_wrapper(gNeoBS->HandleProtocol, 3,
-        loaded_image->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID**)&fs);
+    status = gNeoBS->HandleProtocol(loaded_image->DeviceHandle, &nx_guid_simple_file_system, (VOID**)&fs);
     if (EFI_ERROR(status)) {
         show_error(L"Failed to get File System Protocol");
         return status;
     }
     
-    status = uefi_call_wrapper(fs->OpenVolume, 2, fs, &root);
+    status = fs->OpenVolume(fs, &root);
     if (EFI_ERROR(status)) {
         show_error(L"Failed to open root volume");
         return status;
@@ -350,10 +343,10 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
     
     kernel_file = NULL;
     for (int i = 0; kernel_paths[i]; i++) {
-        status = uefi_call_wrapper(root->Open, 5, root, &kernel_file,
+        status = root->Open(root, &kernel_file,
             kernel_paths[i], EFI_FILE_MODE_READ, 0);
         if (!EFI_ERROR(status)) {
-            Print(L"    Found: %s\n", kernel_paths[i]);
+            nx_print(L"    Found: %s\n", kernel_paths[i]);
             break;
         }
         kernel_file = NULL;
@@ -361,8 +354,8 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
     
     if (!kernel_file) {
         show_error(L"Kernel not found!");
-        Print(L"\n    Expected at: \\EFI\\BOOT\\kernel.bin\n");
-        uefi_call_wrapper(root->Close, 1, root);
+        nx_print(L"\n    Expected at: \\EFI\\BOOT\\kernel.bin\n");
+        root->Close(root);
         return EFI_NOT_FOUND;
     }
     
@@ -371,12 +364,11 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
     /* Get file size */
     UINT8 info_buffer[512];
     UINTN info_size = sizeof(info_buffer);
-    status = uefi_call_wrapper(kernel_file->GetInfo, 4,
-        kernel_file, &gEfiFileInfoGuid, &info_size, info_buffer);
+    status = kernel_file->GetInfo(kernel_file, &nx_guid_file_info, &info_size, info_buffer);
     if (EFI_ERROR(status)) {
         show_error(L"Failed to get kernel file info");
-        uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
-        uefi_call_wrapper(root->Close, 1, root);
+        kernel_file->Close(kernel_file);
+        root->Close(root);
         return status;
     }
     
@@ -385,12 +377,12 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
     
     if (kernel_size == 0 || kernel_size > 64 * 1024 * 1024) {
         show_error(L"Invalid kernel size");
-        uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
-        uefi_call_wrapper(root->Close, 1, root);
+        kernel_file->Close(kernel_file);
+        root->Close(root);
         return EFI_COMPROMISED_DATA;
     }
     
-    Print(L"    Kernel size: %lu bytes\n", kernel_size);
+    nx_print(L"    Kernel size: %lu bytes\n", kernel_size);
     *kernel_size_out = kernel_size;
     
     update_progress(L"Allocating kernel memory...", 45);
@@ -409,28 +401,25 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
     UINTN raw_pages = (0x1000000 - 0x100000) / 4096;
     BOOLEAN raw_reserved = FALSE;
     if (kernel_size <= raw_pages * 4096) {
-        status = uefi_call_wrapper(gNeoBS->AllocatePages, 4,
-            AllocateAddress, EfiLoaderData, raw_pages, &raw_addr);
+        status = gNeoBS->AllocatePages(AllocateAddress, EfiLoaderData, raw_pages, &raw_addr);
         if (!EFI_ERROR(status)) raw_reserved = TRUE;
     }
     if (!raw_reserved) {
         raw_addr = 0x100000;
         raw_pages = (kernel_size + 4095) / 4096;
-        status = uefi_call_wrapper(gNeoBS->AllocatePages, 4,
-            AllocateAddress, EfiLoaderData, raw_pages, &raw_addr);
+        status = gNeoBS->AllocatePages(AllocateAddress, EfiLoaderData, raw_pages, &raw_addr);
         if (!EFI_ERROR(status)) raw_reserved = TRUE;
     }
-    if (!raw_reserved) Print(L"    Note: 1MB window busy; trying after read\n");
+    if (!raw_reserved) nx_print(L"    Note: 1MB window busy; trying after read\n");
     
     /* Allocate kernel buffer */
     VOID *kernel_buffer;
-    status = uefi_call_wrapper(gNeoBS->AllocatePool, 3,
-        EfiLoaderData, kernel_size, &kernel_buffer);
+    status = gNeoBS->AllocatePool(EfiLoaderData, kernel_size, &kernel_buffer);
     if (EFI_ERROR(status)) {
         show_error(L"Failed to allocate kernel memory");
-        if (raw_reserved) uefi_call_wrapper(gNeoBS->FreePages, 2, raw_addr, raw_pages);
-        uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
-        uefi_call_wrapper(root->Close, 1, root);
+        if (raw_reserved) gNeoBS->FreePages(raw_addr, raw_pages);
+        kernel_file->Close(kernel_file);
+        root->Close(root);
         return status;
     }
     
@@ -438,16 +427,15 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
     
     /* Read kernel */
     UINTN read_size = kernel_size;
-    status = uefi_call_wrapper(kernel_file->Read, 3,
-        kernel_file, &read_size, kernel_buffer);
+    status = kernel_file->Read(kernel_file, &read_size, kernel_buffer);
     
-    uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
-    uefi_call_wrapper(root->Close, 1, root);
+    kernel_file->Close(kernel_file);
+    root->Close(root);
     
     if (EFI_ERROR(status) || read_size != kernel_size) {
         show_error(L"Failed to read kernel file");
-        uefi_call_wrapper(gNeoBS->FreePool, 1, kernel_buffer);
-        if (raw_reserved) uefi_call_wrapper(gNeoBS->FreePages, 2, raw_addr, raw_pages);
+        gNeoBS->FreePool(kernel_buffer);
+        if (raw_reserved) gNeoBS->FreePages(raw_addr, raw_pages);
         return EFI_DEVICE_ERROR;
     }
     
@@ -459,14 +447,14 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
     if (*magic == ELF_MAGIC) {
         /* ELF kernel: segments are placed by their headers instead */
         if (raw_reserved) {
-            uefi_call_wrapper(gNeoBS->FreePages, 2, raw_addr, raw_pages);
+            gNeoBS->FreePages(raw_addr, raw_pages);
             raw_reserved = FALSE;
         }
         Elf64_Ehdr *elf;
         status = validate_elf(kernel_buffer, kernel_size, &elf);
         if (EFI_ERROR(status)) {
             show_error(L"Invalid or unsupported ELF format");
-            uefi_call_wrapper(gNeoBS->FreePool, 1, kernel_buffer);
+            gNeoBS->FreePool(kernel_buffer);
             return status;
         }
         
@@ -474,14 +462,14 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
         
         status = load_elf_segments(kernel_buffer, kernel_size, elf);
         if (EFI_ERROR(status)) {
-            uefi_call_wrapper(gNeoBS->FreePool, 1, kernel_buffer);
+            gNeoBS->FreePool(kernel_buffer);
             return status;
         }
         
         *entry_point = elf->e_entry;
         gBootInfo.kernel_physical_base = 0x100000;
         
-        Print(L"    ELF entry point: 0x%lx\n", *entry_point);
+        nx_print(L"    ELF entry point: 0x%lx\n", *entry_point);
     } else {
         /* Raw binary - load at 1MB */
         update_progress(L"Loading raw binary...", 75);
@@ -491,24 +479,23 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
         
         status = EFI_SUCCESS;
         if (!raw_reserved) {
-            status = uefi_call_wrapper(gNeoBS->AllocatePages, 4,
-                AllocateAddress, EfiLoaderData, pages, &load_addr);
+            status = gNeoBS->AllocatePages(AllocateAddress, EfiLoaderData, pages, &load_addr);
         }
         if (EFI_ERROR(status)) {
             show_error(L"Failed to allocate memory at 1MB");
-            uefi_call_wrapper(gNeoBS->FreePool, 1, kernel_buffer);
+            gNeoBS->FreePool(kernel_buffer);
             return status;
         }
         
-        CopyMem((void*)0x100000, kernel_buffer, kernel_size);
+        nx_memcpy((void*)0x100000, kernel_buffer, kernel_size);
         *entry_point = 0x100000;
         gBootInfo.kernel_physical_base = 0x100000;
         
-        Print(L"    Raw binary at: 0x100000\n");
+        nx_print(L"    Raw binary at: 0x100000\n");
     }
     
     gBootInfo.kernel_size = kernel_size;
-    uefi_call_wrapper(gNeoBS->FreePool, 1, kernel_buffer);
+    gNeoBS->FreePool(kernel_buffer);
     
     return EFI_SUCCESS;
 }
@@ -532,76 +519,72 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINTN *kernel_size_out) {
 
 static EFI_STATUS load_desktop(void) {
     EFI_STATUS status;
-    EFI_LOADED_IMAGE *loaded_image;
+    EFI_LOADED_IMAGE_PROTOCOL *loaded_image;
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs;
-    EFI_FILE *root, *file = NULL;
+    EFI_FILE_PROTOCOL *root, *file = NULL;
     
     gBootInfo.reserved[1] = 0;
     gBootInfo.reserved[2] = 0;
     gBootInfo.reserved[3] = 0;
     
-    status = uefi_call_wrapper(gNeoBS->HandleProtocol, 3,
-        gNeoImageHandle, &gEfiLoadedImageProtocolGuid, (VOID**)&loaded_image);
+    status = gNeoBS->HandleProtocol(gNeoImageHandle, &nx_guid_loaded_image, (VOID**)&loaded_image);
     if (EFI_ERROR(status)) return status;
-    status = uefi_call_wrapper(gNeoBS->HandleProtocol, 3,
-        loaded_image->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID**)&fs);
+    status = gNeoBS->HandleProtocol(loaded_image->DeviceHandle, &nx_guid_simple_file_system, (VOID**)&fs);
     if (EFI_ERROR(status)) return status;
-    status = uefi_call_wrapper(fs->OpenVolume, 2, fs, &root);
+    status = fs->OpenVolume(fs, &root);
     if (EFI_ERROR(status)) return status;
     
-    status = uefi_call_wrapper(root->Open, 5, root, &file,
+    status = root->Open(root, &file,
         L"\\EFI\\BOOT\\desktop.elf", EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status)) {
-        Print(L"    WARNING: \\EFI\\BOOT\\desktop.elf not found\n");
-        uefi_call_wrapper(root->Close, 1, root);
+        nx_print(L"    WARNING: \\EFI\\BOOT\\desktop.elf not found\n");
+        root->Close(root);
         return EFI_NOT_FOUND;
     }
     
     UINT8 info_buffer[512];
     UINTN info_size = sizeof(info_buffer);
-    status = uefi_call_wrapper(file->GetInfo, 4,
-        file, &gEfiFileInfoGuid, &info_size, info_buffer);
+    status = file->GetInfo(file, &nx_guid_file_info, &info_size, info_buffer);
     UINT64 size = EFI_ERROR(status) ? 0 : ((EFI_FILE_INFO*)info_buffer)->FileSize;
     if (size < 64 || size > NEOLYX_DESKTOP_MAX_SIZE) {
-        Print(L"    WARNING: desktop.elf has invalid size %lu\n", size);
-        uefi_call_wrapper(file->Close, 1, file);
-        uefi_call_wrapper(root->Close, 1, root);
+        nx_print(L"    WARNING: desktop.elf has invalid size %lu\n", size);
+        file->Close(file);
+        root->Close(root);
         return EFI_COMPROMISED_DATA;
     }
     
     /* Below 4 GB: the kernel reads it through its 0-4 GB identity map */
     UINTN pages = (size + 4095) / 4096;
     EFI_PHYSICAL_ADDRESS addr = 0xFFFFFFFFULL;
-    status = uefi_call_wrapper(gNeoBS->AllocatePages, 4,
-        AllocateMaxAddress, EfiLoaderData, pages, &addr);
+    status = gNeoBS->AllocatePages(AllocateMaxAddress, EfiLoaderData, pages, &addr);
     if (EFI_ERROR(status)) {
-        Print(L"    WARNING: no memory for desktop.elf\n");
-        uefi_call_wrapper(file->Close, 1, file);
-        uefi_call_wrapper(root->Close, 1, root);
+        nx_print(L"    WARNING: no memory for desktop.elf\n");
+        file->Close(file);
+        root->Close(root);
         return status;
     }
     if (addr < NEOLYX_USER_WINDOW_END && addr + pages * 4096 > NEOLYX_USER_WINDOW_BASE) {
-        Print(L"    WARNING: desktop.elf landed in the user window (0x%lx)\n", addr);
-        uefi_call_wrapper(gNeoBS->FreePages, 2, addr, pages);
-        uefi_call_wrapper(file->Close, 1, file);
-        uefi_call_wrapper(root->Close, 1, root);
+        nx_print(L"    WARNING: desktop.elf landed in the user window (0x%lx)\n", addr);
+        gNeoBS->FreePages(addr, pages);
+        file->Close(file);
+        root->Close(root);
         return EFI_OUT_OF_RESOURCES;
     }
     
     UINTN read_size = size;
-    status = uefi_call_wrapper(file->Read, 3, file, &read_size, (VOID*)addr);
-    uefi_call_wrapper(file->Close, 1, file);
-    uefi_call_wrapper(root->Close, 1, root);
+    status = file->Read(file, &read_size, (VOID*)addr);
+    file->Close(file);
+    root->Close(root);
     if (EFI_ERROR(status) || read_size != size || *(UINT32*)addr != ELF_MAGIC) {
-        Print(L"    WARNING: desktop.elf could not be read or is not an ELF\n");
-        uefi_call_wrapper(gNeoBS->FreePages, 2, addr, pages);
+        nx_print(L"    WARNING: desktop.elf could not be read or is not an ELF\n");
+        gNeoBS->FreePages(addr, pages);
         return EFI_ERROR(status) ? status : EFI_COMPROMISED_DATA;
     }
     
     gBootInfo.reserved[1] = addr;
     gBootInfo.reserved[2] = size;
     gBootInfo.reserved[3] = NEOLYX_DESKTOP_MAGIC;
-    Print(L"    Desktop: %lu bytes at 0x%lx\n", size, addr);
+    nx_print(L"    Desktop: %lu bytes at 0x%lx\n", size, addr);
     return EFI_SUCCESS;
 }
 
@@ -642,26 +625,24 @@ static UINT64 gFreeFrom1MB = 0;
 static BOOLEAN gFreeFrom1MBMeasured = FALSE;
 
 static BOOLEAN boot_volume_has_file(CHAR16 *path) {
-    EFI_LOADED_IMAGE *loaded_image;
+    EFI_LOADED_IMAGE_PROTOCOL *loaded_image;
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs;
-    EFI_FILE *root, *file;
+    EFI_FILE_PROTOCOL *root, *file;
     
-    if (EFI_ERROR(uefi_call_wrapper(gNeoBS->HandleProtocol, 3,
-            gNeoImageHandle, &gEfiLoadedImageProtocolGuid, (VOID**)&loaded_image))) {
+    if (EFI_ERROR(gNeoBS->HandleProtocol(gNeoImageHandle, &nx_guid_loaded_image, (VOID**)&loaded_image))) {
         return FALSE;
     }
-    if (EFI_ERROR(uefi_call_wrapper(gNeoBS->HandleProtocol, 3,
-            loaded_image->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID**)&fs))) {
+    if (EFI_ERROR(gNeoBS->HandleProtocol(loaded_image->DeviceHandle, &nx_guid_simple_file_system, (VOID**)&fs))) {
         return FALSE;
     }
-    if (EFI_ERROR(uefi_call_wrapper(fs->OpenVolume, 2, fs, &root))) {
+    if (EFI_ERROR(fs->OpenVolume(fs, &root))) {
         return FALSE;
     }
-    EFI_STATUS status = uefi_call_wrapper(root->Open, 5, root, &file, path, EFI_FILE_MODE_READ, 0);
+    EFI_STATUS status = root->Open(root, &file, path, EFI_FILE_MODE_READ, 0);
     if (!EFI_ERROR(status)) {
-        uefi_call_wrapper(file->Close, 1, file);
+        file->Close(file);
     }
-    uefi_call_wrapper(root->Close, 1, root);
+    root->Close(root);
     return !EFI_ERROR(status);
 }
 
@@ -699,29 +680,29 @@ static CHAR16 *pixel_format_name(UINT32 fmt) {
 static void show_diagnostics(void) {
     /* Text only from here: the graphical progress bar would cover it */
     gGraphicsMode = FALSE;
-    uefi_call_wrapper(gNeoST->ConOut->ClearScreen, 1, gNeoST->ConOut);
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_YELLOW);
-    Print(L"NeolyxOS hardware diagnostics (diagnose.flg found)\n");
-    Print(L"Disk writes are disabled for this boot.\n\n");
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_WHITE);
+    gNeoST->ConOut->ClearScreen(gNeoST->ConOut);
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_YELLOW);
+    nx_print(L"NeolyxOS hardware diagnostics (diagnose.flg found)\n");
+    nx_print(L"Disk writes are disabled for this boot.\n\n");
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_WHITE);
     
-    Print(L"Firmware: %s rev 0x%x, UEFI %d.%d\n",
+    nx_print(L"Firmware: %s rev 0x%x, UEFI %d.%d\n",
           gNeoST->FirmwareVendor ? gNeoST->FirmwareVendor : L"(unknown)",
           gNeoST->FirmwareRevision,
           gNeoST->Hdr.Revision >> 16, gNeoST->Hdr.Revision & 0xFFFF);
     
     if (gGOP && gGOP->Mode && gGOP->Mode->Info) {
         EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = gGOP->Mode->Info;
-        Print(L"Display: %dx%d (mode %d of %d), stride %d pixels\n",
+        nx_print(L"Display: %dx%d (mode %d of %d), stride %d pixels\n",
               info->HorizontalResolution, info->VerticalResolution,
               gGOP->Mode->Mode, gGOP->Mode->MaxMode, info->PixelsPerScanLine);
-        Print(L"Pixel format: %s\n", pixel_format_name((UINT32)info->PixelFormat));
-        Print(L"Framebuffer: 0x%lx, %ld bytes%s\n",
+        nx_print(L"Pixel format: %s\n", pixel_format_name((UINT32)info->PixelFormat));
+        nx_print(L"Framebuffer: 0x%lx, %ld bytes%s\n",
               (UINT64)gGOP->Mode->FrameBufferBase, (UINT64)gGOP->Mode->FrameBufferSize,
               ((UINT64)gGOP->Mode->FrameBufferBase + gGOP->Mode->FrameBufferSize > 0x100000000ULL)
                   ? L"  ABOVE 4 GB (not supported yet)" : L"");
     } else {
-        Print(L"Display: no Graphics Output Protocol (no framebuffer)\n");
+        nx_print(L"Display: no Graphics Output Protocol (no framebuffer)\n");
     }
     
     /* Memory map summary */
@@ -729,16 +710,14 @@ static void show_diagnostics(void) {
     UINT32 desc_version;
     EFI_MEMORY_DESCRIPTOR *map = NULL;
     /* First call only sizes the map (EFI_BUFFER_TOO_SMALL is expected) */
-    (void)uefi_call_wrapper(gNeoBS->GetMemoryMap, 5,
-        &map_size, NULL, &map_key, &desc_size, &desc_version);
+    (void)gNeoBS->GetMemoryMap(&map_size, NULL, &map_key, &desc_size, &desc_version);
     map_size += 8 * (desc_size ? desc_size : sizeof(EFI_MEMORY_DESCRIPTOR));
     if (desc_size == 0 ||
-        EFI_ERROR(uefi_call_wrapper(gNeoBS->AllocatePool, 3, EfiLoaderData, map_size, (VOID**)&map))) {
-        Print(L"Memory map: unavailable\n");
-    } else if (EFI_ERROR(uefi_call_wrapper(gNeoBS->GetMemoryMap, 5,
-                   &map_size, map, &map_key, &desc_size, &desc_version))) {
-        Print(L"Memory map: unavailable\n");
-        uefi_call_wrapper(gNeoBS->FreePool, 1, map);
+        EFI_ERROR(gNeoBS->AllocatePool(EfiLoaderData, map_size, (VOID**)&map))) {
+        nx_print(L"Memory map: unavailable\n");
+    } else if (EFI_ERROR(gNeoBS->GetMemoryMap(&map_size, map, &map_key, &desc_size, &desc_version))) {
+        nx_print(L"Memory map: unavailable\n");
+        gNeoBS->FreePool(map);
     } else {
         UINT64 low_free = 0, high_free = 0, top = 0;
         UINTN entries = map_size / desc_size;
@@ -776,17 +755,17 @@ static void show_diagnostics(void) {
             gFreeFrom1MB = cur - 0x100000ULL;
             gFreeFrom1MBMeasured = TRUE;
         }
-        Print(L"Memory: %ld MB free below 4 GB, %ld MB free above 4 GB, top 0x%lx, %d entries\n",
-              low_free >> 20, high_free >> 20, top, entries);
-        Print(L"Free from 1 MB (where the kernel is loaded): %ld KB\n", gFreeFrom1MB >> 10);
+        nx_print(L"Memory: %ld MB free below 4 GB, %ld MB free above 4 GB, top 0x%lx, %d entries\n",
+              low_free >> 20, high_free >> 20, top, (UINT32)entries);
+        nx_print(L"Free from 1 MB (where the kernel is loaded): %ld KB\n", gFreeFrom1MB >> 10);
         if (high_free > 0) {
-            Print(L"Note: the kernel maps only the first 4 GB today\n");
+            nx_print(L"Note: the kernel maps only the first 4 GB today\n");
         }
-        uefi_call_wrapper(gNeoBS->FreePool, 1, map);
+        gNeoBS->FreePool(map);
     }
     
-    Print(L"ACPI RSDP: 0x%lx\n", find_acpi_rsdp());
-    Print(L"\n");
+    nx_print(L"ACPI RSDP: 0x%lx\n", find_acpi_rsdp());
+    nx_print(L"\n");
 }
 
 /* ============ Exit Boot Services & Jump ============ */
@@ -802,20 +781,17 @@ static void jump_to_kernel(UINT64 entry_point) {
     update_progress(L"Getting memory map...", 85);
     
     /* Get memory map size */
-    status = uefi_call_wrapper(gNeoBS->GetMemoryMap, 5,
-        &map_size, NULL, &map_key, &desc_size, &desc_version);
+    status = gNeoBS->GetMemoryMap(&map_size, NULL, &map_key, &desc_size, &desc_version);
     
     /* Allocate with extra space */
     map_size += 4 * desc_size;
-    status = uefi_call_wrapper(gNeoBS->AllocatePool, 3,
-        EfiLoaderData, map_size, (VOID**)&memory_map);
+    status = gNeoBS->AllocatePool(EfiLoaderData, map_size, (VOID**)&memory_map);
     if (EFI_ERROR(status)) {
         show_fatal_error(L"Failed to allocate memory map", status);
     }
     
     /* Get actual memory map */
-    status = uefi_call_wrapper(gNeoBS->GetMemoryMap, 5,
-        &map_size, memory_map, &map_key, &desc_size, &desc_version);
+    status = gNeoBS->GetMemoryMap(&map_size, memory_map, &map_key, &desc_size, &desc_version);
     if (EFI_ERROR(status)) {
         show_fatal_error(L"Failed to get memory map", status);
     }
@@ -845,38 +821,35 @@ static void jump_to_kernel(UINT64 entry_point) {
     /* Pass installation status to kernel via reserved[0] */
     if (check_installed_marker()) {
         gBootInfo.reserved[0] = NEOLYX_INSTALLED_MAGIC;  /* "INST" = installed */
-        Print(L"    [BOOT] Found neolyx.installed - Normal Boot\n");
+        nx_print(L"    [BOOT] Found neolyx.installed - Normal Boot\n");
     } else {
         gBootInfo.reserved[0] = 0;  /* Not installed - run installer */
-        Print(L"    [BOOT] No neolyx.installed - Installer Mode\n");
+        nx_print(L"    [BOOT] No neolyx.installed - Installer Mode\n");
     }
     
     update_progress(L"Exiting boot services...", 90);
     
-    /* Note: No more Print() after ExitBootServices! */
+    /* Note: No more nx_print() after ExitBootServices! */
     
     /* Exit boot services - with proper retry */
-    status = uefi_call_wrapper(gNeoBS->ExitBootServices, 2, gNeoImageHandle, map_key);
+    status = gNeoBS->ExitBootServices(gNeoImageHandle, map_key);
     
     if (EFI_ERROR(status)) {
         /* Memory map changed, retry once */
         map_size = 0;
-        uefi_call_wrapper(gNeoBS->GetMemoryMap, 5,
-            &map_size, NULL, &map_key, &desc_size, &desc_version);
+        gNeoBS->GetMemoryMap(&map_size, NULL, &map_key, &desc_size, &desc_version);
         map_size += 4 * desc_size;
         
         /* Must re-allocate with new size */
-        uefi_call_wrapper(gNeoBS->FreePool, 1, memory_map);
-        uefi_call_wrapper(gNeoBS->AllocatePool, 3,
-            EfiLoaderData, map_size, (VOID**)&memory_map);
-        uefi_call_wrapper(gNeoBS->GetMemoryMap, 5,
-            &map_size, memory_map, &map_key, &desc_size, &desc_version);
+        gNeoBS->FreePool(memory_map);
+        gNeoBS->AllocatePool(EfiLoaderData, map_size, (VOID**)&memory_map);
+        gNeoBS->GetMemoryMap(&map_size, memory_map, &map_key, &desc_size, &desc_version);
         
         /* Update boot info */
         gBootInfo.memory_map_addr = (UINT64)memory_map;
         gBootInfo.memory_map_size = map_size;
         
-        status = uefi_call_wrapper(gNeoBS->ExitBootServices, 2, gNeoImageHandle, map_key);
+        status = gNeoBS->ExitBootServices(gNeoImageHandle, map_key);
         
         if (EFI_ERROR(status)) {
             /* Fatal - cannot continue */
@@ -887,7 +860,7 @@ static void jump_to_kernel(UINT64 entry_point) {
     /* ================================================================
      * POINT OF NO RETURN
      * Boot services are now unavailable.
-     * No more Print(), AllocatePool(), or any UEFI services.
+     * No more nx_print(), AllocatePool(), or any UEFI services.
      * ================================================================ */
     
     /* Jump to kernel with boot info */
@@ -917,19 +890,19 @@ static void graphical_boot_sequence(void) {
     for (UINT32 p = 0; p <= 10; p++) {
         graphics_draw_progress_bar(bar_x, bar_y, 300, 16, p,
                                    COLOR_DARK_GRAY, COLOR_NEOLYX_CYAN);
-        uefi_call_wrapper(gNeoST->BootServices->Stall, 1, 30000);
+        gNeoST->BootServices->Stall(30000);
     }
 }
 
 static void text_boot_sequence(void) {
-    uefi_call_wrapper(gNeoST->ConOut->ClearScreen, 1, gNeoST->ConOut);
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_CYAN);
+    gNeoST->ConOut->ClearScreen(gNeoST->ConOut);
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_CYAN);
     
-    Print(L"\n\n");
-    Print(L"    NeolyxOS UEFI Firmware v%s\n", BOOTLOADER_VERSION);
-    Print(L"    Copyright (c) 2025 KetiveeAI\n\n");
+    nx_print(L"\n\n");
+    nx_print(L"    NeolyxOS UEFI Firmware v%s\n", BOOTLOADER_VERSION);
+    nx_print(L"    Copyright (c) 2025 KetiveeAI\n\n");
     
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_WHITE);
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_WHITE);
 }
 
 /* ============ Main Entry Point ============ */
@@ -940,15 +913,14 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     UINTN kernel_size = 0;
     
     /* Initialize globals (FIXED: using correct variable names) */
+    status = nx_efi_init(SystemTable);
+    if (EFI_ERROR(status)) return status;  /* not a UEFI system table */
     gNeoImageHandle = ImageHandle;
     gNeoST = SystemTable;
     gNeoBS = SystemTable->BootServices;
     
-    /* Initialize gnu-efi */
-    InitializeLib(ImageHandle, SystemTable);
-    
     /* Clear boot info */
-    SetMem(&gBootInfo, sizeof(gBootInfo), 0);
+    nx_memset(&gBootInfo, 0, sizeof(gBootInfo));
     
     /* Try graphics */
     status = graphics_init(SystemTable);
@@ -956,17 +928,16 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     
     if (gGraphicsMode) {
         /* Save GOP pointer for boot info */
-        uefi_call_wrapper(gNeoBS->LocateProtocol, 3,
-            &gEfiGraphicsOutputProtocolGuid, NULL, (VOID**)&gGOP);
+        gNeoBS->LocateProtocol(&nx_guid_graphics_output, NULL, (VOID**)&gGOP);
         graphical_boot_sequence();
     } else {
         text_boot_sequence();
     }
     
-    Print(L"\n");
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_LIGHTGREEN);
-    Print(L"    ✓ %s v%s\n\n", BOOTLOADER_NAME, BOOTLOADER_VERSION);
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_WHITE);
+    nx_print(L"\n");
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_LIGHTGREEN);
+    nx_print(L"    ✓ %s v%s\n\n", BOOTLOADER_NAME, BOOTLOADER_VERSION);
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_WHITE);
     
     /* ============ Boot Menu Logic ============ */
     {
@@ -978,11 +949,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         
         if (is_installed) {
             /* Fast boot: 200ms F2 window for installed systems */
-            Print(L"    NeolyxOS detected - Fast boot (F2 for menu)...\n");
+            nx_print(L"    NeolyxOS detected - Fast boot (F2 for menu)...\n");
             boot_menu.menu_triggered = boot_menu_check_f2_quick(gNeoST);
         } else {
             /* Fresh install: 500ms F2 window */
-            Print(L"    Press F2 for boot menu...\n");
+            nx_print(L"    Press F2 for boot menu...\n");
             boot_menu.menu_triggered = boot_menu_check_f2(gNeoST);
         }
         
@@ -991,7 +962,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         
         /* Show menu if needed */
         if (boot_menu_should_show(&boot_menu)) {
-            Print(L"    Boot menu activated\n");
+            nx_print(L"    Boot menu activated\n");
             boot_menu_run(&boot_menu, gNeoST);
             
             /* If user selected non-NeolyxOS option, chain-load it */
@@ -999,14 +970,14 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 status = boot_menu_launch(&boot_menu, ImageHandle, gNeoST);
                 /* If chain-load returns, there was an error */
                 if (EFI_ERROR(status)) {
-                    Print(L"    Chain-load failed, continuing with NeolyxOS...\n");
+                    nx_print(L"    Chain-load failed, continuing with NeolyxOS...\n");
                 }
             }
         } else {
             if (is_installed) {
-                Print(L"    Direct boot to NeolyxOS...\n");
+                nx_print(L"    Direct boot to NeolyxOS...\n");
             } else {
-                Print(L"    No other OS detected, booting NeolyxOS directly\n");
+                nx_print(L"    No other OS detected, booting NeolyxOS directly\n");
             }
         }
     }
@@ -1018,23 +989,22 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     }
     gVirtioGpu = boot_volume_has_file(L"\\EFI\\BOOT\\virtiogpu.flg");
     if (gVirtioGpu) {
-        Print(L"    virtiogpu.flg found: the kernel will probe virtio-gpu\n");
+        nx_print(L"    virtiogpu.flg found: the kernel will probe virtio-gpu\n");
     }
     
     /* Load kernel */
     status = load_kernel(&kernel_entry, &kernel_size);
     if (EFI_ERROR(status)) {
         show_error(L"Kernel loading failed!");
-        Print(L"\n    Press any key to restart...\n");
+        nx_print(L"\n    Press any key to restart...\n");
         
         UINTN index;
         EFI_INPUT_KEY key;
-        uefi_call_wrapper(gNeoBS->WaitForEvent, 3, 1, &gNeoST->ConIn->WaitForKey, &index);
-        uefi_call_wrapper(gNeoST->ConIn->ReadKeyStroke, 2, gNeoST->ConIn, &key);
+        gNeoBS->WaitForEvent(1, &gNeoST->ConIn->WaitForKey, &index);
+        gNeoST->ConIn->ReadKeyStroke(gNeoST->ConIn, &key);
         
         /* Attempt to restart */
-        uefi_call_wrapper(gNeoST->RuntimeServices->ResetSystem, 4,
-            EfiResetCold, EFI_SUCCESS, 0, NULL);
+        gNeoST->RuntimeServices->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
         
         while (1) { __asm__ volatile("hlt"); }
     }
@@ -1050,32 +1020,32 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         graphics_fill_rect((w - 250) / 2, (h / 2) + 120, 250, 30, COLOR_GREEN);
     }
     
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_LIGHTGREEN);
-    Print(L"\n    ✓ Kernel loaded: %lu bytes\n", kernel_size);
-    Print(L"    ✓ Entry point: 0x%lx\n", kernel_entry);
-    Print(L"    ✓ Boot info at: 0x%lx\n\n", (UINT64)&gBootInfo);
-    uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_WHITE);
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_LIGHTGREEN);
+    nx_print(L"\n    ✓ Kernel loaded: %lu bytes\n", kernel_size);
+    nx_print(L"    ✓ Entry point: 0x%lx\n", kernel_entry);
+    nx_print(L"    ✓ Boot info at: 0x%lx\n\n", (UINT64)&gBootInfo);
+    gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_WHITE);
     
     if (gDiagnostics) {
         /* Redraw the facts on a clean screen, then what was loaded */
         show_diagnostics();
-        Print(L"Kernel: %ld bytes at 0x%lx, entry 0x%lx%s\n",
+        nx_print(L"Kernel: %ld bytes at 0x%lx, entry 0x%lx%s\n",
               (UINT64)kernel_size, gBootInfo.kernel_physical_base, kernel_entry,
               ((UINT64)kernel_size > gFreeFrom1MB) ? L"  (larger than the free space at 1 MB!)" : L"");
         if (gBootInfo.reserved[3] == NEOLYX_DESKTOP_MAGIC) {
-            Print(L"Desktop: %ld bytes at 0x%lx\n", gBootInfo.reserved[2], gBootInfo.reserved[1]);
+            nx_print(L"Desktop: %ld bytes at 0x%lx\n", gBootInfo.reserved[2], gBootInfo.reserved[1]);
         } else {
-            Print(L"Desktop: NOT loaded (\\EFI\\BOOT\\desktop.elf missing or invalid)\n");
+            nx_print(L"Desktop: NOT loaded (\\EFI\\BOOT\\desktop.elf missing or invalid)\n");
         }
-        Print(L"\n");
+        nx_print(L"\n");
         /* Time to photograph the diagnostics before the kernel takes over */
-        uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_YELLOW);
-        Print(L"    Take a photo of this screen. Starting the kernel in 20 seconds...\n");
-        uefi_call_wrapper(gNeoST->ConOut->SetAttribute, 2, gNeoST->ConOut, EFI_WHITE);
-        uefi_call_wrapper(gNeoBS->Stall, 1, 20000000);
+        gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_YELLOW);
+        nx_print(L"    Take a photo of this screen. Starting the kernel in 20 seconds...\n");
+        gNeoST->ConOut->SetAttribute(gNeoST->ConOut, EFI_WHITE);
+        gNeoBS->Stall(20000000);
     } else {
         /* Brief delay */
-        uefi_call_wrapper(gNeoBS->Stall, 1, 500000);
+        gNeoBS->Stall(500000);
     }
     
     /* Jump to kernel - no return */

@@ -60,6 +60,7 @@
 #include "nxserver/nxs_cursor.h"
 #include "nxbus/nxbus_desktop.h"
 #include "nxbus/nxbus_broker.h"
+#include "settings_service.h"
 #define nxc_cosf_shell nxc_cosf_pub
 #define nxc_sinf_shell nxc_sinf_pub
 
@@ -3447,6 +3448,7 @@ static const struct {
     { "Path",       "/apps/Path" },      /* Files: the Path view in desktop/viewhost */
     { "Notes",      "/apps/Notes" },     /* the text editor: Notes view in desktop/viewhost */
     { "Task Manager", "/apps/TaskManager" }, /* Task Manager view in desktop/viewhost */
+    { "System Settings", "/apps/Settings" }, /* Settings view in desktop/viewhost; settings_service.c */
     { "Store",      "/apps/Store" },     /* desktop/apps/Store.app, hosted by desktop/viewhost */
 };
 
@@ -3456,7 +3458,7 @@ static const struct { const char *alias, *name; } g_disk_app_aliases[] = {
     { "Files", "Path" }, { "File Manager", "Path" }, { "Finder", "Path" },
     { "Text Editor", "Notes" }, { "Note", "Notes" }, { "Notepad", "Notes" },
     { "Activity", "Task Manager" }, { "Tasks", "Task Manager" }, { "Activity Monitor", "Task Manager" },
-    { "TaskManager", "Task Manager" },
+    { "TaskManager", "Task Manager" }, { "Settings", "System Settings" },
 };
 
 static const char *disk_app_name(const char *name) {
@@ -3467,6 +3469,18 @@ static const char *disk_app_name(const char *name) {
     return name;
 }
 #define DISK_APP_COUNT ((int)(sizeof(g_disk_apps) / sizeof(g_disk_apps[0])))
+
+/* Is w the window behind a launch name? For a program of g_disk_apps the
+ * title is not enough: any app can call its window "System Settings", and
+ * must not come up in its place. */
+static int window_is_named_app(const desktop_window_t *w, const char *name) {
+    if (w->id == 0 || !shell_streq_ci(w->title, name)) return 0;
+    for (int i = 0; i < DISK_APP_COUNT; i++) {
+        if (shell_streq_ci(name, g_disk_apps[i].name))
+            return desktop_app_started_pid(g_disk_apps[i].name, nxserver_window_pid(w->id));
+    }
+    return 1;
+}
 
 /* A program needs a moment to connect and open its window; a second click
  * in that time must not start a second copy. Once it has connected, the
@@ -3772,12 +3786,11 @@ static void desktop_on_app_launched(const nx_event_t *event, void *userdata) {
     if (!name[0]) return;
     /* Dock labels map to registered startup apps where one exists */
     name = disk_app_name(name);
-    if (shell_streq_ci(name, "Settings")) name = "System Settings";
-    else if (shell_streq_ci(name, "Fonts")) name = "Font Manager";
+    if (shell_streq_ci(name, "Fonts")) name = "Font Manager";
     else if (shell_streq_ci(name, "Terminal") || shell_streq_ci(name, "Console")) name = "Shell";
     /* Already open: focus and restore */
     for (int i = 0; i < MAX_WINDOWS; i++) {
-        if (g_windows[i].id != 0 && shell_streq_ci(g_windows[i].title, name)) {
+        if (window_is_named_app(&g_windows[i], name)) {
             /* Restore (animated), switch space / Stage group, focus */
             window_activate(&g_windows[i]);
             dock_set_running(app->app_id, 1);
@@ -3846,7 +3859,7 @@ static void desktop_menu_action(int menu, int action) {
             break;
         case 23: /* About This System -> Settings */
         case MENUBAR_SYS_ABOUT:
-            if (settings_view_show_pane("about") != 0) serial_puts("[DESKTOP] About This System failed to open\n");
+            if (settings_open_pane("about") != 0) serial_puts("[DESKTOP] About This System failed to open\n");
             break;
         case MENUBAR_SYS_RESTART:
             power_dialog_open(1);
@@ -4229,6 +4242,8 @@ int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pit
     /* App to app messaging (port "nx.bus"). A failure is logged by the
      * broker; the desktop runs on without the bus. */
     (void)nxbus_desktop_init();
+    /* Settings asks the desktop to apply and save changes over that bus */
+    (void)settings_service_init();
     app_install_warn_withdrawn();
     
     nx_debug_print("[DESKTOP] All init done! Starting main loop...\n");
@@ -4256,7 +4271,6 @@ typedef struct {
 /* Registered startup apps */
 static startup_app_t g_startup_apps[] = {
     {"Font Manager", "/apps/fontmanager.sys", 0, 1, 400, 150, 350, 280},
-    {"System Settings", "/apps/settings.sys", 0, 1, 200, 100, 400, 350},
     {"File Manager", "/apps/files.sys", 0, 1, 150, 80, 500, 400},
     {NULL, NULL, 0, 0, 0, 0, 0, 0}
 };
@@ -4335,7 +4349,7 @@ int desktop_launch_app(const char *name) {
     for (int i = 0; i < DISK_APP_COUNT; i++) {
         if (!shell_streq_ci(name, g_disk_apps[i].name)) continue;
         for (int w = 0; w < MAX_WINDOWS; w++) {
-            if (g_windows[w].id != 0 && shell_streq_ci(g_windows[w].title, g_disk_apps[i].name)) {
+            if (window_is_named_app(&g_windows[w], g_disk_apps[i].name)) {
                 window_activate(&g_windows[w]);
                 return 0;
             }
@@ -4488,6 +4502,7 @@ void desktop_run(void) {
          * motion (never blocks) */
         nxserver_poll();
         nxbus_broker_poll();
+        settings_service_poll();
         
         g_pf[PF_INPUT] += rdtsc_now() - pf_in0;
         

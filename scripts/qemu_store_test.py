@@ -59,6 +59,11 @@ def get(image, path):
     return r.stdout if r.returncode == 0 else None
 
 
+def open_file(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def names(image):
     r = subprocess.run(["mdir", "-b", "-a", "-i", image, DOWNLOADS], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return sorted(line.rsplit("/", 1)[-1] for line in r.stdout.decode().splitlines() if line.strip())
@@ -177,7 +182,7 @@ def main():
             check(get(image, DOWNLOADS + name + "-1.0.0.nxpkg") == item[1], name + ": the file on the disk is right")
         check(get(image, DOWNLOADS + ".store-keys.nxk") == files["/v1/keys.nxk"] and
               get(image, DOWNLOADS + ".store-catalogue.nxc") == files["/v1/catalogue.nxc"], "the lists on the disk are right")
-        check(not any("Wrong" in n or "Gone" in n or n.endswith(".part") for n in names(image)), "nothing else is there")
+        check(not any("Wrong" in n or "Gone" in n or n.endswith(".part") for n in names(image)), "nothing else is there: %s" % names(image))
 
         put(image, "::/Users/Shared/fetchtest.txt", ("ok " + power[2]).encode() + b"\n")
         vm, ok = boot(image, a.out, "power cut", work)

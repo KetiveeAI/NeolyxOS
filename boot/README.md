@@ -1,53 +1,43 @@
-# Neolyx OS Bootloader
+# NeolyxOS UEFI loader
 
-This directory contains the UEFI bootloader for Neolyx OS, written in C for 64-bit x86_64 systems.
+`BOOTX64.EFI` is the first NeolyxOS program a PC runs. It shows the logo and
+the boot menu, loads `kernel.bin` and `desktop.elf` from the boot volume, and
+starts the kernel with a `NeolyxBootInfo` (see `main.c`).
+
+It is built from our own code only: no gnu-efi, EDK2 or other library. The
+design is in `docs/kernel/proposals/beta-loader-without-gnu-efi.md`.
 
 ## Files
 
-- `main.c` - Main bootloader entry point with graphics support
-- `main_simple.c` - Simple bootloader version without graphics
-- `graphics.h/c` - Graphics functions for BMP loading and drawing
-- `efilib.h/c` - EFI library functions (Print, InitializeLib)
-- `efi.h` - Custom UEFI header with necessary types and protocols
-- `Makefile` - Build script for main bootloader
-- `Makefile_simple` - Build script for simple bootloader
-- `test_compile.bat` - Windows batch script for building
+| Path | What it is |
+|------|------------|
+| `main.c`, `graphics.c`, `boot_menu.c`, `logo.h` | The loader |
+| `include/nxefi/` | UEFI types, tables, protocols and GUIDs, from the UEFI specification |
+| `lib/` | Print, memory, strings, device path of a file |
+| `nxefi.ld`, `nxefi.mk` | Linker script and make rules for UEFI programs |
+| `../tools/elf2pe/` | Turns the linked ELF into the PE file the firmware loads |
+| `hello/` | Test programs for the parts above |
+| `BOOTX64.EFI` | The last committed build, for machines without GCC |
 
-## Building
+The other files here (`Makefile_simple`, `main_simple.c`, `boot.c`, `test.c`,
+`efilib.c`, `config.c`, `nxfs.c`, `elf.h`, `linker.ld`, `inc/`,
+`test_compile.bat`) are early prototypes. Nothing builds them.
 
-### Using Makefile
+## Build
+
+GCC and binutils are enough:
+
 ```bash
-make clean
-make
+make            # BOOTX64.EFI
+make check      # also: no third-party code, and a second build is identical
 ```
 
-### Using Batch Script (Windows)
-```bash
-test_compile.bat
-```
+`build_all.sh` runs this and stops if it fails.
 
-### Manual Build
-```bash
-gcc -m64 -nostdlib -nostdinc -fno-builtin -fno-stack-protector -nostartfiles -nodefaultlibs -Wall -Wextra -c -O2 -I./inc -I../include -I./gnu-efi-3.0.18/inc main.c -o main.o
-gcc -m64 -nostdlib -nostdinc -fno-builtin -fno-stack-protector -nostartfiles -nodefaultlibs -Wall -Wextra -c -O2 -I./inc -I../include -I./gnu-efi-3.0.18/inc efilib.c -o efilib.o
-gcc -m64 -nostdlib -nostdinc -fno-builtin -fno-stack-protector -nostartfiles -nodefaultlibs -Wall -Wextra -c -O2 -I./inc -I../include -I./gnu-efi-3.0.18/inc graphics.c -o graphics.o
-ld -melf_x86_64 -T gnu-efi-3.0.18/gnuefi/elf_x86_64_efi.lds -static -o BOOTX64.EFI main.o efilib.o graphics.o
-```
+## Test
 
-## Testing
-
-The bootloader can be tested in QEMU or on real UEFI hardware:
-
-1. Copy `BOOTX64.EFI` to a FAT32 formatted USB drive in the path `EFI/BOOT/`
-2. Boot from the USB drive in UEFI mode
-3. Or test in QEMU with UEFI firmware
-
-## Features
-
-- UEFI 64-bit bootloader
-- Graphics Output Protocol support
-- BMP image loading (stub implementation)
-- Screen clearing and drawing functions
-- Loading animations
-- Welcome text with typewriter effect
-- Modular design for easy extension 
+- `scripts/run_host_tests.sh`: `nxefi_headers_test`, `nxefi_lib_test`, `elf2pe_test`
+- `scripts/qemu_efi_hello_test.sh`: the test programs on OVMF, also moved to
+  another address
+- `scripts/qemu_run.sh --machine q35 --flag diagnose.flg`: boot to the desktop
+  with the diagnostics page
