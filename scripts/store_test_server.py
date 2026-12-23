@@ -39,6 +39,10 @@ class StoreServer:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)     # ends accept() in the thread too
+        except OSError:
+            pass
         self.sock.close()
 
     def requests(self, path):
