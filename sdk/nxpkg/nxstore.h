@@ -52,7 +52,7 @@
 #define NXSTORE_REVOKED_MAX   256     /* revoked keys remembered for good */
 #define NXSTORE_PACKAGE_KEYS_MAX (NXSIGN_MAX_KEYS + NXKEYS_MAX)
 #define NXSTORE_KEYS_FILE_CAP (NXKEYS_HEADER_SIZE + NXKEYS_MAX * NXKEYS_RECORD_SIZE + NXSIGN_BLOCK_SIZE)
-#define NXSTORE_STATE_CAP     (112 + NXSTORE_REVOKED_MAX * NXSIGN_ID_LEN + 32)
+#define NXSTORE_STATE_CAP     (160 + NXSTORE_REVOKED_MAX * NXSIGN_ID_LEN + 32)
 
 typedef enum {
     NXSTORE_OK = 0,           /* accepted and saved */
@@ -60,7 +60,7 @@ typedef enum {
     NXSTORE_ERR_ARG,
     NXSTORE_ERR_NOT_SET_UP,   /* the image has no store root key */
     NXSTORE_ERR_INVALID,      /* damaged, malformed or not signed as it must be */
-    NXSTORE_ERR_NEEDS_KEYS,   /* the catalogue needs a newer key list first */
+    NXSTORE_ERR_NEEDS_KEYS,   /* the catalogue needs a newer key list first, or the one here expired */
     NXSTORE_ERR_OLD,          /* older than what was accepted, or than the image */
     NXSTORE_ERR_FORKED,       /* the same serial as the accepted one, other content */
     NXSTORE_ERR_IO            /* accepted, but the disk could not save it */
@@ -71,7 +71,7 @@ typedef enum {
     NXSTORE_NOT_SET_UP = 0,
     NXSTORE_NO_KEYS,          /* no key list yet */
     NXSTORE_KEYS_EXPIRED,
-    NXSTORE_NO_CATALOGUE,     /* none yet, or its key was withdrawn */
+    NXSTORE_NO_CATALOGUE,     /* none yet, or its key was withdrawn or replaced */
     NXSTORE_CATALOGUE_EXPIRED,
     NXSTORE_READY             /* installs may be offered */
 } nxstore_status_t;
@@ -95,14 +95,18 @@ typedef struct {
     uint64_t min_keys, min_catalogue; /* lowest serials the image allows */
 
     nxstore_seen_t seen_keys, seen_catalogue;
-    uint64_t newest;                  /* newest "issued" accepted */
+    uint64_t seen_catalogue_keys;     /* the key list serial that catalogue names */
+    uint64_t newest_keys;             /* newest "issued" of a key list */
+    uint64_t newest_catalogue;        /* and of a catalogue; 0 once its key is revoked */
+    uint8_t newest_signer[NXSIGN_ID_LEN];
     uint32_t revoked_count;
     uint8_t revoked[NXSTORE_REVOKED_MAX][NXSIGN_ID_LEN];
 
     uint32_t keys_len;                /* 0 = no key list */
     uint8_t keys_file[NXSTORE_KEYS_FILE_CAP];
     nxkeys_t keys;                    /* remembered revocations are applied */
-    uint8_t *catalogue_file;          /* from alloc; NULL = no catalogue */
+    uint8_t *catalogue_file;          /* from alloc; NULL = no catalogue. It may be
+                                       * out of date: see nxstore_status */
     uint32_t catalogue_len;
     nxcat_t catalogue;
 
@@ -127,7 +131,8 @@ void nxstore_close(nxstore_t *st);
 /**
  * nxstore_now - The time used for every decision: the latest of @rtc, the
  * image's build time and the newest "issued" accepted. A clock that was set
- * back cannot bring an old list back to life.
+ * back cannot bring an old list back to life. A catalogue moves it at most to
+ * the day its key list expires, and only until its key is revoked.
  */
 uint64_t nxstore_now(const nxstore_t *st, uint64_t rtc);
 
@@ -138,6 +143,9 @@ nxstore_status_t nxstore_status(const nxstore_t *st, uint64_t rtc);
  * network. It is used only when it is correctly signed and newer; then it is
  * saved. An expired but newer list is taken too: its revocations count, and
  * nxstore_status says that it is out of date.
+ * Of two catalogues the one that names the newer key list is newer, then the
+ * one with the higher serial: a new key list always ends what a stolen
+ * catalogue key did. No new catalogue is taken once the key list has expired.
  * @buf, @len: the bytes, copied when accepted
  * @error:     optional, NXCAT_ERROR_MAX bytes: why it was refused
  */
@@ -163,7 +171,8 @@ int nxstore_is_revoked(const nxstore_t *st, const uint8_t id[NXSIGN_ID_LEN]);
  * not_after) unless the current catalogue lists exactly this file, another
  * signer than the catalogue names for the app, and a version below the
  * catalogue's min_version. The last accepted catalogue counts for the last
- * two also after it expired.
+ * two also after it expired and after its key was retired, not after its key
+ * was revoked.
  * @why: at least NXAPP_ERROR_MAX bytes: one sentence when refused
  * Returns 1 or 0.
  */
