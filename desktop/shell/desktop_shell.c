@@ -3501,6 +3501,7 @@ static const struct {
     { "Notes",      "/apps/Notes" },     /* the text editor: Notes view in desktop/viewhost */
     { "Task Manager", "/apps/TaskManager" }, /* Task Manager view in desktop/viewhost */
     { "System Settings", "/apps/Settings" }, /* Settings view in desktop/viewhost; settings_service.c */
+    { "Store",      "/apps/Store" },     /* desktop/apps/Store.app, hosted by desktop/viewhost */
 };
 
 /* Other names the dock, app drawer, search and Settings use for the apps

@@ -228,6 +228,8 @@ run gives the file a serial one above the one it replaces. `build` writes the
 packages and icons first and the catalogue last, so a server can serve the
 folder while it is updated.
 
+How the owner opens the real store: `docs/beta/store-setup.md`.
+
 Tests: `tests/host/nxcatalogue_test.c` (every byte changed, every field set to
 bad values and signed again, random damage) and
 `tests/host/nxstore_tool_test.sh`.

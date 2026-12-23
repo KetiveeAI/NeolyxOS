@@ -75,7 +75,7 @@ KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_r
        nxfetch_test nxfiles_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
        nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test nxsh_parse_test nxstore_test nxterm_test nxui_cursor_test nxvideo_avi_test
        nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test
-       power_flow_test sched_queue_test settings_check_test sip_test store_powercut_test virtio_proto_test)
+       power_flow_test sched_queue_test settings_check_test sip_test store_model_test store_powercut_test store_view_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -171,6 +171,33 @@ run_test nxstore_test -- -std=c11 -O2 -Wall -Wextra -fsanitize=address,undefined
     tests/host/nxstore_test.c sdk/nxpkg/nxstore.c sdk/nxpkg/nxcatalogue.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxapp.c \
     sdk/nxpkg/nxsign.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c \
     lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
+# The Store: what it knows and does, with the desktop's real list code
+STORE_SDK="sdk/nxpkg/nxstore.c sdk/nxpkg/nxcatalogue.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxapp.c sdk/nxpkg/nxsign.c
+    sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxpkg.c"
+# shellcheck disable=SC2086
+run_test store_model_test -- -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DFETCH_CLIENT_HOST_TEST \
+    -Isdk/nxpkg -Isdk/nxbus -Ilib/nxcrypto/include -Idesktop/apps/Store.app/src -Idesktop/apps/Store.app/fetch \
+    tests/host/store_model_test.c desktop/apps/Store.app/src/store_model.c desktop/apps/Store.app/fetch/fetch_client.c \
+    $STORE_SDK lib/nxcrypto/src/*.c
+# Its window, drawn with the real toolkit, clicked, and given random input.
+# The files from lib/nxcrypto are compiled apart: they and NXCanvas both
+# have an nxc_status_str (see desktop/sources.mk).
+# An absolute path: the assets are built from inside desktop/.
+mkdir -p "$OUT/store_view_obj"
+SV="$(cd "$OUT/store_view_obj" && pwd)"
+for f in util sha256 sha512 fe25519 ed25519; do
+    gcc -std=c11 -O1 -Ilib/nxcrypto/include -Dnxc_status_str=nxcrypto_status_str -c "lib/nxcrypto/src/$f.c" -o "$SV/$f.o"
+done
+(cd desktop && gcc -c shell/nxui_assets.S -o "$SV/assets.o" && gcc -c shell/nxicon_pack.S -o "$SV/pack.o")
+# shellcheck disable=SC2086
+run_test store_view_test -- -std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DNX_HOST_PREVIEW -D__NEOLYXOS__ \
+    -DFETCH_CLIENT_HOST_TEST -Idesktop/include -Idesktop/tools/preview -Idesktop/lib/nximage -Isdk/nxpkg -Isdk/nxbus \
+    -Ilib/nxcrypto/include -Idesktop/apps/Store.app/src -Idesktop/apps/Store.app/fetch -idirafter kernel/include \
+    -idirafter kernel/include/drivers -idirafter kernel/include/core -Iconfig \
+    tests/host/store_view_test.c desktop/apps/Store.app/src/store_view.c desktop/apps/Store.app/src/store_model.c \
+    desktop/apps/Store.app/fetch/fetch_client.c desktop/tools/preview/host_syscalls.c desktop/shell/nxui.c \
+    desktop/shell/nxui_cursor.c desktop/lib/nxframe.c desktop/lib/nxglass.c desktop/lib/nxfont_registry.c \
+    desktop/lib/nxicons/*.c desktop/lib/nxcanvas/nxc_*.c desktop/lib/nx_malloc.c $STORE_SDK "$SV"/*.o -lm
 # How the Store runs its download program: nothing may be left behind
 run_test fetch_client_test -- -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DNX_HOST_PREVIEW \
     -Idesktop/include -Ikernel/include/core -Idesktop/apps/Store.app/fetch tests/host/fetch_client_test.c desktop/apps/Store.app/fetch/fetch_client.c
