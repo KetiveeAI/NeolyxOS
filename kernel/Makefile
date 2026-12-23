@@ -65,6 +65,7 @@ obj-y += power.o
 obj-y += acpi_tables.o
 obj-y += acpi_power.o
 obj-y += installer.o
+obj-y += install_confirm.o
 obj-y += sysconfig.o
 
 # Architecture-specific components
@@ -107,7 +108,6 @@ obj-y += nx_procinfo.o
 obj-y += boot_image.o
 obj-y += elf.o
 obj-y += runtime.o
-obj-y += recovery.o
 obj-y += stubs.o
 obj-y += boot_guard.o
 obj-y += session_manager.o
@@ -385,9 +385,6 @@ context.o: src/core/context.S
 runtime.o: src/runtime/runtime.c include/core/runtime.h include/core/kernel.h include/utils/log.h
 	$(CC) $(CFLAGS) -c src/runtime/runtime.c -o runtime.o
 
-recovery.o: src/core/recovery.c include/core/recovery.h src/video/font.h
-	$(CC) $(CFLAGS) -c src/core/recovery.c -o recovery.o
-
 stubs.o: src/core/stubs.c
 	$(CC) $(CFLAGS) -c src/core/stubs.c -o stubs.o
 
@@ -575,6 +572,9 @@ acpi_tables.o: src/core/acpi_tables.c include/core/acpi_power.h
 
 acpi_power.o: src/core/acpi_power.c include/core/acpi_power.h include/video/bootlog.h
 	$(CC) $(CFLAGS) -c src/core/acpi_power.c -o acpi_power.o
+
+install_confirm.o: src/core/install_confirm.c include/core/install_confirm.h
+	$(CC) $(CFLAGS) -c src/core/install_confirm.c -o install_confirm.o
 
 installer.o: src/core/installer.c include/core/boot_image.h
 	$(CC) $(CFLAGS) -c src/core/installer.c -o installer.o

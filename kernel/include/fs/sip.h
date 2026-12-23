@@ -76,6 +76,15 @@ typedef struct {
 int sip_init(void);
 
 /**
+ * sip_set_rescue - This start is NeolyxOS Rescue (docs/RECOVERY.md)
+ *
+ * Call before sip_init(). Nobody signs in there, so ordinary processes may
+ * not read, list or change /Users and /home, and protection cannot be
+ * turned off, whatever boot_guard's mode is. Lasts until the restart.
+ */
+void sip_set_rescue(void);
+
+/**
  * sip_is_enabled - Check if SIP is enabled
  * 
  * Returns: SIP status

@@ -55,7 +55,6 @@ const char *rf_title(int item) {
     switch (item) {
         case RF_ITEM_BROWSER:   return "Zepra Browser";
         case RF_ITEM_LOG:       return "Start-up Log";
-        case RF_ITEM_REINSTALL: return "Reinstall or Manage Disks";
         case RF_ITEM_RESTART:   return "Restart";
         case RF_ITEM_SHUTDOWN:  return "Shut Down";
         default:                return "";
@@ -72,7 +71,6 @@ const char *rf_detail(const rf_t *f, int item) {
             if (f->waiting) return "Waiting for the network connection...";
             return "Not available: no network connection. Check the network cable.";
         case RF_ITEM_LOG:       return "What NeolyxOS reported the last time it started normally.";
-        case RF_ITEM_REINSTALL: return "How to get to the installer and the disk tools.";
         case RF_ITEM_RESTART:   return "Start NeolyxOS again.";
         case RF_ITEM_SHUTDOWN:  return "Turn this computer off.";
         default:                return "";
@@ -94,7 +92,6 @@ rf_action_t rf_choose(rf_t *f, int item) {
     switch (item) {
         case RF_ITEM_BROWSER:   return RF_DO_BROWSER;
         case RF_ITEM_LOG:       f->page = RF_PAGE_LOG; return RF_DO_LOG;
-        case RF_ITEM_REINSTALL: f->page = RF_PAGE_REINSTALL; return RF_DO_NOTHING;
         case RF_ITEM_RESTART:   return RF_DO_RESTART;
         default:                return RF_DO_SHUTDOWN;
     }

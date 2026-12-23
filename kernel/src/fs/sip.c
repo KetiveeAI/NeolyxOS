@@ -27,6 +27,7 @@ extern int boot_guard_get_mode(void);
 static sip_status_t g_sip_status = SIP_ENABLED;
 static uint32_t g_violation_count = 0;
 static int g_sip_ready = 0;          /* rules loaded by sip_init() */
+static int g_sip_rescue = 0;         /* sip_set_rescue() */
 
 /* Maximum rules */
 #define SIP_MAX_RULES 48
@@ -193,11 +194,31 @@ static int sip_caller_class(void) {
 
 /* ============ SIP Core Functions ============ */
 
+void sip_set_rescue(void) {
+    g_sip_rescue = 1;
+}
+
+/* A user area ("/Users", "/home"): personal files, whichever rule it is */
+static int sip_is_personal(const char *path) {
+    static const char *const areas[] = { "/Users", "/home" };
+    for (int i = 0; path && i < 2; i++) {
+        int n = 0;
+        while (areas[i][n] && path[n] == areas[i][n]) n++;
+        if (!areas[i][n] && !path[n]) return 1;
+    }
+    return 0;
+}
+
 int sip_init(void) {
     serial_puts("[SIP] Initializing System Integrity Protection...\n");
     
     /* Check if in recovery mode */
-    if (boot_guard_get_mode() & BOOT_MODE_RECOVERY) {
+    if (g_sip_rescue) {
+        /* Nobody has signed in, and a browser runs: always on, also after
+         * failed starts put boot_guard into its recovery mode */
+        serial_puts("[SIP] NeolyxOS Rescue - personal files are hidden from programs\n");
+        g_sip_status = SIP_ENABLED;
+    } else if (boot_guard_get_mode() & BOOT_MODE_RECOVERY) {
         serial_puts("[SIP] Recovery mode detected - SIP disabled\n");
         g_sip_status = SIP_DISABLED;
     } else {
@@ -207,7 +228,10 @@ int sip_init(void) {
     /* Load default rules */
     g_rule_count = 0;
     for (int i = 0; g_default_rules[i].path != NULL && g_rule_count < SIP_MAX_RULES; i++) {
-        g_rules[g_rule_count++] = g_default_rules[i];
+        g_rules[g_rule_count] = g_default_rules[i];
+        if (g_sip_rescue && sip_is_personal(g_rules[g_rule_count].path))
+            g_rules[g_rule_count].protection |= SIP_PROT_SYSTEM | SIP_PROT_SECRET;
+        g_rule_count++;
     }
     g_sip_ready = 1;
     
@@ -239,7 +263,7 @@ int sip_enable(void) {
 
 int sip_disable(void) {
     /* Only allow in recovery mode */
-    if (!(boot_guard_get_mode() & BOOT_MODE_RECOVERY)) {
+    if (g_sip_rescue || !(boot_guard_get_mode() & BOOT_MODE_RECOVERY)) {
         serial_puts("[SIP] Error: Can only disable SIP in recovery mode\n");
         return -1;
     }

@@ -9,6 +9,7 @@
 #include "core/installer.h"
 #include <core/boot_image.h>
 #include "core/boot_mode.h"
+#include "core/install_confirm.h"
 #include "drivers/ahci.h"
 #include "mm/kheap.h"
 #include "fs/vfs.h"
@@ -226,6 +227,10 @@ int installer_detect_disks(disk_info_t *disk_list, int max) {
         /* Check if supported (minimum size) */
         uint64_t size_gb = disk_list[count].size_bytes / (1024 * 1024 * 1024);
         disk_list[count].supported = (size_gb >= MIN_DISK_SIZE_GB) ? 1 : 0;
+        /* The disk this system runs from (kernel_main mounts it from port 0)
+         * is never erased under it: files would be copied from and to a
+         * file system that is no longer there. */
+        if (ahci_drives[i].port == INSTALLER_RUNNING_PORT) disk_list[count].supported = 0;
         
         serial_puts("[INSTALL] Disk ");
         serial_putc('0' + count);
@@ -268,7 +273,7 @@ static void screen_welcome(void) {
     draw_centered(text_y, "Welcome to the Installation Wizard", COLOR_TEXT);
     draw_centered(text_y + 30, "This will guide you through installing NeolyxOS.", COLOR_DIM);
     
-    draw_centered(fb_height - 40, "Press ENTER to continue", COLOR_DIM);
+    draw_centered(fb_height - 40, "Press ENTER to continue, ESC to cancel", COLOR_DIM);
 }
 
 /* ============ Screen: User Intent (NEW - Step 1) ============ */
@@ -585,7 +590,8 @@ static void screen_disk(void) {
         /* Fade overlay for unsupported disks */
         if (!disks[i].supported) {
             draw_overlay(list_x, y, fb_width / 2, item_h, 0x000000, 150);
-            draw_text(list_x + fb_width / 4 - 80, y + 35, "Too small (min 16GB)", COLOR_DIM);
+            draw_text(list_x + fb_width / 4 - 80, y + 35,
+                      disks[i].port == INSTALLER_RUNNING_PORT ? "In use by NeolyxOS" : "Too small (min 16GB)", COLOR_DIM);
         }
     }
     
@@ -598,7 +604,8 @@ static void screen_disk(void) {
 
 /* ============ Screen: Partitioning ============ */
 
-static void screen_partition(void) {
+/* 0, or -1 when the disk could not be prepared (the user was told). */
+static int screen_partition(void) {
     clear_screen();
     
     draw_centered(100, "Preparing Disk", COLOR_TEXT);
@@ -616,8 +623,8 @@ static void screen_partition(void) {
         draw_rect(bar_x, fb_height / 2 - 60, 400, 20, COLOR_BG);
         draw_centered(fb_height / 2 - 60, "ERROR: Partition creation failed!", COLOR_ACCENT);
         draw_centered(fb_height / 2 + 30, "Press any key to abort", COLOR_DIM);
-        kbd_wait_key();
-        return;
+        (void)kbd_wait_key();
+        return -1;
     }
     draw_progress(bar_x, bar_y, 400, 30, 50);
     
@@ -630,13 +637,28 @@ static void screen_partition(void) {
         draw_rect(bar_x, fb_height / 2 - 60, 400, 20, COLOR_BG);
         draw_centered(fb_height / 2 - 60, "ERROR: Format failed!", COLOR_ACCENT);
         draw_centered(fb_height / 2 + 30, "Press any key to abort", COLOR_DIM);
-        kbd_wait_key();
-        return;
+        (void)kbd_wait_key();
+        return -1;
     }
     draw_progress(bar_x, bar_y, 400, 30, 100);
     
     draw_centered(fb_height / 2 + 30, "Disk prepared successfully!", COLOR_SUCCESS);
     for (volatile int i = 0; i < 10000000; i++);  /* Brief pause for user to see success */
+    return 0;
+}
+
+/* ============ Screen: Typed confirmation ============ */
+
+static void screen_confirm(const install_confirm_t *c) {
+    clear_screen();
+    draw_centered(fb_height / 2 - 150, "Erase this disk", COLOR_TEXT);
+    draw_centered(fb_height / 2 - 110, disks[selected_disk_idx].model, COLOR_ACCENT);
+    draw_centered(fb_height / 2 - 60, "Every file on it is erased", COLOR_TEXT);
+    draw_centered(fb_height / 2 - 35, "Personal files too   This cannot be undone", COLOR_TEXT);
+    draw_centered(fb_height / 2 + 20, "Type " INSTALL_CONFIRM_WORD " and press ENTER", COLOR_DIM);
+    draw_rect((fb_width - 220) / 2, fb_height / 2 + 45, 220, 40, COLOR_PANEL);
+    draw_centered(fb_height / 2 + 57, c->typed, COLOR_ACCENT);
+    draw_centered(fb_height - 40, "ESC to go back", COLOR_DIM);
 }
 
 /* ============ Screen: Copying (Premium Installation Progress) ============ */
@@ -1117,6 +1139,10 @@ int installer_run_wizard(void) {
                     uint8_t key;
                     do {
                         key = kbd_wait_key();
+                        if (key == 0x01) {      /* Esc: nothing was changed */
+                            serial_puts("[INSTALL] Cancelled\n");
+                            return INSTALLER_CANCELLED;
+                        }
                     } while ((key & 0x80) || key != 0x1C);  /* Wait for Enter press */
                 }
                 
@@ -1358,21 +1384,30 @@ int installer_run_wizard(void) {
                         /* Go back to layout */
                         current_state = INSTALL_STATE_LAYOUT;
                     } else {
-                        /* Proceed to execution */
-                        current_state = INSTALL_STATE_EXECUTING;
+                        current_state = INSTALL_STATE_CONFIRM;
                     }
+                }
+                break;
+                
+            case INSTALL_STATE_CONFIRM:
+                serial_puts("[INSTALL] STATE: Typed confirmation\n");
+                {
+                    install_confirm_t c;
+                    install_confirm_result_t r;
+                    install_confirm_init(&c);
+                    do {
+                        screen_confirm(&c);
+                        r = install_confirm_key(&c, kbd_wait_key());
+                    } while (r == INSTALL_CONFIRM_MORE);
+                    current_state = r == INSTALL_CONFIRM_YES ? INSTALL_STATE_EXECUTING : INSTALL_STATE_SUMMARY;
+                    if (r == INSTALL_CONFIRM_YES) serial_puts("[INSTALL] Erasing was confirmed\n");
                 }
                 break;
                 
             case INSTALL_STATE_EXECUTING:
                 serial_puts("[INSTALL] STATE: Executing installation\n");
                 /* Lock UI and execute installation steps */
-                screen_partition();
-                current_state = INSTALL_STATE_COPYING;
-                break;
-                
-            case INSTALL_STATE_PARTITION:
-                screen_partition();
+                if (screen_partition() != 0) return -1;
                 current_state = INSTALL_STATE_COPYING;
                 break;
                 
@@ -1961,6 +1996,23 @@ int installer_format_partitions(disk_info_t *disk) {
     if (ahci_write_sector(disk->port, part1_start + 1, sector) != 0) {
         serial_puts("[INSTALL] ERROR: Failed to write FAT32 FSInfo sector\n");
         return -1;
+    }
+    
+    /*
+     * Empty both FATs and the root folder completely. A disk that held
+     * NeolyxOS before has the same layout, so whatever is left here would
+     * be the old files, visible again.
+     */
+    static const uint8_t zeros[8 * 512];
+    uint64_t clear_at = part1_start + 32;
+    uint64_t clear_end = clear_at + 2ULL * fat_size + 8;    /* + root folder, cluster 2 */
+    while (clear_at < clear_end) {
+        uint32_t n = clear_end - clear_at < 8 ? (uint32_t)(clear_end - clear_at) : 8;
+        if (ahci_write(disk->port, clear_at, n, zeros) != 0) {
+            serial_puts("[INSTALL] ERROR: Failed to clear the file tables\n");
+            return -1;
+        }
+        clear_at += n;
     }
     
     /* Initialize FAT table */

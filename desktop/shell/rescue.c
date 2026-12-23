@@ -3,7 +3,7 @@
  *
  * What is offered, and why something is not, is rescue_flow.c. This file
  * looks at the system once a second (network, browser process), draws the
- * menu and its two pages, and does what was chosen. docs/RECOVERY.md.
+ * menu and the log page, and does what was chosen. docs/RECOVERY.md.
  *
  * Copyright (c) 2025-2026 KetiveeAI
  */
@@ -28,7 +28,7 @@ extern void serial_puts(const char *s);
 #define LOOK_MS    1000u
 
 #define CARD_W 620.0f
-#define CARD_H 500.0f
+#define CARD_H 432.0f
 #define ITEM_H 62.0f
 
 static rf_t     g_f;
@@ -197,7 +197,6 @@ static nxc_rect_t card_rect(void) {
 static nxsym_t item_symbol(int i) {
     switch (i) {
         case RF_ITEM_LOG:       return NXSYM_DOCUMENT;
-        case RF_ITEM_REINSTALL: return NXSYM_GEAR;
         case RF_ITEM_RESTART:   return NXSYM_CHEVRON_RIGHT;
         default:                return NXSYM_POWER;
     }
@@ -206,7 +205,7 @@ static nxsym_t item_symbol(int i) {
 static void draw_menu(nxc_canvas_t *c, nxc_rect_t card) {
     const nxui_theme_t *th = nxui_theme();
     nxui_text_in_rect(c, NXUI_TEXT_BODY, nxc_rect(card.x, card.y + 60.0f, card.w, 22.0f),
-                      "Find help, read the start-up log, or reinstall.", th->text_secondary, NXC_ALIGN_CENTER);
+                      "Find help, or read the start-up log.", th->text_secondary, NXC_ALIGN_CENTER);
     float y = card.y + 100.0f;
     for (int i = 0; i < RF_ITEM_COUNT; i++, y += ITEM_H + 6.0f) {
         nxc_rect_t r = nxc_rect(card.x + 24.0f, y, card.w - 48.0f, ITEM_H);
@@ -259,24 +258,6 @@ static void draw_log(nxc_canvas_t *c, nxc_rect_t card) {
     }
 }
 
-static void draw_reinstall(nxc_canvas_t *c, nxc_rect_t card) {
-    const nxui_theme_t *th = nxui_theme();
-    static const char *const steps[] = {
-        "The installer and the disk tools are in the boot menu.",
-        "",
-        "1.  Go back and choose Restart.",
-        "2.  Press F2 when the screen says \"Press F2 for boot options\".",
-        "3.  Choose Install NeolyxOS, or Nucleus Disk to manage disks.",
-        "",
-        "Installing erases the disk you choose. Copy files you",
-        "need to another disk first.",
-    };
-    float y = card.y + 92.0f;
-    for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); i++, y += 26.0f)
-        nxui_text_in_rect(c, NXUI_TEXT_BODY, nxc_rect(card.x + 56.0f, y, card.w - 80.0f, 24.0f), steps[i],
-                          i >= 6 ? th->warning : th->text_primary, NXC_ALIGN_LEFT);
-}
-
 void rescue_render(nxc_canvas_t *c) {
     if (!c || !rescue_active()) return;
     const nxui_theme_t *th = nxui_theme();
@@ -285,16 +266,14 @@ void rescue_render(nxc_canvas_t *c) {
 
     nxc_rect_t card = card_rect();
     nxglass_panel(c, card, 22.0f, NXGLASS_THICK, 4, 0);
-    const char *title = g_f.page == RF_PAGE_LOG ? "Start-up Log"
-                      : g_f.page == RF_PAGE_REINSTALL ? "Reinstall or Manage Disks" : "NeolyxOS Rescue";
+    const char *title = g_f.page == RF_PAGE_LOG ? "Start-up Log" : "NeolyxOS Rescue";
     nxui_text_in_rect(c, NXUI_TEXT_TITLE2, nxc_rect(card.x, card.y + 22.0f, card.w, 32.0f), title, th->text_primary,
                       NXC_ALIGN_CENTER);
     if (g_f.page == RF_PAGE_MENU) {
         draw_menu(c, card);
         return;
     }
-    if (g_f.page == RF_PAGE_LOG) draw_log(c, card);
-    else draw_reinstall(c, card);
+    draw_log(c, card);
     g_back = nxc_rect(card.x + (card.w - 120.0f) * 0.5f, card.y + card.h - 48.0f, 120.0f, 32.0f);
     nxglass_button(c, g_back, "Back", NXGLASS_BUTTON_PRIMARY,
                    (g_hover == RF_ITEM_COUNT ? NXGLASS_HOVER : 0u) | (g_pressed == RF_ITEM_COUNT ? NXGLASS_PRESSED : 0u));

@@ -1,8 +1,8 @@
 # Proposal: nothing behind the boot menu without the password
 
-Status: **plan, waiting for the project owner's decisions (last section).
-Nothing here is implemented.** The owner asked for a plan on 2026-12-23,
-after NeolyxOS Rescue (PR #133). Audited against `main` at 7bb0d27.
+Status: **step 1 is implemented** (approved by the project owner on
+2026-12-23, see the last section); steps 2 and 3 are plans. Step 1 differs
+from the first plan in one point, Install: see "The installer" below.
 
 ## The problem
 
@@ -10,7 +10,7 @@ Sign-in and the lock screen check the account password
 (`docs/desktop/lock-screen.md`). The F2 boot menu of an installed system asks
 for nothing, and some of its entries reach the same files.
 
-| Entry | Without a password today |
+| Entry | Without a password before step 1 |
 | --- | --- |
 | **Terminal** | Runs inside the kernel, before System Integrity Protection is on. It reads, creates and deletes **any** file, `/System/Security` with the account store included. Checked in QEMU with a test file there: shown, removed, and a new one created. So whoever can press F2 can read every personal file and get past the sign-in. |
 | Nucleus Disk | Formats and changes partitions. |
@@ -19,8 +19,7 @@ for nothing, and some of its entries reach the same files.
 | Boot Options | Only stored; no option changes anything yet. |
 | The others | Start, restart, texts. |
 
-Until PR #132 the menu lost most key presses, which hid this. It works now,
-so the Terminal has to be dealt with before the public beta.
+Until PR #132 the menu lost most key presses, which hid this.
 
 ## What a password can and cannot do
 
@@ -37,7 +36,7 @@ No password prompt is needed for this, because nothing that needs one stays.
 1. **Remove Terminal from the boot menu.** The desktop's Terminal runs
    `/bin/nxsh` as an ordinary process under System Integrity Protection. The
    kernel's one stays available in a developer build
-   (`KCFLAGS=-DBOOT_MENU_TERMINAL=1`), off in every image we publish.
+   (`KCFLAGS=-DBOOT_MENU_TOOLS=1`, with the disk tool), off in every image we publish.
 2. **Remove Nucleus Disk from the boot menu.** If the account store and
    `/Users` are on different partitions, formatting one opens the other. It
    returns in step 2.
@@ -47,14 +46,36 @@ No password prompt is needed for this, because nothing that needs one stays.
    change `/Users` and `/home`. The mechanism exists (`SIP_PROT_SECRET`, used
    for `/System/Security`). Zepra in Rescue keeps its temporary profile in
    `/tmp` or in memory.
-4. **Install stays, without a password,** as long as it erases the whole disk
-   it is pointed at. It destroys data but shows none, a USB stick can do the
-   same, and it is the only way out for somebody who forgot the password. It
-   must say so and ask for a typed confirmation.
+4. **Install stays in the menu without a password, but does nothing yet.**
+   See "The installer".
 5. **Future boot options keep the sign-in.** Safe mode or single user, once
    they do something, still start with the password.
 
 No syscall, boot info or UEFI loader change. The menu loses two entries.
+
+Done with it: the keyboard shell the kernel falls back to without a desktop
+no longer starts programs, and the unused `recovery.c` is gone. In Rescue the
+protection also stays on when failed starts have put `boot_guard` into its
+recovery mode, which turns it off otherwise.
+
+### The installer
+
+The plan was to keep Install as the way out for a forgotten password, behind a
+typed confirmation. Testing it showed that it cannot be that yet:
+
+- It partitions and formats the chosen disk, but copies NeolyxOS to the disk
+  the system is running from. The chosen disk ends up empty, and the screen
+  says "Your system is ready". (`scripts/qemu_boot_menu_test.py --installer`)
+- On a disk that held NeolyxOS before, it left the old root folder and most of
+  the file table in place, so old files could have shown up again. Fixed.
+- It lost key presses, like the menu. Fixed.
+
+So the menu entry now says that installing isn't available yet and changes
+nothing. Behind a build switch (`INSTALLER_WRITES_TARGET`,
+`kernel/include/core/installer.h`) it has the typed `ERASE`, refuses the disk
+the system runs from, and restarts afterwards. What is missing is copying the
+system to the chosen disk and starting from it. **Until then nobody who
+forgets the password can get the computer back without a new disk image.**
 
 ## Step 2: tools in Rescue, after signing in
 
@@ -89,28 +110,18 @@ recovery key, and moving existing disks. Steps 1 and 2 stay useful with it.
 
 ## Tests
 
-- `scripts/qemu_rescue_test.py`: the menu has no Terminal and no Nucleus Disk;
-  a program started in Rescue cannot open, list or write under `/Users`, and
-  the same program can after a normal start; Zepra's stand-in still runs.
-- `tests/host/sip_test.c`: the Rescue rule, for ordinary and system processes.
-- Installer: no personal file survives an installation without a password.
+- `scripts/qemu_boot_menu_test.py`: the menu has neither tool; the program
+  `personaltest` gets at nothing under `/Users` in Rescue and at everything
+  after a normal start; Install changes no disk. `--installer` tests the
+  installer itself, and fails until it installs.
+- `tests/host/sip_test.c`: the Rescue rule, also after failed starts.
+  `tests/host/install_confirm_test.c`: the typed word.
 - Step 2: right, wrong and too many passwords in Rescue; a damaged account
   file; no tool runs, and no log is shown, before signing in.
 
-## Also to check in step 1
+## Decisions of the owner (2026-12-23: yes to all three)
 
-- The keyboard shell the kernel falls back to when the desktop cannot start
-  (`kernel/src/core/main.c`, `exec <file>`) is another way in without a
-  password. It should offer restart and the log only.
-- `kernel/src/core/recovery.c` is compiled but never called. Remove it, so no
-  one wires it up without these rules.
-
-## Decisions for the owner
-
-1. **Do step 1 before the public beta?** Recommended: yes. The Terminal entry
-   makes the sign-in useless for anybody at the keyboard.
-2. **May Install erase the computer without the password?** Recommended: yes,
-   with a typed confirmation, or a forgotten password makes the computer
-   unusable without a USB stick.
-3. **May Zepra open in Rescue without the password?** Recommended: yes, once
-   step 1 hides `/Users` from it.
+1. Step 1 is done before the public beta.
+2. Install may erase the computer without the password, after a typed
+   confirmation. (On hold: it has to install something first.)
+3. Zepra may open in Rescue without the password, with `/Users` hidden from it.

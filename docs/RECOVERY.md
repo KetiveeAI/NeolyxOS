@@ -1,10 +1,9 @@
 # NeolyxOS Rescue
 
 A place to go when NeolyxOS does not start properly: read what happened at
-the last start, open the Zepra browser to look for help, and get to the
-installer. It follows the idea of macOS Recovery. The name shown to users is
-always **NeolyxOS Rescue**; source names (`BOOT_MODE_RECOVERY`,
-`recovery.c`) keep "recovery".
+the last start, and open the Zepra browser to look for help. It follows the idea of macOS Recovery. The name shown to users is
+always **NeolyxOS Rescue**; source names (`BOOT_MODE_RECOVERY`) keep
+"recovery".
 
 Requested and named by the project owner. The browser stays a userspace app:
 no browser code is in the kernel or the UEFI loader.
@@ -39,7 +38,7 @@ F2 boot menu (kernel/boot_firmware.c)
 - **Rescue is a mode of the desktop process**, not another program: it uses
   the same window server, fonts and input, and is there whenever the desktop
   itself can be loaded. If `desktop.elf` is damaged, Rescue does not start
-  either; the installer in the boot menu does not need it.
+  either.
 - **It does not use the kernel's recovery flags.** `boot_guard`'s
   `BOOT_MODE_RECOVERY` lets System Integrity Protection be turned off
   (`kernel/src/fs/sip.c`). Rescue opens a web browser, so protection stays on.
@@ -58,7 +57,6 @@ next normal start does that).
 | --- | --- |
 | Zepra Browser | starts `/apps/Zepra --recovery`. Shown disabled, with the reason, when it is not on this system or there is no network connection. |
 | Start-up Log | the saved kernel log of the last normal start (`\EFI\NEOLYX\boot.log`). A Rescue start does not overwrite it. The kernel saves it when the desktop starts, so a start that failed before that is not in it. |
-| Reinstall or Manage Disks | says how: these tools are in the boot menu, which needs a restart. |
 | Restart, Shut Down | the desktop's own dialog (files are flushed first) |
 
 Arrow keys and Enter, or the pointer. When the browser's window closes, the
@@ -76,17 +74,16 @@ The app drawer starts it with no arguments: normal mode.
 
 ## Limits
 
-- **It is not a security boundary.** Rescue asks for no password and shows no
-  personal files itself, but the disk is not encrypted, and a program running
-  in Rescue can read `/Users` like any program. Somebody at the keyboard can
-  already read the disk from the boot menu's Terminal. A password for Rescue
-  belongs with one for the boot menu, and with disk encryption.
-- The installer has no help area to open the browser from: it runs in the
-  kernel before any program can. Its users reach Rescue after the restart.
-- Rescue runs from the installed disk. A disk that cannot be read needs an
-  installer USB stick.
-- `kernel/src/core/recovery.c`, an older menu, is compiled but nothing calls
-  it. It is unchanged.
+- **It asks for no password**, so programs in it cannot read, list or change
+  `/Users` and `/home`: System Integrity Protection hides them for the whole
+  Rescue start (`sip_set_rescue`). Tools that need personal files come later,
+  behind the account password: `docs/kernel/proposals/boot-menu-password.md`.
+  The disk is not encrypted, so this does not stop somebody who takes the disk
+  out or starts from another one.
+- There is no way to reinstall from here: the installer does not work yet (same
+  document).
+- Rescue runs from the installed disk. If that cannot be read, Rescue cannot
+  start.
 
 ## Later: Internet Recovery
 
