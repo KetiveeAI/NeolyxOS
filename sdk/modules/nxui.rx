@@ -19,8 +19,27 @@
 // How that reaches C: only a function that captures nothing can be given to
 // C, so this module gives NxUI one of its own named functions together with
 // an integer token.  The token is the index of the application's action in a
-// table kept here.  An action stays in the table until the application exits:
-// NxUI has no call that destroys a widget yet.
+// table kept here.  An action given to a Button or a Window stays in the
+// table until the application exits; the action of a view (below) leaves the
+// table when its button is destroyed.
+//
+// Views: instead of building widgets by hand, an application can describe
+// its window as a value and let this module keep the widgets in step:
+//
+//     layer Counter {
+//         @Bind let n: int = 0;
+//         fn body() -> View {
+//             return ui_vstack(8, [
+//                 ui_label(str(self.n)),
+//                 ui_button("+", action() { self.n = self.n + 1; })
+//             ]);
+//         }
+//     }
+//     ui_mount(window, action() -> View { return counter.body(); });
+//
+// After an event handler has changed a `@Bind` field, the description is
+// built again, compared with the one on screen, and only the differences
+// become NxUI calls (see "Views" below).
 //
 // Every call returns what NxUI returns: a handle of 0, or a result of -1,
 // means NxUI refused the call and logged why.  `is_valid()` and the `bool`
@@ -53,13 +72,26 @@ extern fn nxui_button_set_colors(button: int, bg_rgb: int, fg_rgb: int) -> int;
 extern fn nxui_button_set_font_size(button: int, size: int) -> int;
 extern fn nxui_run(window: int) -> int;
 extern fn nxui_quit() -> void;
+extern fn nxui_insert(container: int, child: int, index: int) -> int;
+extern fn nxui_remove(container: int, child: int) -> int;
+extern fn nxui_widget_destroy(widget: int) -> int;
+extern fn nxui_on_update(handler: fn(int), token: int) -> int;
+extern fn nxui_window_on_resize(window: int, handler: fn(int, int, int), token: int) -> int;
+extern fn nxui_window_width(window: int) -> int;
+extern fn nxui_window_height(window: int) -> int;
+// REOX runtime: true when a `@Bind` field was written since the last call.
+extern fn rx_bind_take_changed() -> bool;
 
 // ---------------------------------------------------------------- Actions
 
 // The application's actions; a token given to NxUI is an index into these.
 ref struct ActionTable {
     clicks: [fn()],
-    keys: [fn(int)]
+    keys: [fn(int)],
+    // Click tokens whose button was destroyed, for the next button to use:
+    // the first `free_count` entries of `free`.
+    free: [int],
+    free_count: int
 }
 
 // Made on first use: a global cannot be initialised with an object.
@@ -69,7 +101,7 @@ fn ui_actions() -> ActionTable {
     if let found = g_actions {
         return found;
     }
-    let made = ActionTable { clicks: [], keys: [] };
+    let made = ActionTable { clicks: [], keys: [], free: [], free_count: 0 };
     g_actions = made;
     return made;
 }
@@ -302,4 +334,648 @@ pub fn ui_log(message: string) -> void {
 // The number of calls NxUI has refused so far in this application.
 pub fn ui_error_count() -> int {
     return nxui_error_count();
+}
+
+// ---------------------------------------------------------------- Views
+
+const UIV_LABEL: int = 1;
+const UIV_BUTTON: int = 2;
+const UIV_VSTACK: int = 3;
+const UIV_HSTACK: int = 4;
+const UIV_GRID: int = 5;
+// The token this module gives NxUI for the update and resize handlers.
+const UIV_TOKEN: int = 1;
+
+// Window width classes (ui_size_class): a phone-sized, a normal and a wide
+// window.  A view can lay itself out differently for each.
+pub const UI_COMPACT: int = 0;
+pub const UI_REGULAR: int = 1;
+pub const UI_WIDE: int = 2;
+const UI_REGULAR_FROM: int = 600;
+const UI_WIDE_FROM: int = 1024;
+
+// A description of one widget and what is in it.  Make one with ui_label,
+// ui_button, ui_vstack, ui_hstack or ui_grid and adjust it with the methods
+// below; each returns the view, so they chain:
+//
+//     ui_label("0").font_size(32).color(0xFFFFFF)
+//
+// A view is only a value until ui_mount shows it.  -1 (0 for font sizes and
+// cell sizes) means "not set": NxUI's default is kept.
+pub ref struct View {
+    kind: int,
+    key: string,
+    text: string,
+    gap: int,
+    cols: int,
+    cell_w: int,
+    cell_h: int,
+    font: int,
+    text_color: int,
+    back_color: int,
+    align: int,
+    children: [View],
+    click: fn()?,
+    // Set while the view is on screen: its NxUI handle and click token.
+    handle: int,
+    token: int
+}
+
+fn uiv_make(kind: int, text: string, children: [View]) -> View {
+    return View {
+        kind: kind,
+        key: "",
+        text: text,
+        gap: 0,
+        cols: 0,
+        cell_w: 0,
+        cell_h: 0,
+        font: 0,
+        text_color: -1,
+        back_color: -1,
+        align: -1,
+        children: children,
+        click: nil,
+        handle: 0,
+        token: -1,
+    };
+}
+
+// A line of text.
+pub fn ui_label(text: string) -> View {
+    return uiv_make(UIV_LABEL, text, []);
+}
+
+// A button that runs `on_click` when it is clicked.
+pub fn ui_button(text: string, on_click: fn()) -> View {
+    let mut v = uiv_make(UIV_BUTTON, text, []);
+    v.click = on_click;
+    return v;
+}
+
+// Children from top to bottom, `gap` pixels apart.
+pub fn ui_vstack(gap: int, children: [View]) -> View {
+    let mut v = uiv_make(UIV_VSTACK, "", children);
+    v.gap = gap;
+    return v;
+}
+
+// Children from left to right, `gap` pixels apart.
+pub fn ui_hstack(gap: int, children: [View]) -> View {
+    let mut v = uiv_make(UIV_HSTACK, "", children);
+    v.gap = gap;
+    return v;
+}
+
+// Children in rows of `cols` equal cells, `gap` pixels apart.
+pub fn ui_grid(cols: int, gap: int, children: [View]) -> View {
+    let mut v = uiv_make(UIV_GRID, "", children);
+    v.cols = cols;
+    v.gap = gap;
+    return v;
+}
+
+extension View {
+    // Font size in pixels, for a label or a button.
+    pub fn font_size(size: int) -> View {
+        let mut me = self;
+        me.font = size;
+        return me;
+    }
+    // Text colour as 0xRRGGBB, for a label.  A button takes both colours
+    // with `colors`.
+    pub fn color(rgb: int) -> View {
+        let mut me = self;
+        me.text_color = rgb;
+        return me;
+    }
+    // Background colour as 0xRRGGBB, for a stack or a grid.
+    pub fn background(rgb: int) -> View {
+        let mut me = self;
+        me.back_color = rgb;
+        return me;
+    }
+    // Background and text colour of a button.
+    pub fn colors(bg_rgb: int, fg_rgb: int) -> View {
+        let mut me = self;
+        me.back_color = bg_rgb;
+        me.text_color = fg_rgb;
+        return me;
+    }
+    // Text alignment of a label: 0 left, 1 centre, 2 right.
+    pub fn aligned(align: int) -> View {
+        let mut me = self;
+        me.align = align;
+        return me;
+    }
+    // Cell size of a grid in pixels.
+    pub fn cell_size(cell_w: int, cell_h: int) -> View {
+        let mut me = self;
+        me.cell_w = cell_w;
+        me.cell_h = cell_h;
+        return me;
+    }
+    // A name that tells this view apart from its neighbours.  Two views are
+    // taken for the same widget when they are at the same place, are of the
+    // same kind and have the same key; give views of one kind that come and
+    // go (rows of a list) a key so that one is not turned into another.
+    pub fn keyed(key: string) -> View {
+        let mut me = self;
+        me.key = key;
+        return me;
+    }
+    // The NxUI handle while the view is on screen, 0 otherwise.
+    pub fn raw_handle() -> int {
+        return self.handle;
+    }
+}
+
+// What ui_mount is showing.
+ref struct Mount {
+    window: int,
+    build: fn() -> View,
+    tree: View?,
+    width: int,
+    height: int,
+    size_class: int,
+    stale: bool,
+    rebuilds: int,
+    failures: int
+}
+
+let mut g_mount: Mount? = nil;
+
+fn uiv_failed(what: string) -> void {
+    nxui_log("[NXUI.RX] view: " + what + "\n");
+    if let found = g_mount {
+        let mut m = found;
+        m.failures = m.failures + 1;
+    }
+}
+
+fn uiv_is_container(kind: int) -> bool {
+    return kind == UIV_VSTACK || kind == UIV_HSTACK || kind == UIV_GRID;
+}
+
+fn uiv_nothing() -> void {}
+
+// A click token for `handler`: one a destroyed button gave back, else a new
+// one.
+fn uiv_take_token(handler: fn()) -> int {
+    let mut table = ui_actions();
+    if table.free_count > 0 {
+        table.free_count = table.free_count - 1;
+        let token: int = table.free[table.free_count];
+        table.clicks[token] = handler;
+        return token;
+    }
+    let token: int = table.clicks.len();
+    table.clicks.push(handler);
+    return token;
+}
+
+// Give a click token back.  Its action is dropped, so what the action holds
+// (a layer, for example) is no longer kept alive by the table.
+fn uiv_give_token(token: int) -> void {
+    let mut table = ui_actions();
+    if token < 0 || token >= table.clicks.len() {
+        return;
+    }
+    table.clicks[token] = uiv_nothing;
+    if table.free_count < table.free.len() {
+        table.free[table.free_count] = token;
+    } else {
+        table.free.push(token);
+    }
+    table.free_count = table.free_count + 1;
+}
+
+// Set what `v` asks for and `old` does not already show.  `old` is nil for
+// a widget that was just created.
+fn uiv_apply(v: View, old: View?) -> void {
+    let h: int = v.handle;
+    let mut same_text = false;
+    let mut same_font = v.font == 0;
+    let mut same_colors = v.text_color < 0 && v.back_color < 0;
+    let mut same_align = v.align < 0;
+    let mut same_cells = v.cell_w == 0 && v.cell_h == 0;
+    if let o = old {
+        same_text = o.text == v.text;
+        same_font = o.font == v.font;
+        same_colors = o.text_color == v.text_color && o.back_color == v.back_color;
+        same_align = o.align == v.align;
+        same_cells = o.cell_w == v.cell_w && o.cell_h == v.cell_h;
+    }
+    if v.kind == UIV_LABEL {
+        if !same_text {
+            if nxui_label_set_text(h, v.text) != 0 {
+                uiv_failed("label text refused");
+            }
+        }
+        if !same_font && v.font > 0 {
+            if nxui_label_set_font_size(h, v.font) != 0 {
+                uiv_failed("label font size refused");
+            }
+        }
+        if !same_colors && v.text_color >= 0 {
+            if nxui_label_set_color(h, v.text_color) != 0 {
+                uiv_failed("label colour refused");
+            }
+        }
+        if !same_align && v.align >= 0 {
+            if nxui_label_set_align(h, v.align) != 0 {
+                uiv_failed("label alignment refused");
+            }
+        }
+    }
+    if v.kind == UIV_BUTTON {
+        if !same_font && v.font > 0 {
+            if nxui_button_set_font_size(h, v.font) != 0 {
+                uiv_failed("button font size refused");
+            }
+        }
+        if !same_colors && v.text_color >= 0 && v.back_color >= 0 {
+            if nxui_button_set_colors(h, v.back_color, v.text_color) != 0 {
+                uiv_failed("button colours refused");
+            }
+        }
+    }
+    if uiv_is_container(v.kind) {
+        if !same_colors && v.back_color >= 0 {
+            if nxui_widget_set_background(h, v.back_color) != 0 {
+                uiv_failed("background refused");
+            }
+        }
+    }
+    if v.kind == UIV_GRID {
+        if !same_cells && v.cell_w > 0 && v.cell_h > 0 {
+            if nxui_grid_set_cell_size(h, v.cell_w, v.cell_h) != 0 {
+                uiv_failed("grid cell size refused");
+            }
+        }
+    }
+}
+
+// Make the widgets for `v` and everything in it.  False when NxUI refused
+// the widget itself; what was made of it is destroyed again.
+fn uiv_create(v: View) -> bool {
+    let mut me = v;
+    let mut h: int = 0;
+    if me.kind == UIV_LABEL {
+        h = nxui_label_create(me.text);
+    }
+    if me.kind == UIV_BUTTON {
+        h = nxui_button_create(me.text);
+    }
+    if me.kind == UIV_VSTACK {
+        h = nxui_vstack(me.gap);
+    }
+    if me.kind == UIV_HSTACK {
+        h = nxui_hstack(me.gap);
+    }
+    if me.kind == UIV_GRID {
+        h = nxui_grid(me.cols, me.gap);
+    }
+    if h <= 0 {
+        uiv_failed("NxUI refused to create a widget");
+        return false;
+    }
+    me.handle = h;
+    if me.kind == UIV_BUTTON {
+        if let handler = me.click {
+            me.token = uiv_take_token(handler);
+            if nxui_button_on_click(h, ui_click_arrived, me.token) != 0 {
+                uiv_failed("click handler refused");
+            }
+        }
+    }
+    uiv_apply(me, nil);
+    let mut i = 0;
+    while i < me.children.len() {
+        let child = me.children[i];
+        if uiv_create(child) {
+            if nxui_add(h, child.handle) != 0 {
+                uiv_failed("NxUI refused to add a child");
+                uiv_destroy(child);
+            }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Give back the click tokens of `v` and everything in it, and forget the
+// handles.  The widgets themselves are freed by the caller, in one NxUI
+// call for the whole tree.
+fn uiv_forget(v: View) -> void {
+    let mut me = v;
+    if me.token >= 0 {
+        uiv_give_token(me.token);
+        me.token = -1;
+    }
+    me.handle = 0;
+    let mut i = 0;
+    while i < me.children.len() {
+        uiv_forget(me.children[i]);
+        i = i + 1;
+    }
+}
+
+// Free the widgets of a view that is in no container.
+fn uiv_destroy(v: View) -> void {
+    let h: int = v.handle;
+    uiv_forget(v);
+    if h > 0 {
+        if nxui_widget_destroy(h) != 0 {
+            uiv_failed("NxUI refused to destroy a widget");
+        }
+    }
+}
+
+// Whether the widget of `old` can be kept for `new`.  The gap of a stack
+// and the columns of a grid are fixed when the widget is made.
+fn uiv_same_widget(old: View, new: View) -> bool {
+    if old.handle <= 0 {
+        return false;
+    }
+    if old.kind != new.kind || old.key != new.key {
+        return false;
+    }
+    if uiv_is_container(new.kind) {
+        return old.gap == new.gap && old.cols == new.cols;
+    }
+    return true;
+}
+
+// Keep the widget of `old` for `new`: set what differs, then do the same
+// for the children, place by place.
+fn uiv_patch(old: View, new: View) -> void {
+    let mut me = new;
+    me.handle = old.handle;
+    me.token = old.token;
+    let h: int = me.handle;
+    if me.kind == UIV_BUTTON {
+        // The label of a button is fixed when it is made (uiv_same_widget
+        // is asked through uiv_can_keep, which compares the text).
+        if let handler = me.click {
+            if me.token >= 0 {
+                let mut table = ui_actions();
+                table.clicks[me.token] = handler;
+            } else {
+                me.token = uiv_take_token(handler);
+                if nxui_button_on_click(h, ui_click_arrived, me.token) != 0 {
+                    uiv_failed("click handler refused");
+                }
+            }
+        }
+    }
+    uiv_apply(me, old);
+    let mut i = 0;
+    while i < me.children.len() {
+        let child = me.children[i];
+        let mut kept = false;
+        if i < old.children.len() {
+            let before = old.children[i];
+            if uiv_can_keep(before, child) {
+                uiv_patch(before, child);
+                kept = true;
+            } else {
+                if before.handle > 0 {
+                    if nxui_remove(h, before.handle) != 0 {
+                        uiv_failed("NxUI refused to remove a child");
+                    }
+                    uiv_destroy(before);
+                }
+            }
+        }
+        if !kept {
+            if uiv_create(child) {
+                if nxui_insert(h, child.handle, i) != 0 {
+                    uiv_failed("NxUI refused to insert a child");
+                    uiv_destroy(child);
+                }
+            }
+        }
+        i = i + 1;
+    }
+    let mut j = me.children.len();
+    while j < old.children.len() {
+        let gone = old.children[j];
+        if gone.handle > 0 {
+            if nxui_remove(h, gone.handle) != 0 {
+                uiv_failed("NxUI refused to remove a child");
+            }
+            uiv_destroy(gone);
+        }
+        j = j + 1;
+    }
+}
+
+// uiv_same_widget, and for a button the same label: NxUI cannot change the
+// label of a button, so a new label needs a new button.
+fn uiv_can_keep(old: View, new: View) -> bool {
+    if !uiv_same_widget(old, new) {
+        return false;
+    }
+    if new.kind == UIV_BUTTON {
+        return old.text == new.text;
+    }
+    return true;
+}
+
+// Forget the `@Bind` writes made so far.
+fn uiv_settle() -> void {
+    if rx_bind_take_changed() {
+        return;
+    }
+}
+
+fn uiv_class_of(width: int) -> int {
+    if width >= UI_WIDE_FROM {
+        return UI_WIDE;
+    }
+    if width >= UI_REGULAR_FROM {
+        return UI_REGULAR;
+    }
+    return UI_COMPACT;
+}
+
+// Build the description again and bring the widgets in step with it.
+fn uiv_rebuild(m: Mount) -> void {
+    let mut mount = m;
+    let build = mount.build;
+    let next: View = build();
+    // Building must not count as a change: a `@Bind` write in it would
+    // build again after every event.
+    let wrote: bool = rx_bind_take_changed();
+    if wrote {
+        uiv_failed("the view changed a @Bind field while it was built");
+    }
+    mount.rebuilds = mount.rebuilds + 1;
+    mount.stale = false;
+    if let before = mount.tree {
+        if uiv_can_keep(before, next) {
+            uiv_patch(before, next);
+            mount.tree = next;
+            return;
+        }
+        // A different kind of root: NxUI frees the old root when the new
+        // one is set, so only the tokens are given back here. The new root
+        // is made first, so that a failure leaves the old one working; for
+        // that moment both hold click tokens.
+        if !uiv_create(next) {
+            return;
+        }
+        uiv_forget(before);
+        if nxui_window_set_root(mount.window, next.handle) != 0 {
+            uiv_failed("NxUI refused the new root");
+        }
+        mount.tree = next;
+        return;
+    }
+    if !uiv_create(next) {
+        return;
+    }
+    if nxui_window_set_root(mount.window, next.handle) != 0 {
+        uiv_failed("NxUI refused the root");
+    }
+    mount.tree = next;
+}
+
+// NxUI calls this after the events of a turn, before it draws.
+fn ui_update_arrived(token: int) -> void {
+    if token != UIV_TOKEN {
+        nxui_log("[NXUI.RX] update with a token this module did not register\n");
+        return;
+    }
+    if let found = g_mount {
+        let changed: bool = rx_bind_take_changed();
+        if changed || found.stale {
+            uiv_rebuild(found);
+        }
+    }
+}
+
+// NxUI calls this when the window is first shown and when its size changes.
+fn ui_resize_arrived(token: int, width: int, height: int) -> void {
+    if token != UIV_TOKEN {
+        nxui_log("[NXUI.RX] resize with a token this module did not register\n");
+        return;
+    }
+    if let found = g_mount {
+        let mut m = found;
+        m.width = width;
+        m.height = height;
+        let class: int = uiv_class_of(width);
+        if class != m.size_class {
+            m.size_class = class;
+            m.stale = true;
+        }
+    }
+}
+
+// Show what `build` describes in `window`, and keep it in step: after an
+// event handler has written a `@Bind` field, or the window changed its
+// width class, `build` runs again and the widgets are changed to match.
+// `build` must only describe; it must not write `@Bind` fields.
+// One window per application can be mounted.  False (logged) when a window
+// is already mounted or NxUI refused.
+pub fn ui_mount(window: Window, build: fn() -> View) -> bool {
+    if let found = g_mount {
+        nxui_log("[NXUI.RX] ui_mount: a window is already mounted\n");
+        return false;
+    }
+    if !window.is_valid() {
+        nxui_log("[NXUI.RX] ui_mount: the window is not valid\n");
+        return false;
+    }
+    let w: int = nxui_window_width(window.handle);
+    let h: int = nxui_window_height(window.handle);
+    let made = Mount {
+        window: window.handle,
+        build: build,
+        tree: nil,
+        width: w,
+        height: h,
+        size_class: uiv_class_of(w),
+        stale: false,
+        rebuilds: 0,
+        failures: 0,
+    };
+    g_mount = made;
+    if nxui_on_update(ui_update_arrived, UIV_TOKEN) != 0 {
+        return false;
+    }
+    if nxui_window_on_resize(window.handle, ui_resize_arrived, UIV_TOKEN) != 0 {
+        return false;
+    }
+    // Writes made while the application set itself up are already in the
+    // first description.
+    uiv_settle();
+    uiv_rebuild(made);
+    return made.failures == 0;
+}
+
+// Build the view again at the next update even though no `@Bind` field
+// changed (state kept somewhere else changed).
+pub fn ui_invalidate() -> void {
+    if let found = g_mount {
+        let mut m = found;
+        m.stale = true;
+    }
+}
+
+// The width class of the mounted window: UI_COMPACT, UI_REGULAR or UI_WIDE.
+pub fn ui_size_class() -> int {
+    if let found = g_mount {
+        return found.size_class;
+    }
+    return UI_REGULAR;
+}
+
+// Width and height of the mounted window's content in pixels (0 when
+// nothing is mounted).
+pub fn ui_width() -> int {
+    if let found = g_mount {
+        return found.width;
+    }
+    return 0;
+}
+
+pub fn ui_height() -> int {
+    if let found = g_mount {
+        return found.height;
+    }
+    return 0;
+}
+
+// How often the view was built, and how many NxUI calls failed while the
+// widgets were brought in step (0 is a clean run).  For tests and logs.
+pub fn ui_rebuild_count() -> int {
+    if let found = g_mount {
+        return found.rebuilds;
+    }
+    return 0;
+}
+
+pub fn ui_view_failures() -> int {
+    if let found = g_mount {
+        return found.failures;
+    }
+    return 0;
+}
+
+// The NxUI handle of the mounted view's top widget (0 when nothing is
+// mounted), and the number of click actions the table holds.  For tests.
+pub fn ui_root_handle() -> int {
+    if let found = g_mount {
+        if let tree = found.tree {
+            return tree.handle;
+        }
+    }
+    return 0;
+}
+
+pub fn ui_click_action_count() -> int {
+    return ui_actions().clicks.len();
 }

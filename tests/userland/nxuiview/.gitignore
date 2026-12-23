@@ -1,0 +1,4 @@
+nxuiview
+nxuiview.c
+*.o
+build/
