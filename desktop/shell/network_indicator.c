@@ -15,6 +15,7 @@
 #include "../include/nxnet.h"
 #include "../include/nxui.h"
 #include "../include/nxsyscall.h"
+#include "settings_service.h"
 #include "nx_config.h"
 
 /* Global indicator state */
@@ -348,13 +349,12 @@ netind_action_t network_indicator_menu_mouse(float lx, float ly, uint8_t buttons
             /* Secured: password entry lives in Settings > Network. */
             char ssid[NXNET_SSID_MAX + 1];
             for (int k = 0; k <= NXNET_SSID_MAX; k++) ssid[k] = w->ssid[k];
-            if (settings_view_show_pane("network") != 0)
+            if (settings_open_join(ssid) != 0)
                 nx_debug_print("[NETIND] Settings unavailable for join sheet\n");
-            network_pane_begin_join(ssid);
             return NETIND_ACTION_CLOSE;
         }
         case NI_E_SETTINGS:
-            if (settings_view_show_pane("network") != 0)
+            if (settings_open_pane("network") != 0)
                 nx_debug_print("[NETIND] could not open Settings > Network\n");
             return NETIND_ACTION_CLOSE;
         default:

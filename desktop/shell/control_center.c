@@ -54,6 +54,8 @@ static int cc_slider_value_at(nxc_rect_t r, int x) {
 #include "../include/nxnet.h"
 #include <stddef.h>
 
+#include "settings_service.h"
+
 /* Config for security settings */
 #include "nx_config.h"
 
@@ -61,7 +63,6 @@ extern void serial_puts(const char *s);
 
 /* ============ External Desktop API ============ */
 
-extern int desktop_launch_app(const char *name);
 
 /* Settings panel IDs (must match settings.h) */
 #define CC_PANEL_NETWORK     1
@@ -72,21 +73,21 @@ extern int desktop_launch_app(const char *name);
 #define CC_PANEL_SECURITY   15
 #define CC_PANEL_KEYBOARD   19
 
-/* Requested Settings panel to open (0 = none, set before launch) */
-static int g_cc_pending_panel = 0;
-
-/* Open Settings app with specific panel */
+/* Open Settings on the page of a panel */
 static void cc_open_settings_panel(int panel_id) {
-    g_cc_pending_panel = panel_id;
-    desktop_launch_app("Settings");
+    const char *page;
+    switch (panel_id) {
+        case CC_PANEL_NETWORK:
+        case CC_PANEL_BLUETOOTH:  page = "network"; break;    /* Bluetooth lives with networking */
+        case CC_PANEL_DISPLAY:    page = "display"; break;
+        case CC_PANEL_SOUND:      page = "sound"; break;
+        case CC_PANEL_APPEARANCE: page = "appearance"; break;
+        case CC_PANEL_SECURITY:   page = "privacy"; break;
+        case CC_PANEL_KEYBOARD:   page = "keyboard"; break;
+        default:                  page = "general"; break;
+    }
+    if (settings_open_pane(page) != 0) serial_puts("[CC] Settings did not open\n");
     control_center_hide();
-}
-
-/* Get pending panel (for Settings app to query) */
-int control_center_get_pending_panel(void) {
-    int p = g_cc_pending_panel;
-    g_cc_pending_panel = 0;
-    return p;
 }
 
 /* ============ Static State ============ */

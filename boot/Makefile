@@ -1,49 +1,54 @@
-# NeolyxOS GUI Bootloader Makefile - Using gnu-efi
-ARCH = x86_64
-GNUEFI_DIR = /usr/lib
+# NeolyxOS UEFI loader: BOOTX64.EFI, from our own headers, library and elf2pe
+#
+#   make          build BOOTX64.EFI
+#   make check    also check that no third-party code is linked in, and that
+#                 a second build gives the same file
+#   make clean    remove build/ (the committed BOOTX64.EFI stays)
+#
+# A failed build leaves BOOTX64.EFI as it was.
 
-CC = gcc
-LD = ld
-OBJCOPY = objcopy
+NXEFI_BOOT := .
+include nxefi.mk
+.DEFAULT_GOAL := all
 
-CFLAGS = -I/usr/include/efi -I/usr/include/efi/$(ARCH) -I. \
-         -DEFI_FUNCTION_WRAPPER \
-         -ffreestanding -fno-stack-protector -fpic -fshort-wchar \
-         -mno-red-zone -Wall -Wno-unused-variable -c
+LOADER_OBJS := $(addprefix $(NXEFI_BUILD)/,main.o graphics.o boot_menu.o)
 
-LDFLAGS = -nostdlib -znocombreloc -T /usr/lib/elf_$(ARCH)_efi.lds \
-          -shared -Bsymbolic \
-          -L$(GNUEFI_DIR) \
-          $(GNUEFI_DIR)/crt0-efi-$(ARCH).o
-
-LIBS = -lefi -lgnuefi
-
-OBJS = main.o graphics.o boot_menu.o
-
-all: BOOTX64.EFI
+# Always copied: a fresh checkout can make an older BOOTX64.EFI look new
+all: $(NXEFI_BUILD)/BOOTX64.EFI
+	cp $< BOOTX64.EFI
 	@echo "✓ NeolyxOS GUI Bootloader built: BOOTX64.EFI"
 
-main.o: main.c graphics.h boot_menu.h
-	$(CC) $(CFLAGS) main.c -o main.o
+$(NXEFI_BUILD)/main.o: graphics.h boot_menu.h
+$(NXEFI_BUILD)/graphics.o: graphics.h logo.h
+$(NXEFI_BUILD)/boot_menu.o: graphics.h boot_menu.h
 
-graphics.o: graphics.c graphics.h logo.h
-	$(CC) $(CFLAGS) graphics.c -o graphics.o
+$(NXEFI_BUILD)/%.o: %.c $(NXEFI_HEADERS) nxefi.mk Makefile
+	@mkdir -p $(@D)
+	$(CC) $(NXEFI_CFLAGS) -Wno-unused-parameter -Wno-unused-variable -Wno-override-init -c $< -o $@
 
-boot_menu.o: boot_menu.c boot_menu.h graphics.h
-	$(CC) $(CFLAGS) boot_menu.c -o boot_menu.o
+$(NXEFI_BUILD)/BOOTX64.elf: $(LOADER_OBJS) $(NXEFI_LIB_OBJS) $(NXEFI_LDSCRIPT)
+	$(NXEFI_LINK)
 
-bootloader.so: $(OBJS)
-	$(LD) $(LDFLAGS) $(OBJS) -o bootloader.so $(LIBS)
+$(NXEFI_BUILD)/BOOTX64.EFI: $(NXEFI_BUILD)/BOOTX64.elf $(ELF2PE)
+	$(ELF2PE) $< $@
 
-BOOTX64.EFI: bootloader.so
-	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic \
-	           -j .dynsym -j .rel -j .rela -j .reloc \
-	           --target=efi-app-$(ARCH) bootloader.so BOOTX64.EFI
+# Names gnu-efi would bring in: its start-up code, self-relocation and library
+GNU_EFI_NAMES := _start|_relocate|_entry|InitializeLib|Print|efi_call[0-9]*|ST|BS|RT|LibRuntime.*
+
+check: all
+	@if nm $(NXEFI_BUILD)/BOOTX64.elf | grep -E ' ($(GNU_EFI_NAMES))$$'; then \
+	    echo "ERROR: gnu-efi symbols in the loader"; exit 1; fi
+	@if grep -nE 'crt0|libefi|libgnuefi|/usr/lib|\.a\b' $(NXEFI_BUILD)/BOOTX64.map; then \
+	    echo "ERROR: the loader links files from outside boot/"; exit 1; fi
+	$(MAKE) --no-print-directory -B NXEFI_BUILD=$(NXEFI_BUILD)/again $(NXEFI_BUILD)/again/BOOTX64.EFI >/dev/null
+	cmp $(NXEFI_BUILD)/BOOTX64.EFI $(NXEFI_BUILD)/again/BOOTX64.EFI
+	@echo "✓ BOOTX64.EFI: own code only, and the build is reproducible"
 
 clean:
-	rm -f *.o *.so *.EFI
+	rm -rf $(NXEFI_BUILD)
 
 install: BOOTX64.EFI
 	@echo "Copy BOOTX64.EFI to EFI/BOOT/ on disk image"
 
-.PHONY: all clean install
+.PHONY: all check clean install
+.SECONDARY:
