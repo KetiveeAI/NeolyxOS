@@ -31,12 +31,20 @@ applies only to the dock layout.
 ## Behaviour
 
 - **Running indicators** come from the shell's window table (`desktop_window_slot`). The dock
-  hashes the id, flags and title of every slot each frame, which costs 16 slot reads. It
+  hashes the id, flags, title and icon kind of every slot each frame, which costs 16 slot reads. It
   rebuilds the item model only when that hash or the pinned list changes. A window belongs
   to an app when both have the same icon kind (`nxapp_icon_from_name`, plus local aliases
   such as "Task Manager"), or, for generic apps, the same name ignoring case.
   `dock_set_running` is kept so existing callers still build, but indicators no longer
   depend on it.
+- **A title is not proof of who owns a window.** Any app can call its window "System Settings".
+  For the icons of things NeolyxOS ships (Files, Notes, Calculator, Settings, Task Manager,
+  Shell, Font Manager, Trash), a window is attached only when the shell draws it itself
+  (`nxserver_window_pid` is 0) or when the shell started its process as the program of that
+  name (`desktop_app_started_pid`). Any other window with such a title gets its own item with
+  the generic icon, so clicking the Settings icon starts the real Settings. Launching by name
+  follows the same rule (`window_is_named_app` in `desktop_shell.c`). Windows of all other
+  apps are matched by title alone, so two of those apps can still share an item.
 - **Magnification.** The pointer is mapped against the rest layout, never the magnified one,
   so the scale of each item depends only on the pointer and there is no feedback jitter.
   Each item scales by a smooth bump that reaches 2.6 icon slots either side of the pointer.

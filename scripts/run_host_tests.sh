@@ -68,9 +68,9 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_remove_test bootlog_test cursor_image_test elf2pe_test fat_alloc_test
-       fat_powercut_test fat_truncate_test fetch_client_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test mmap_area_test
-       nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test
+KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_remove_test bootlog_test cursor_image_test dock_owner_test elf2pe_test
+       fat_alloc_test fat_powercut_test fat_truncate_test fetch_client_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test
+       mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test
        nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxcatalogue_test nxconfig_test nxefi_headers_test nxefi_lib_test
        nxfetch_test nxfiles_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
        nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test nxsh_parse_test nxstore_test nxterm_test nxui_cursor_test nxvideo_avi_test
@@ -240,6 +240,8 @@ run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
 run_test app_drawer_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -DNX_HOST_PREVIEW -Idesktop/include -Idesktop/shell -Isdk/nxpkg -Ikernel/include/core \
     tests/host/app_drawer_test.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxpkg.c
+run_test dock_owner_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -DNX_HOST_PREVIEW -Idesktop/include -Idesktop/shell -Ikernel/include/core -Ikernel/include/drivers tests/host/dock_owner_test.c desktop/lib/nxicons/nxapp_icons.c
 run_test nxproc_test -- -std=c11 -O1 -Wall -Wextra -DNX_HOST_PREVIEW -DNXPROC_NO_DEMO -Idesktop/include \
     -Ikernel/include -Ikernel/include/core -Ikernel/include/drivers tests/host/nxproc_test.c desktop/lib/nxproc.c
 run_test nxs_clip_test -- -std=c11 -O1 -Wall -Wextra -fsanitize=address,undefined \

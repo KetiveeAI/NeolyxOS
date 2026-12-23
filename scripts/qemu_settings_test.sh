@@ -8,12 +8,13 @@
 #           the mouse (theme, Night Mode, Dock, volume, a stored switch, a security setting);
 #           a second click on the Dock does not start a second copy;
 #           bustest: every other app is refused that service;
-#           an app whose window is titled "System Settings" does not come up
-#           when Settings is opened from Search;
+#           an app with windows titled "System Settings" and "Shell" does
+#           not come up when Settings is opened from the Dock or from Search,
+#           or Shell from the Dock;
 #   boot 2  Settings opens from the App Drawer; the changes are still there;
 #           Settings crashes (illegal instruction): the desktop goes on and
 #           Settings opens again.
-# The crash and the false title come from patched programs in the private
+# The crash and the false titles come from patched programs in the private
 # copy only. Coordinates are for the default 1280x800 screen.
 #
 # Usage: scripts/qemu_settings_test.sh [options]
@@ -150,7 +151,7 @@ boot() {
     wait_for "[DESKTOP] Initial render complete" "$BOOT_TIMEOUT"
 }
 
-# ---- Private copy: Setup done, and nxwtest's window takes Settings' title ----
+# ---- Private copy: Setup done, and nxwtest's windows take Settings' and Shell's titles ----
 cp "$IMAGE" "$DISK" || fail "cannot copy $IMAGE"
 mdir -i "$DISK" ::/System/Config >/dev/null 2>&1 || { mmd -i "$DISK" ::/System; mmd -i "$DISK" ::/System/Config; } 2>/dev/null
 printf '# NeolyxOS first-run setup marker (written by scripts/qemu_settings_test.sh)\n[setup]\n' \
@@ -160,14 +161,16 @@ mcopy -i "$DISK" ::/apps/nxwtest "$WORK/nxwtest" && mcopy -i "$DISK" ::/apps/Set
 python3 - "$WORK/nxwtest" <<'PY' || fail "cannot patch nxwtest"
 import sys
 d = open(sys.argv[1], 'rb').read()
-a, b = b'nxwtest: square\0', b'System Settings\0'
-assert len(a) == len(b) and d.count(a) == 1
-open(sys.argv[1], 'wb').write(d.replace(a, b))
+for a, b in ((b'nxwtest: square\0', b'System Settings\0'), (b'nxwtest: ticks\0', b'Shell'.ljust(15, b'\0'))):
+    assert len(a) == len(b) and d.count(a) == 1
+    d = d.replace(a, b)
+open(sys.argv[1], 'wb').write(d)
 PY
 mcopy -o -i "$DISK" "$WORK/nxwtest" ::/apps/nxwtest || fail "cannot write nxwtest"
 
 CONNECTED="(/apps/Settings) CONNECT sys.settings -> desktop"
 OPEN="[VIEWHOST] System Settings: window open"
+SHELL_OPEN="[SHELL] tab opened"
 
 # ================= Boot 1: change =================
 boot serial1.log; check desktop_ready $?
@@ -206,10 +209,18 @@ since "$from" | grep -aF "[bustest] ok   CONNECT to sys.settings is refused to o
 
 from=$(lines); drawer_open nxwtest
 wait_for "the interactive windows open" 60 "$from"; check false_title_shown $?
-# From Search: the Dock still groups windows by title alone
+sleep 1; shot false_title.ppm
+# Each false title has its own Dock item, so the row is two icons (112 px)
+# wider and the pinned icons are 56 px further left
+from=$(lines); click 601 757
+wait_for "$OPEN" 20 "$from"; check false_title_not_used_by_dock $?
+from=$(lines); key meta_l-w 1
+wait_for "('Settings') exited with code 0" 10 "$from"; check real_settings_closes $?
 from=$(lines); search_open settings
 wait_for "$OPEN" 20 "$from"; check false_title_not_used $?
-shot false_title.ppm
+from=$(lines); click 657 757
+wait_for "$SHELL_OPEN" 20 "$from"; check false_shell_title_not_used $?
+sleep 1; shot false_title_dock.ppm
 stop_qemu
 
 PREFS="$(mtype -i "$DISK" ::/System/Config/user_defaults.nlc 2>/dev/null | tr -d '\r')"
