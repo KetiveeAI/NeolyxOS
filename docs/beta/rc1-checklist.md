@@ -40,7 +40,7 @@ decision), **Unknown** (not verified).
 | 18 | The app signing key has a backup | Owner | Ops #218, overdue since 2026-12-16: one copy exists. If it is lost, no app update can be signed with the key the image trusts | Owner |
 | 19 | RC1 is tagged, with the image, its SHA-256 and release notes | Open | No git tag, GitHub release or written release procedure exists | S10 |
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
-| 21 | The store client and Store app work | Open | Not on `main`; proposal in #99, waiting for decision 11 | S7 |
+| 21 | The store client and Store app work | Open | Design approved 2026-12-23 (decision 11). Being built in six pull requests; the first is the version check | S7 |
 | 22 | Settings runs as its own process | Open | Still inside the desktop process on `main` | S2 |
 | 23 | RAM above 4 GB is safe to use | Open | Not started; D7 approved 2026-12-22, Option A | S9 |
 | 24 | The loader builds without gnu-efi | Open | `boot/Makefile` still links gnu-efi; D8 approved 2026-12-22, not started | S9 |
@@ -59,7 +59,7 @@ decision), **Unknown** (not verified).
 | 8 | Fonts in the public repository (ops #600): 144 of 256 files in `desktop/apps/FontManager.app/resources/fonts` carry Microsoft's "any other use is prohibited" terms, and 87 others name Bitstream. `config/image-apps.list` does not put them on the image | Item 17. Removing them from git history rewrites the public branch, so it needs the owner's word | They stay public |
 | 9 | Licence: `LICENSE` forbids redistribution, but 392 tracked files say `SPDX-License-Identifier: MIT` | Item 17, and what beta users may do with the image | The two texts contradict each other |
 | 10 | A damaged account file locks the user out for good (#97). Its author recommends keeping that for the beta, because any way back in is also a way around the password | Nothing | It ships that way and must be in the beta notes |
-| 11 | Store client: 10 decisions (#99, section 11) | The store client and Store app, which are in scope for this beta | The freeze slips, or the owner drops the store |
+| 11 | Store client: 10 decisions (#99, section 11): **decided 2026-12-23**, all 10 as recommended (`docs/desktop/proposals/store-client.md`) | Nothing now; the work is item 21. The public server and the real keys are still the owner's to create | Answered |
 | 12 | New system call for the hardware cursor (#103) | Nothing; it is off by default | Answered: #103 was merged on 2026-12-22 |
 
 ## 3. Known limits to state in the beta notes
@@ -75,7 +75,6 @@ decision), **Unknown** (not verified).
 - **If the desktop crashes, the screen is gone until a restart** (same
   document, item 4; not checked again).
 - **One account**, and its password cannot be changed.
-- **An older signed package can replace a newer app** (found in #99).
 - **No store**, no app removal, no signing key rotation or revocation.
 - **No sound for apps**, no IPv6, TLS 1.3 only.
 - **Setup says "Not connected" on wired networks**, because it only looks at
