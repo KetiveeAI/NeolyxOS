@@ -23,7 +23,11 @@
  *      <root>/.staging-<name>.app, and the volume is flushed.
  *   5. If <root>/<name>.app exists, its manifest.npa must carry the same
  *      bundle_id; otherwise the package is refused before step 4 (one app
- *      can never replace another that happens to share its name). The old
+ *      can never replace another that happens to share its name), and its
+ *      version must not be higher than the package's: an old signed package
+ *      with a known hole must not replace a fixed one. The same version may
+ *      be installed again. A higher version of the same bundle_id under
+ *      another name refuses the package too. There is no override. The old
  *      bundle is renamed to <root>/.previous-<name>.app and flushed.
  *   6. The staging folder is renamed to <root>/<name>.app and flushed. If
  *      either fails the new bundle is taken out and the previous one
@@ -60,6 +64,7 @@
 #define NXINSTALL_PATH_MAX   512     /* any path the engine builds, with NUL */
 #define NXINSTALL_NAME_MAX   63      /* bundle folder name without ".app" */
 #define NXINSTALL_LOG_MAX    384     /* one log line, with NUL */
+#define NXINSTALL_APPS_MAX   1024    /* entries of the install folder that are looked at */
 #define NXINSTALL_RECOVER_MAX 256    /* leftovers handled in one nxinstall_recover */
 #define NXINSTALL_MANIFEST_READ_MAX NXPKG_MAX_MANIFEST
 
@@ -70,7 +75,8 @@ typedef enum {
     NXINSTALL_ERR_SIGNATURE,  /* unsigned, unknown signer or bad signature */
     NXINSTALL_ERR_NAME,       /* the app name cannot be a folder name */
     NXINSTALL_ERR_CONFLICT,   /* another app (other bundle_id) has that name */
-    NXINSTALL_ERR_IO          /* a file system call failed */
+    NXINSTALL_ERR_IO,         /* a file system call failed */
+    NXINSTALL_ERR_OLDER       /* a newer version of the app is installed */
 } nxinstall_status_t;
 
 /* What a path is, as fs->kind reports it */
@@ -146,6 +152,23 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
                                      const nxsign_key_t *keys, size_t key_count,
                                      const nxinstall_fs_t *fs, uint8_t *scratch,
                                      nxinstall_result_t *out, char *error);
+
+/**
+ * nxinstall_check_installed - The rules of step 5 on their own: may the app
+ * described by @m be installed next to what is in @root? nxinstall_package
+ * applies the same function, so a caller that asks the user first can refuse
+ * early and say what an update changes. Reads only.
+ * @root, @fs, @scratch, @error: as for nxinstall_package
+ * @m:         the manifest of the package
+ * @installed: receives the manifest of the copy that would be replaced
+ * @replacing: receives 1 when there is such a copy, else 0
+ * Returns NXINSTALL_OK, or why it is refused: NXINSTALL_ERR_CONFLICT,
+ * NXINSTALL_ERR_OLDER, NXINSTALL_ERR_NAME, NXINSTALL_ERR_IO or
+ * NXINSTALL_ERR_ARG.
+ */
+nxinstall_status_t nxinstall_check_installed(const char *root, const nxmanifest_t *m,
+                                             const nxinstall_fs_t *fs, uint8_t *scratch,
+                                             nxmanifest_t *installed, int *replacing, char *error);
 
 /**
  * nxinstall_recover - Repair what interrupted installs left in @root: the

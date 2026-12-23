@@ -15,6 +15,8 @@
  *     installed one is untouched;
  *   - an update replaces the old copy; a failure half way leaves the old
  *     copy exactly as it was and no staging folder behind;
+ *   - an older version is refused, also beside a newer one that is
+ *     installed under another name, and nothing is written;
  *   - every file system call of an install fails in turn, once and for
  *     good, and stops in turn as a crash would: the app is always whole;
  *   - leftovers of an interrupted install are cleaned up, by the next
@@ -253,6 +255,11 @@ static int cb_find(void *ctx, const char *dir, const char *prefix, uint32_t skip
     }
     closedir(d);
     return found;
+}
+
+static int cb_find_fails(void *ctx, const char *dir, const char *prefix, uint32_t skip, char *name, uint32_t cap) {
+    (void)ctx; (void)dir; (void)prefix; (void)skip; (void)name; (void)cap;
+    return -1;
 }
 
 static void cb_log(void *ctx, const char *line) {
@@ -691,6 +698,106 @@ static void test_recover(void) {
           failed == 0, "no install folder: nothing to do");
 }
 
+static int order_of(const char *a, const char *b) {
+    int order = 7;
+    return nxmanifest_version_compare(a, b, &order) == 0 ? order : 99;
+}
+
+static void test_versions(void) {
+    /* Numbers, not text; every pair both ways */
+    static const char *const sorted[] = {
+        "0.0.0", "0.0.1", "0.0.9", "0.0.10", "0.1.0", "0.9.9", "0.10.0", "1.0.0", "1.2.9", "1.2.10",
+        "1.10.0", "2.0.0", "9.9.9", "10.0.0", "999999999.0.0", "999999999.999999999.999999999"
+    };
+    int n = (int)(sizeof(sorted) / sizeof(sorted[0])), right = 1;
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < n; k++) right &= order_of(sorted[i], sorted[k]) == (i > k) - (i < k);
+    CHECK(right, "versions order as three numbers");
+    CHECK(order_of("01.002.0", "1.2.0") == 0 && order_of("1.09.0", "1.10.0") == -1, "leading zeros do not count");
+    static const char *const bad[] = { "", "1", "1.2", "1.2.", "1.2.3.4", "1.2.x", "-1.2.3", "1..3", " 1.2.3", "1.2.3 ",
+                                       "1234567890.0.0" };
+    int refused = 1;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        refused &= order_of(bad[i], "1.0.0") == 99 && order_of("1.0.0", bad[i]) == 99;
+    CHECK(refused, "what is not a version is not compared");
+    CHECK(nxmanifest_version_compare(NULL, "1.0.0", &n) == -1 && nxmanifest_version_compare("1.0.0", "1.0.0", NULL) == -1,
+          "NULL refused");
+}
+
+static void build_version(const char *name, const char *version, const char *id) {
+    make_manifest(name, version, id);
+    build_signed(NXPKG_MODE_EXEC, NXPKG_MODE_FILE, NULL);
+}
+
+/* An old signed package must not replace a newer app */
+static void test_downgrade(void) {
+    nxinstall_result_t r;
+    char err[NXAPP_ERROR_MAX], v1_10[1024];
+    make_prog(prog, 2, 62, 0);
+    build_version("Rolls", "1.10.0", "com.example.rolls");
+    snprintf(v1_10, sizeof(v1_10), "%s", manifest_text);
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_OK, "1.10.0 installs");
+    int others = folder_entries();
+
+    static const char *const older[] = { "1.9.0", "1.9.99", "0.99.99", "1.2.0" };
+    for (size_t i = 0; i < sizeof(older) / sizeof(older[0]); i++) {
+        build_version("Rolls", older[i], "com.example.rolls");
+        fs_reset();
+        CHECK(install(&r, err) == NXINSTALL_ERR_OLDER && r.changed == 0, "an older version is refused");
+        CHECK(strstr(err, older[i]) && strstr(err, "1.10.0"), "the refusal names both versions");
+        CHECK(strstr(fsc.last_log, "refused") != NULL, "the refusal is logged");
+        CHECK(fsc.ops == 0, "nothing on the disk was changed");
+    }
+    CHECK(file_equals("Rolls.app/manifest.npa", (const uint8_t *)v1_10, strlen(v1_10)), "the newer version is untouched");
+
+    /* The same old package under another name */
+    build_version("Rolls Old", "1.9.0", "com.example.rolls");
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_ERR_OLDER && fsc.ops == 0, "refused beside the newer version too");
+    CHECK(folder_entries() == others, "no second folder");
+
+    /* Another app's version does not matter */
+    build_version("Unrelated", "0.0.1", "com.example.unrelated");
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_OK, "another app may have a lower version");
+
+    /* What the dialog asks first */
+    nxpkg_t pkg;
+    nxmanifest_t m, have;
+    int replacing = 9;
+    build_version("Rolls", "1.11.0", "com.example.rolls");
+    fs_reset();
+    nxapp_check_package(pkg_buf, pkg_len, &pkg, &m, err);
+    CHECK(nxinstall_check_installed(root, &m, &FS, scratch, &have, &replacing, err) == NXINSTALL_OK && replacing == 1 &&
+          strcmp(have.version, "1.10.0") == 0, "an update reports the installed version");
+    CHECK(fsc.ops == 0, "the check changes nothing");
+    snprintf(m.version, sizeof(m.version), "1.9.0");
+    CHECK(nxinstall_check_installed(root, &m, &FS, scratch, &have, &replacing, err) == NXINSTALL_ERR_OLDER && replacing == 0,
+          "the check refuses an older version");
+    snprintf(m.name, sizeof(m.name), "Fresh");
+    snprintf(m.bundle_id, sizeof(m.bundle_id), "com.example.fresh");
+    CHECK(nxinstall_check_installed(root, &m, &FS, scratch, &have, &replacing, err) == NXINSTALL_OK && replacing == 0,
+          "a new app replaces nothing");
+    CHECK(nxinstall_check_installed(root, NULL, &FS, scratch, &have, &replacing, err) == NXINSTALL_ERR_ARG &&
+          nxinstall_check_installed("x", &m, &FS, scratch, &have, &replacing, err) == NXINSTALL_ERR_ARG, "bad arguments refused");
+
+    /* The same version again, then the update */
+    build_version("Rolls", "1.10.0", "com.example.rolls");
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_OK && r.replaced == 1, "the same version may be installed again");
+    build_version("Rolls", "1.11.0", "com.example.rolls");
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_OK && r.replaced == 1, "a newer version replaces it");
+
+    /* The folder cannot be listed: refused, not waved through */
+    build_version("Rolls Old", "1.9.0", "com.example.rolls");
+    fs_reset();
+    FS.find = cb_find_fails;
+    CHECK(install(&r, err) == NXINSTALL_ERR_IO && fsc.ops == 0, "refused when the installed apps cannot be listed");
+    fs_reset();
+}
+
 static void test_names_and_args(void) {
     CHECK(nxinstall_name_ok("Calculator"), "plain name ok");
     CHECK(nxinstall_name_ok("Archive Pie"), "space inside ok");
@@ -834,6 +941,8 @@ int main(void) {
     test_install();
     test_every_step();
     test_recover();
+    test_versions();
+    test_downgrade();
     test_names_and_args();
     test_signatures();
 

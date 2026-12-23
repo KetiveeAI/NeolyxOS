@@ -10,6 +10,7 @@
  */
 
 #include "../include/app_install.h"
+#include "../include/app_install_text.h"
 #include "../include/app_drawer.h"
 #include "../include/nxsyscall.h"
 #include "../include/nxglass.h"
@@ -31,7 +32,7 @@ extern void serial_puts(const char *s);
 #define AI_ERR_NOMEM   (-12)
 #define AI_ERR_TOOBIG  (-27)
 
-#define AI_TEXT_MAX    320
+#define AI_TEXT_MAX    APP_INSTALL_TEXT_MAX
 #define AI_TREE_DEPTH  16          /* deepest folder remove_tree walks */
 #define AI_DIR_BATCH   32
 #define AI_FIND_MAX    256         /* entries of /Applications looked at for leftovers */
@@ -263,6 +264,7 @@ static int fs_find(void *ctx, const char *dir, const char *prefix, uint32_t skip
     uint32_t count = 0;
     if (nx_readdir(dir, ents, AI_FIND_MAX, &count) != 0) return -1;
     if (count > AI_FIND_MAX) count = AI_FIND_MAX;
+    int cut = count == AI_FIND_MAX;    /* there may be entries that were not returned */
     for (uint32_t i = 0; i < count; i++) {
         nx_dirent_t *e = &ents[i];
         e->name[NX_DIRENT_NAME_MAX] = '\0';
@@ -273,7 +275,7 @@ static int fs_find(void *ctx, const char *dir, const char *prefix, uint32_t skip
         ai_copy(name, (int)cap, e->name);
         return 1;
     }
-    return 0;
+    return cut ? -1 : 0;
 }
 
 static void fs_log(void *ctx, const char *line) {
@@ -419,31 +421,26 @@ int app_install_request(const char *path, const char *requester) {
     }
     ai_copy(g_ai.signer, (int)sizeof(g_ai.signer), g_ai.keys[which].name);
 
-    /* Ask the user */
-    char *t = g_ai.title;
-    ai_copy(t, (int)sizeof(g_ai.title), "Install ");
-    ai_cat(t, (int)sizeof(g_ai.title), g_ai.manifest.name);
-    ai_cat(t, (int)sizeof(g_ai.title), "?");
-    char *m = g_ai.message;
-    int cap = (int)sizeof(g_ai.message);
-    ai_copy(m, cap, "Version ");
-    ai_cat(m, cap, g_ai.manifest.version);
-    ai_cat(m, cap, " (");
-    ai_cat(m, cap, g_ai.manifest.bundle_id);
-    ai_cat(m, cap, "), signed by ");
-    ai_cat(m, cap, g_ai.signer);
-    ai_cat(m, cap, ". Asked by ");
-    ai_cat(m, cap, g_ai.requester);
-    ai_cat(m, cap, ". It asks for: ");
-    if (g_ai.manifest.permission_count == 0) {
-        ai_cat(m, cap, "no permissions");
-    } else {
-        for (uint32_t i = 0; i < g_ai.manifest.permission_count && i < NXMANIFEST_MAX_PERMISSIONS; i++) {
-            if (i) ai_cat(m, cap, ", ");
-            ai_cat(m, cap, g_ai.manifest.permissions[i]);
-        }
+    /* What is installed: refuse an older version now, with a reason the user
+     * can act on. nxinstall_package applies the same rules again. */
+    nxmanifest_t installed;
+    int replacing = 0;
+    char bad[NXAPP_ERROR_MAX];
+    nxinstall_status_t ist = nxinstall_check_installed(APP_INSTALL_ROOT, &g_ai.manifest, &k_fs, g_ai_scratch,
+                                                       &installed, &replacing, bad);
+    if (ist != NXINSTALL_OK) {
+        char msg[AI_TEXT_MAX];
+        ai_copy(msg, (int)sizeof(msg), "Nothing was changed. ");
+        ai_cat(msg, (int)sizeof(msg), bad[0] ? bad : nxinstall_strerror(ist));
+        ai_cat(msg, (int)sizeof(msg), ".");
+        ai_show_result(ist == NXINSTALL_ERR_OLDER ? "A Newer Version Is Installed" : "Cannot Install", msg);
+        return AI_ERR_PERM;
     }
-    ai_cat(m, cap, ".");
+
+    /* Ask the user */
+    const nxmanifest_t *old = replacing ? &installed : 0;
+    app_install_title(g_ai.title, (int)sizeof(g_ai.title), &g_ai.manifest, old);
+    app_install_describe(g_ai.message, (int)sizeof(g_ai.message), &g_ai.manifest, old, g_ai.signer, g_ai.requester);
     g_ai.state = AI_CONFIRM;
     g_ai.hovered = -1;
     g_ai.pressed = -1;
