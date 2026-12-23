@@ -15,10 +15,10 @@
  *   [SETTINGS] config <section>.<key>: <old> -> <new>
  * and every rejected change as "[SETTINGS] config rejected ...".
  *
- * Note: nxc_config_save() is the config layer's persistence point. The
- * layer currently keeps values in memory (its VFS write is a TODO in
- * lib/nxconfig.c), so preferences last for the session until it lands;
- * nothing in this file needs to change when it does.
+ * nxc_config_save() writes the file at once, so a change survives a restart.
+ * Only the desktop links this file: /System/Config is writable by system
+ * processes only. The Settings program has its own sprefs_* calls, which
+ * ask the desktop (settings_client.c).
  *
  * Copyright (c) 2025 KetiveeAI
  */

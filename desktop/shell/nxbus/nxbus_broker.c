@@ -73,6 +73,8 @@ typedef struct {
     nxbus_broker_hooks_t hooks;
     bb_client_t          clients[NXB_CLIENTS_MAX];
     nxb_tables_t         tables;
+    nxbus_hosted_t       hosted[NXB_HOSTED_MAX];    /* services of the desktop itself */
+    int                  hosted_count;
     nxbus_broker_stats_t stats;
     uint8_t              rx[NX_CHAN_DATA_MAX];
     nx_handle_t          rx_handles[NX_CHAN_HANDLES_MAX];
@@ -416,6 +418,13 @@ int nxbus_broker_default_allow(const nxbus_peer_t *caller, int op, const char *t
     return nxb_default_allow(caller, op, target, &g_bb.tables);
 }
 
+/* The desktop's own service of this name, or NULL. */
+static const nxbus_hosted_t *bb_hosted(const char *name) {
+    for (int i = 0; i < g_bb.hosted_count; i++)
+        if (bb_streq(g_bb.hosted[i].name, name)) return &g_bb.hosted[i];
+    return NULL;
+}
+
 /* ============ Requests ============ */
 
 static void bb_req_hello(bb_client_t *c, const nxb_hdr_t *h, const nxb_hello_t *m) {
@@ -452,7 +461,8 @@ static void bb_req_register(bb_client_t *c, const nxb_hdr_t *h, const nxb_name_r
         (void)bb_reply_error(c, h->id, h->op, -NXB_EPERM);
         return;
     }
-    int r = nxb_service_add(&g_bb.tables, bb_index(c), &c->peer, name, m->flags);
+    int r = bb_hosted(name) ? -NXB_EEXIST
+                            : nxb_service_add(&g_bb.tables, bb_index(c), &c->peer, name, m->flags);
     bb_lg_begin(); bb_lg_peer(&c->peer); bb_lg_str(" REGISTER "); bb_lg_str(name);
     bb_lg_str((m->flags & NXB_SVC_PUBLIC) ? " public" : " private");
     if (r != 0) { bb_lg_str(" refused: "); bb_lg_dec(r); }
@@ -473,6 +483,48 @@ static void bb_req_unregister(bb_client_t *c, const nxb_hdr_t *h, const nxb_name
     (void)bb_reply_ok(c, h->id, 0);
 }
 
+/*
+ * LOOKUP and CONNECT of a service the desktop hosts.
+ * @return 1 when the request named one (it has been answered), 0 otherwise
+ */
+static int bb_try_hosted(bb_client_t *c, const nxb_hdr_t *h, const nxb_name_req_t *m) {
+    char name[NXB_NAME_MAX];
+    if (m->reserved != 0 || m->flags != 0 || nxb_name_check(m->name, name, 0) != 0) return 0;
+    const nxbus_hosted_t *s = bb_hosted(name);
+    if (!s) return 0;
+    if (!s->allow(&c->peer, s->ctx)) {
+        g_bb.stats.denied++;
+        bb_lg_begin(); bb_lg_str("denied: "); bb_lg_peer(&c->peer); bb_lg_str(" ");
+        bb_lg_str(bb_op_name(h->op)); bb_lg_str(" "); bb_lg_str(name); bb_lg_end();
+        (void)bb_reply_error(c, h->id, h->op, -NXB_ENOENT);
+        return 1;
+    }
+    nx_handle_t ends[2] = { 0, 0 };
+    if (h->op == NXB_OP_CONNECT) {
+        int r = (int)syscall2(SYS_CHAN_CREATE, (int64_t)(uintptr_t)ends, 0);
+        if (r != 0 || ends[0] <= 0 || ends[1] <= 0) {
+            bb_lg_begin(); bb_lg_str("chan.create for CONNECT failed: "); bb_lg_dec(r); bb_lg_end();
+            if (r == 0) { bb_close(ends[0]); bb_close(ends[1]); }
+            (void)bb_reply_error(c, h->id, h->op, -NXB_ENOMEM);
+            return 1;
+        }
+        r = s->accept(&c->peer, ends[1], s->ctx);
+        if (r != 0) {
+            bb_close(ends[0]);
+            bb_close(ends[1]);
+            (void)bb_reply_error(c, h->id, h->op, -NXB_EAGAIN);
+            return 1;
+        }
+        bb_lg_begin(); bb_lg_peer(&c->peer); bb_lg_str(" CONNECT "); bb_lg_str(name);
+        bb_lg_str(" -> desktop"); bb_lg_end();
+    }
+    uint16_t op = h->op == NXB_OP_CONNECT ? NXB_OP_CONNECTED : NXB_OP_FOUND;
+    nxb_found_t *f = (nxb_found_t *)bb_tx_begin(op, h->id, (uint32_t)sizeof(nxb_found_t));
+    f->owner.flags = NXB_PEER_SYSTEM;       /* PID 0, as for events the desktop publishes */
+    (void)bb_reply(c, (uint32_t)(sizeof(nxb_hdr_t) + sizeof(nxb_found_t)), ends[0]);
+    return 1;
+}
+
 /* LOOKUP and CONNECT share the checks. A service the caller may not see
  * is answered like one that does not exist. NULL after the ERROR. */
 static const nxb_service_t *bb_visible_service(bb_client_t *c, const nxb_hdr_t *h,
@@ -491,6 +543,7 @@ static const nxb_service_t *bb_visible_service(bb_client_t *c, const nxb_hdr_t *
 }
 
 static void bb_req_lookup(bb_client_t *c, const nxb_hdr_t *h, const nxb_name_req_t *m) {
+    if (bb_try_hosted(c, h, m)) return;
     char name[NXB_NAME_MAX];
     const nxb_service_t *s = bb_visible_service(c, h, m, name);
     if (!s) return;
@@ -506,6 +559,7 @@ static void bb_req_lookup(bb_client_t *c, const nxb_hdr_t *h, const nxb_name_req
  * (CONNECTED). After that the two talk without the broker.
  */
 static void bb_req_connect(bb_client_t *c, const nxb_hdr_t *h, const nxb_name_req_t *m) {
+    if (bb_try_hosted(c, h, m)) return;
     char name[NXB_NAME_MAX];
     const nxb_service_t *s = bb_visible_service(c, h, m, name);
     if (!s) return;
@@ -873,6 +927,22 @@ void nxbus_broker_poll(void) {
         bb_flush(c);
         if (c->dead) bb_disconnect(c, "client closed its connection");
     }
+}
+
+int nxbus_broker_host(const nxbus_hosted_t *svc) {
+    if (!g_bb.ready) return -NXB_EPIPE;
+    if (!svc || !svc->name || !svc->allow || !svc->accept) return -NXB_EINVAL;
+    char in[NXB_NAME_MAX], name[NXB_NAME_MAX];
+    uint32_t n = 0;
+    while (n < NXB_NAME_MAX - 1 && svc->name[n]) { in[n] = svc->name[n]; n++; }
+    if (svc->name[n] != '\0') return -NXB_EINVAL;
+    for (; n < NXB_NAME_MAX; n++) in[n] = '\0';
+    if (nxb_name_check(in, name, 0) != 0 || nxb_name_space(name) != NXB_NS_SYS) return -NXB_EINVAL;
+    if (bb_hosted(name) || nxb_service_find(&g_bb.tables, name)) return -NXB_EEXIST;
+    if (g_bb.hosted_count >= NXB_HOSTED_MAX) return -NXB_ENOMEM;
+    g_bb.hosted[g_bb.hosted_count++] = *svc;
+    bb_lg_begin(); bb_lg_str("the desktop offers "); bb_lg_str(name); bb_lg_end();
+    return 0;
 }
 
 int nxbus_broker_publish(const char *topic, const void *data, uint32_t len) {

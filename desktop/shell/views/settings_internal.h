@@ -1,16 +1,22 @@
 /*
  * NeolyxOS - System Settings: internal interfaces (Settings area only)
  *
- * Shared between the files of the Settings app view:
+ * Settings runs as its own process (desktop/viewhost/settings). In it:
  *   settings_view.c          window, sidebar, search, navigation
  *   settings_ui.c            immediate-mode form layout for panes ("sui")
- *   settings_prefs.c         validated, audited access to the .nlc config
- *   settings_dock_adapter.c  the only file that talks to dock.h
+ *   settings_client.c        the link to the desktop: state, changes and
+ *                            the sprefs_* calls
+ *   settings_dock_adapter.c  the dock settings, over that link
  *   settings_sysinfo.c       read-only system information clients
  *   settings_panes_*.c       the panes (settings_panes_security.c: App
  *                            Permissions, Passwords, Devices)
+ * In the desktop:
+ *   settings_prefs.c         the preference store (sprefs_*), validated
+ *                            and audited
+ *   shell/settings_service.c applies what Settings asks for
+ * In both: settings_util.c and shell/settings_check.c.
  *
- * Nothing outside shell/views/settings_*.c may include this header.
+ * Nothing else may include this header.
  *
  * Copyright (c) 2025 KetiveeAI
  */
@@ -23,6 +29,7 @@
 #include "nxui.h"
 #include "nxglass.h"
 #include "settings_pane.h"
+#include "settings_proto.h"
 
 /* ============ Logging ============ */
 
@@ -48,7 +55,7 @@ void sx_join3(char *dst, int cap, const char *a, const char *b, const char *c);
 /* Go to a pane by id inside the open Settings window (pushes history).
  * Returns 0, or -1 if the id is unknown. */
 int settings_navigate(const char *pane_id);
-/* Focus an app window by name if open, otherwise launch it. Returns 0 on success. */
+/* Ask the desktop to open "Task Manager" or "Font Manager". 0 on success. */
 int settings_open_app(const char *name);
 /* Sidebar row height preference (Appearance > Sidebar icon size): 0,1,2. */
 int  settings_sidebar_size(void);
@@ -172,7 +179,41 @@ void sui_status(sui_t *ui, const char *label, const char *badge, nxc_color_t col
 float sui_wrap_text(nxc_canvas_t *c, nxui_text_style_t style, float x, float y, float w,
                     const char *text, nxc_color_t color, int draw);
 
-/* ============ Preferences (settings_prefs.c) ============ */
+/* ============ The desktop (settings_client.c; Settings process only) ============ */
+
+#define SC_APPS_MAX 48      /* NXPOLICY_MAX_APPS */
+
+/* Connect and read the state. 0, or a negative code: the panes then show
+ * defaults, say that nothing can be changed, and sset_poll keeps trying. */
+int  sset_start(void);
+/* Take messages from the desktop and refresh the state about once a
+ * second. 1 when the window should be drawn again. */
+int  sset_poll(void);
+int  sset_connected(void);
+/* The state the desktop last sent (never NULL). */
+const settings_state_t *sset_state(void);
+int32_t sset_get(settings_id_t id);
+/* Change a setting; preview applies it without saving. 0,
+ * SETTINGS_NOT_SAVED (in force until restart) or a negative code. */
+int  sset_set(settings_id_t id, int32_t value, int preview);
+int  sset_action(settings_action_id_t action);
+/* Result of the last change (0 when it was applied and saved). */
+int  sset_last_result(void);
+void sset_forget_result(void);
+
+/* App permissions: a copy, read again by sset_apps_refresh and after each
+ * change. The pointers stay valid until then. */
+int  sset_apps_refresh(void);
+int  sset_app_count(void);
+const settings_app_t *sset_app_at(int i);
+int  sset_refusal_count(void);
+const settings_refusal_t *sset_refusal_at(int i);
+/* 0 or a negative NXPOLICY_ERR_* or NXB_E* code. */
+int  sset_perm_set(const char *app_id, uint32_t perm, uint32_t state);
+int  sset_perm_reset(const char *app_id);
+
+/* ============ Preferences ============ */
+/* settings_prefs.c in the desktop; settings_client.c in Settings. */
 
 /*
  * Every preference lives in the user .nlc config (NXC_USER_DEFAULTS),

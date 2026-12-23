@@ -93,6 +93,13 @@ longest name it lies under, and only that service's owner may publish on it.
   NeolyxOS".
 - **Events of private services** reach only system processes and the same
   identified app (`nxb_event_visible`).
+- **Services of the desktop itself** (`nxbus_broker_host`, at most 4) are
+  reached with the same LOOKUP and CONNECT; the desktop keeps the other end
+  of the link. Each has its own rule for who may connect, which replaces the
+  two policies above. A refused caller gets `-NXB_ENOENT`, as for a name that
+  does not exist, and nobody can REGISTER the name. The owner is reported as
+  PID 0 with `NXB_PEER_SYSTEM`. The only one is `sys.settings`, for the
+  Settings program (`settings-process.md`).
 - **Links** are plain channels between two apps; each side must check what it
   receives. `nxbus_link_recv` checks the framing and drops malformed messages
   (`-NXB_EPROTO`); the meaning of `type` and the data is the two apps'

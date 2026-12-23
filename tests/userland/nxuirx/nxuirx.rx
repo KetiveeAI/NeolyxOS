@@ -1,0 +1,155 @@
+// NeolyxOS nxuirx - a REOX app on the `nxui` module
+//
+// Checks the path a REOX application's events take: an action that uses
+// variables from around it is given to Button.on_click / Window.on_key, the
+// `nxui` module (sdk/modules/nxui.rx) keeps it and gives NxUI a function and a
+// token, and NxUI calls back on a click or key.
+//
+// The window: a count, "+" and "-" buttons that change it, "Reset".
+// Keys: "+" and "-" do what the buttons do, "r" resets, Escape closes.
+//
+// On NeolyxOS: prints "[NXUIRX] ..." lines and "[NXUIRX] RESULT: PASS" or
+// "RESULT: FAIL" after the window is closed.  On the development host
+// `make test` drives the same code through the real NxUI (test/host_test.c).
+//
+// Copyright (c) 2025 KetiveeAI
+// SPDX-License-Identifier: MIT
+
+import nxui;
+
+// State the actions change: an action shares a `ref struct` with the code
+// around it.
+ref struct Counter {
+    value: int,
+    changes: int
+}
+
+// Handles the host test asks for (integers: a global cannot hold an object).
+let mut g_window: int = 0;
+let mut g_count_label: int = 0;
+let mut g_plus: int = 0;
+let mut g_minus: int = 0;
+let mut g_reset: int = 0;
+
+pub fn nxuirx_window() -> int {
+    return g_window;
+}
+pub fn nxuirx_count_label() -> int {
+    return g_count_label;
+}
+pub fn nxuirx_plus() -> int {
+    return g_plus;
+}
+pub fn nxuirx_minus() -> int {
+    return g_minus;
+}
+pub fn nxuirx_reset() -> int {
+    return g_reset;
+}
+
+fn show(shown: Label, state: Counter) -> void {
+    if !shown.set_text(str(state.value)) {
+        ui_log("[NXUIRX] FAIL the count label refused its text\n");
+    }
+}
+
+// Build the window.  False (and a logged line) when NxUI refused any step.
+pub fn nxuirx_build() -> bool {
+    let win = Window.create("NxUI from REOX", 280, 220);
+    let root = Stack.vertical(10);
+    let shown = Label.create("0");
+    let row = Stack.horizontal(8);
+    let plus = Button.create("+");
+    let minus = Button.create("-");
+    let reset = Button.create("Reset");
+    if !win.is_valid() || !root.is_valid() || !shown.is_valid() || !row.is_valid() {
+        ui_log("[NXUIRX] FAIL a widget was not created\n");
+        return false;
+    }
+    if !plus.is_valid() || !minus.is_valid() || !reset.is_valid() {
+        ui_log("[NXUIRX] FAIL a button was not created\n");
+        return false;
+    }
+
+    let mut state = Counter { value: 0, changes: 0 };
+    let step: int = 1;
+
+    let mut ok: bool = true;
+    ok = ok && plus.on_click(action() {
+        state.value = state.value + step;
+        state.changes = state.changes + 1;
+        show(shown, state);
+    });
+    ok = ok && minus.on_click(action() {
+        state.value = state.value - step;
+        state.changes = state.changes + 1;
+        show(shown, state);
+    });
+    ok = ok && reset.on_click(action() {
+        state.value = 0;
+        state.changes = state.changes + 1;
+        show(shown, state);
+    });
+    ok = ok && win.on_key(action(key: int) {
+        if key == 43 { // '+'
+            state.value = state.value + step;
+        } else if key == 45 { // '-'
+            state.value = state.value - step;
+        } else if key == 114 { // 'r'
+            state.value = 0;
+        } else if key == 27 { // Escape
+            ui_quit();
+            return;
+        } else {
+            return;
+        }
+        state.changes = state.changes + 1;
+        show(shown, state);
+    });
+    if !ok {
+        ui_log("[NXUIRX] FAIL an action was not registered\n");
+        return false;
+    }
+
+    ok = ok && shown.set_font_size(28) && shown.set_align(1) && shown.set_color(0xF0F0F0);
+    ok = ok && plus.set_colors(0x2F6F4F, 0xFFFFFF) && minus.set_colors(0x7A3B3B, 0xFFFFFF);
+    ok = ok && reset.set_colors(0x3A4A6A, 0xFFFFFF);
+    ok = ok && row.add_button(minus) && row.add_button(plus) && row.add_button(reset);
+    ok = ok && root.add_label(shown) && root.add_stack(row);
+    ok = ok && root.set_background(0x1C2230) && win.set_background(0x1C2230);
+    ok = ok && win.set_content(root);
+    if !ok {
+        ui_log("[NXUIRX] FAIL the window was not put together\n");
+        return false;
+    }
+
+    g_window = win.raw_handle();
+    g_count_label = shown.raw_handle();
+    g_plus = plus.raw_handle();
+    g_minus = minus.raw_handle();
+    g_reset = reset.raw_handle();
+    return true;
+}
+
+fn main() -> int {
+    ui_log("[NXUIRX] started\n");
+    if !nxuirx_build() {
+        ui_log("[NXUIRX] RESULT: FAIL\n");
+        return 1;
+    }
+    if ui_error_count() != 0 {
+        ui_log("[NXUIRX] FAIL NxUI refused a call while the window was built\n");
+        ui_log("[NXUIRX] RESULT: FAIL\n");
+        return 1;
+    }
+    ui_log("[NXUIRX] window open: click + and -, type + - r, then close it or press Escape\n");
+    let win = Window { handle: g_window };
+    let run_errors: int = win.run();
+    if run_errors != 0 {
+        ui_log("[NXUIRX] FAIL NxUI reported errors during the run\n");
+        ui_log("[NXUIRX] RESULT: FAIL\n");
+        return 1;
+    }
+    ui_log("[NXUIRX] RESULT: PASS\n");
+    return 0;
+}

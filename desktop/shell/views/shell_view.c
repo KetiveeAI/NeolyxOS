@@ -47,6 +47,7 @@
 #include "menubar.h"
 #include "nxui_cursor.h"
 #include "theme_osd.h"
+#include "../settings_service.h"
 
 extern void serial_puts(const char *s);
 extern int desktop_launch_app(const char *name);   /* desktop_shell.c: 0, -1 failed, -2 unknown */
@@ -1145,7 +1146,7 @@ static void cmd_net(sh_tab_t *t, int argc, char **argv) {
         out(t, C_TEXT, "Opening ");
         out(t, C_CMD, "Settings > Network");
         outln(t, C_TEXT, " to choose a network.");
-        if (settings_view_show_pane("network") != 0) err(t, "net", "Settings could not open");
+        if (settings_open_pane("network") != 0) err(t, "net", "Settings could not open");
         return;
     }
     int list = s_eq(sub, "list");
