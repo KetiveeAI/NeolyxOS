@@ -6,8 +6,8 @@
 #               REOX apps with reoxc built from KetiveeAI/Reox,
 #               then the boot image; uploads the image for the smoke job
 #   host-tests  every test in tests/host, built with the same flags
-#   qemu-smoke  boots the image in QEMU (OVMF), waits for the desktop and
-#               runs fdtest and wintest from the app drawer
+#   qemu-smoke  boots the "hello" UEFI programs, then the image, in QEMU
+#               (OVMF), waits for the desktop and runs fdtest and wintest from the app drawer
 #
 # Every step calls a script in the repository, so a failure can be
 # reproduced locally with the same command. Owner: stream S10.
@@ -108,7 +108,7 @@ jobs:
       - name: Install QEMU and OVMF
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 ovmf mtools netcat-openbsd
+          sudo apt-get install -y -qq qemu-system-x86 ovmf mtools dosfstools netcat-openbsd
       - name: Allow KVM when the runner has it
         run: |
           if [ -e /dev/kvm ]; then
@@ -119,6 +119,8 @@ jobs:
           else
             echo "No /dev/kvm: QEMU runs with TCG (slower)"
           fi
+      - name: Boot the "hello" UEFI programs (our own loader build)
+        run: scripts/qemu_efi_hello_test.sh --out build/qemu-smoke/efi-hello
       - uses: actions/download-artifact@v4
         with:
           name: neolyx-img
