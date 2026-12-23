@@ -55,7 +55,6 @@ extern uint32_t g_framebuffer_pitch;
 
 _Static_assert(CURSOR_HW_DIM == VIRTIO_GPU_CURSOR_DIM, "cursor picture and cursor resource sizes must match");
 #define VGPU_SCANOUT          0u
-#define VGPU_IDENTITY_LIMIT   0x100000000ull
 
 #ifdef VIRTIO_GPU_TEST_FORCE_ON
 static int g_virtio_gpu_enabled = 1;
@@ -236,7 +235,7 @@ static int vgpu_display_start(vgpu_t *p, const char **what) {
     p->backing = pmm_alloc_pages((size_t)pages);
     if (p->backing == 0) return VIRTIO_E_NOMEM;
     p->backing_pages = pages;
-    if (p->backing + pages * VIRTQ_PAGE_SIZE > VGPU_IDENTITY_LIMIT) {
+    if (!pmm_kernel_reachable(p->backing, pages * VIRTQ_PAGE_SIZE)) {
         *what = "backing store outside the identity map";
         return VIRTIO_E_NOMEM;
     }
@@ -461,7 +460,7 @@ static int vgpu_cursor_create(vgpu_t *p, const char **what) {
     *what = "backing";
     uint64_t pg = pmm_alloc_pages(VGPU_CURSOR_PAGES);
     if (pg == 0) return VIRTIO_E_NOMEM;
-    if (pg + VGPU_CURSOR_PAGES * VIRTQ_PAGE_SIZE > VGPU_IDENTITY_LIMIT) {
+    if (!pmm_kernel_reachable(pg, VGPU_CURSOR_PAGES * VIRTQ_PAGE_SIZE)) {
         pmm_free_pages(pg, VGPU_CURSOR_PAGES);
         *what = "backing outside the identity map";
         return VIRTIO_E_NOMEM;
@@ -681,7 +680,7 @@ int virtio_gpu_probe(void) {
 
     p->buf_page = pmm_alloc_pages(1);
     if (p->buf_page == 0) return vgpu_fail(p, "command buffer", VIRTIO_E_NOMEM);
-    if (p->buf_page + VIRTQ_PAGE_SIZE > VGPU_IDENTITY_LIMIT) {
+    if (!pmm_kernel_reachable(p->buf_page, VIRTQ_PAGE_SIZE)) {
         return vgpu_fail(p, "command buffer outside the identity map", VIRTIO_E_NOMEM);
     }
     uint8_t *buf = (uint8_t *)(uintptr_t)p->buf_page;

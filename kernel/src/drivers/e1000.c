@@ -60,7 +60,7 @@ static void pci_write(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, u
 static e1000_device_t devices[E1000_MAX_DEVICES];
 static int device_count = 0;
 
-/* The kernel maps physical memory 0-4 GB only (see paging_init). */
+/* BAR0 is read as 32 bits, and the kernel heap (rings and buffers) is below 4 GB. */
 #define E1000_MMIO_LIMIT  0x100000000ULL
 #define E1000_MMIO_SIZE   0x20000ULL     /* 128 KB register window */
 
@@ -91,8 +91,7 @@ static void serial_dec(uint32_t v) {
 /*
  * Allocate DMA memory from the kernel heap, aligned to `align` (a power of
  * two). Never freed: rings and buffers live as long as the device. The
- * address is checked to be below 4 GB because the device is given its
- * 64-bit bus address and the kernel only maps that range.
+ * address is checked to be below 4 GB, where the kernel heap always is.
  */
 static void *e1000_dma_alloc(uint32_t size, uint32_t align) {
     void *raw = kmalloc((size_t)size + align);

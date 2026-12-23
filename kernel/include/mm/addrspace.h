@@ -2,7 +2,7 @@
  * NeolyxOS Per-Process User Address Spaces
  *
  * Every user process owns a private set of page tables. The kernel's
- * identity map (0-4GB, supervisor-only) is shared by all of them, and the
+ * identity map (0-4GB and RAM above it, supervisor-only) is shared by all of them, and the
  * user window [USER_WINDOW_BASE, USER_WINDOW_END) is private: the same
  * virtual address in two processes maps to different physical frames.
  *

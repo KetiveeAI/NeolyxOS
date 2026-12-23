@@ -5,7 +5,7 @@
  * Spec: docs/desktop/proposals/kernel-shm-ipc.md (approved 2026-11-01).
  *
  * An shm object is a fixed number of 4 KB frames, physically scattered and
- * all below 4 GB (the kernel reaches them through its identity map). Every
+ * all in the kernel identity map (pmm_kernel_reachable). Every
  * frame is zeroed here: pmm_alloc_page() does not clear pages, and a frame
  * may still hold another process's data. Its size never changes, so a
  * process that maps someone else's buffer never faults on it. Frames return
@@ -36,7 +36,6 @@ extern void serial_putc(char c);
 #define SHM_PAGE            4096ULL
 #define SHM_SPAN_ALIGN      (2ULL << 20)            /* 2 MiB */
 #define SHM_SYSTEM_FLOOR    (64ULL << 20)           /* keep this much RAM free */
-#define SHM_IDENTITY_LIMIT  0x100000000ULL          /* kernel identity map: 0-4 GB */
 #define SHM_PER_LIST_PAGE   512ULL                  /* frame entries per list page */
 #define SHM_LIST_PAGES      ((NX_SHM_SIZE_MAX / SHM_PAGE) / SHM_PER_LIST_PAGE)  /* 32 */
 
@@ -82,7 +81,7 @@ static void s_log(struct process *proc, const char *msg) {
 
 /* A frame the kernel can reach and that is not a user-window alias */
 static int frame_usable(uint64_t f) {
-    return f != 0 && f + SHM_PAGE <= SHM_IDENTITY_LIMIT &&
+    return f != 0 && pmm_kernel_reachable(f, SHM_PAGE) &&
            !(f < USER_WINDOW_END && f + SHM_PAGE > USER_WINDOW_BASE);
 }
 
