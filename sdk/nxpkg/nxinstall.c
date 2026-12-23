@@ -360,6 +360,102 @@ static int undo_swap(ctx_t *c, const paths_t *p, int moved_old, int moved_new) {
     return 1;
 }
 
+/* ============ What is installed already ============ */
+
+/* Refuse when @have is a higher version of the same app than @m. @where is
+ * the bundle @have was read from. */
+static nxinstall_status_t check_version(ctx_t *c, const nxmanifest_t *have, const nxmanifest_t *m,
+                                        const char *where) {
+    int order = 0;
+    if (nxmanifest_version_compare(m->version, have->version, &order) != 0) {
+        report(c, 1, "refused: cannot compare the version with ", where, NULL, NULL);
+        return NXINSTALL_ERR_CONFLICT;
+    }
+    if (order >= 0) return NXINSTALL_OK;
+    char what[NXINSTALL_LOG_MAX];
+    if (s_join3(what, sizeof(what), m->name, " ", m->version) != 0) what[0] = '\0';
+    report(c, 1, "refused: ", what, " is older than the installed version ", have->version);
+    return NXINSTALL_ERR_OLDER;
+}
+
+static nxinstall_status_t check_installed(ctx_t *c, const paths_t *p, const nxmanifest_t *m,
+                                          uint8_t *scratch, nxmanifest_t *installed, int *replacing) {
+    const nxinstall_fs_t *fs = c->fs;
+    *replacing = 0;
+    int k = fs->kind(fs->ctx, p->final);
+    if (k < 0) {
+        report(c, 1, "cannot look at ", p->final, NULL, NULL);
+        return NXINSTALL_ERR_IO;
+    }
+    if (k == NXINSTALL_KIND_FILE) {
+        report(c, 1, "refused: a file is in the way: ", p->final, NULL, NULL);
+        return NXINSTALL_ERR_CONFLICT;
+    }
+    if (k == NXINSTALL_KIND_DIR) {
+        if (!read_manifest(fs, p->final, scratch, installed)) {
+            report(c, 1, "refused: ", p->final, " exists and has no valid manifest", NULL);
+            return NXINSTALL_ERR_CONFLICT;
+        }
+        if (!s_eq(installed->bundle_id, m->bundle_id)) {
+            report(c, 1, "refused: ", p->final, " belongs to another app: ", installed->bundle_id);
+            return NXINSTALL_ERR_CONFLICT;
+        }
+        nxinstall_status_t st = check_version(c, installed, m, p->final);
+        if (st != NXINSTALL_OK) return st;
+        *replacing = 1;
+    }
+
+    /* The app may have been installed under another name: an old package
+     * must not come in beside a newer version either */
+    k = fs->kind(fs->ctx, p->root);
+    if (k == NXINSTALL_KIND_NONE) return NXINSTALL_OK;
+    for (uint32_t i = 0; i < NXINSTALL_APPS_MAX; i++) {
+        char entry[NXINSTALL_NAME_MAX + 8];
+        int r = k == NXINSTALL_KIND_DIR ? fs->find(fs->ctx, p->root, "", i, entry, (uint32_t)sizeof(entry)) : -1;
+        if (r < 0) {
+            report(c, 1, "cannot list ", p->root, NULL, NULL);
+            return NXINSTALL_ERR_IO;
+        }
+        if (r == 0) return NXINSTALL_OK;
+        size_t n = s_len(entry);
+        char path[NXINSTALL_PATH_MAX];
+        nxmanifest_t other;
+        if (n <= 4 || entry[0] == '.' || !s_eq(entry + n - 4, ".app") ||
+            s_join3(path, sizeof(path), p->root, "/", entry) != 0 ||
+            !read_manifest(fs, path, scratch, &other) || !s_eq(other.bundle_id, m->bundle_id)) continue;
+        nxinstall_status_t st = check_version(c, &other, m, path);
+        if (st != NXINSTALL_OK) return st;
+    }
+    report(c, 1, "refused: too many entries in ", p->root, NULL, NULL);
+    return NXINSTALL_ERR_IO;
+}
+
+/* The paths of the app called @name. Reported when it cannot be a folder. */
+static nxinstall_status_t name_paths(ctx_t *c, paths_t *p, const char *root, const char *name) {
+    if (!nxinstall_name_ok(name)) {
+        report(c, 1, "refused: the app name cannot be a folder name: ", name, NULL, NULL);
+        return NXINSTALL_ERR_NAME;
+    }
+    char name_app[NXINSTALL_NAME_MAX + 8];
+    if (s_join3(name_app, sizeof(name_app), name, ".app", "") != 0 || make_paths(p, root, name_app) != 0) {
+        report(c, 1, "refused: install path too long for ", name, NULL, NULL);
+        return NXINSTALL_ERR_NAME;
+    }
+    return NXINSTALL_OK;
+}
+
+nxinstall_status_t nxinstall_check_installed(const char *root, const nxmanifest_t *m,
+                                             const nxinstall_fs_t *fs, uint8_t *scratch,
+                                             nxmanifest_t *installed, int *replacing, char *error) {
+    if (error) error[0] = '\0';
+    if (!fs_ok(fs) || !m || !scratch || !installed || !replacing || !root_ok(root)) return NXINSTALL_ERR_ARG;
+    *replacing = 0;
+    ctx_t c = { fs, error };
+    paths_t p;
+    nxinstall_status_t st = name_paths(&c, &p, root, m->name);
+    return st != NXINSTALL_OK ? st : check_installed(&c, &p, m, scratch, installed, replacing);
+}
+
 /* ============ Main entry ============ */
 
 nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char *root,
@@ -397,18 +493,10 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
     s_join3(out->signer, sizeof(out->signer), keys[signer].name, "", "");
 
     /* 2. Folder names */
-    if (!nxinstall_name_ok(m->name)) {
-        report(&c, 1, "refused: the app name cannot be a folder name: ", m->name, NULL, NULL);
-        return NXINSTALL_ERR_NAME;
-    }
     paths_t p;
     const char *final_path = p.final;
-    char name_app[NXINSTALL_NAME_MAX + 8];
-    if (s_join3(name_app, sizeof(name_app), m->name, ".app", "") != 0 ||
-        make_paths(&p, root, name_app) != 0) {
-        report(&c, 1, "refused: install path too long for ", m->name, NULL, NULL);
-        return NXINSTALL_ERR_NAME;
-    }
+    nxinstall_status_t nst = name_paths(&c, &p, root, m->name);
+    if (nst != NXINSTALL_OK) return nst;
 
     /* The install folder itself */
     int k = fs->kind(fs->ctx, root);
@@ -426,29 +514,12 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
      * below only a whole bundle can be at final_path */
     if (recover_one(&c, &p, scratch) < 0) return NXINSTALL_ERR_IO;
 
-    /* 5 (checked early, before writing): an existing bundle must be this app */
-    k = fs->kind(fs->ctx, final_path);
-    if (k < 0) {
-        report(&c, 1, "cannot look at ", final_path, NULL, NULL);
-        return NXINSTALL_ERR_IO;
-    }
+    /* 5 (checked early, before writing): an existing bundle must be this
+     * app and not a newer version of it */
+    nxmanifest_t installed;
     int replacing = 0;
-    if (k == NXINSTALL_KIND_FILE) {
-        report(&c, 1, "refused: a file is in the way: ", final_path, NULL, NULL);
-        return NXINSTALL_ERR_CONFLICT;
-    }
-    if (k == NXINSTALL_KIND_DIR) {
-        nxmanifest_t old;
-        if (!read_manifest(fs, final_path, scratch, &old)) {
-            report(&c, 1, "refused: ", final_path, " exists and has no valid manifest", NULL);
-            return NXINSTALL_ERR_CONFLICT;
-        }
-        if (!s_eq(old.bundle_id, m->bundle_id)) {
-            report(&c, 1, "refused: ", final_path, " belongs to another app: ", old.bundle_id);
-            return NXINSTALL_ERR_CONFLICT;
-        }
-        replacing = 1;
-    }
+    nxinstall_status_t cst = check_installed(&c, &p, m, scratch, &installed, &replacing);
+    if (cst != NXINSTALL_OK) return cst;
 
     /* 4. Write everything into the staging folder, then flush: the folder
      * must be whole on the disk before it can get the app's name */
@@ -531,6 +602,7 @@ const char *nxinstall_strerror(nxinstall_status_t status) {
     case NXINSTALL_ERR_NAME:     return "the app name cannot be used as a folder name";
     case NXINSTALL_ERR_CONFLICT: return "another app is installed under that name";
     case NXINSTALL_ERR_IO:       return "a file could not be written";
+    case NXINSTALL_ERR_OLDER:    return "a newer version is installed";
     }
     return "unknown error";
 }
