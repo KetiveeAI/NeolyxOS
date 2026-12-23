@@ -17,7 +17,7 @@
 #include "../include/nxglass.h"
 #include "../include/nxicons.h"
 #include "../include/nxpath_relay.h"
-#include "../include/nxpolicy.h"
+#include "../include/app_remove.h"
 #include "../include/notification_center.h"
 #include "../include/desktop_shell.h"
 #include "nxapp.h"
@@ -48,7 +48,6 @@ static struct {
     uint8_t *buf;                       /* the package, read once */
     uint32_t len;
     nxmanifest_t manifest;
-    char program[NXRELAY_PATH_MAX];     /* AI_REMOVE: the app id */
     char signer[NXSIGN_NAME_MAX];
     char source[NXRELAY_PATH_MAX];
     char requester[64];
@@ -308,6 +307,11 @@ void app_install_recover(void) {
     }
 }
 
+void app_install_tidy_permissions(void) {
+    if (app_permissions_tidy(APP_INSTALL_ROOT, &k_fs) != 0)
+        ai_log("warning: the permissions of a removed app could not be cleared; the next start tries again");
+}
+
 /* ============ Trusted keys ============ */
 
 /* Load /System/Library/Keys/packages/<name>.pub (read-only under SIP) */
@@ -486,6 +490,11 @@ int app_install_request(const char *path, const char *requester) {
 static void ai_do_install(void) {
     nxinstall_result_t res;
     char err[NXAPP_ERROR_MAX];
+    if (app_permissions_ready(APP_INSTALL_ROOT, g_ai.manifest.name, &k_fs) != 0) {
+        ai_log2("not installed, the permissions of an earlier app could not be cleared: ", g_ai.manifest.bundle_id);
+        ai_show_result("Install Failed", "Nothing was changed. The disk could not clear the permissions of an app that was removed.");
+        return;
+    }
     nxinstall_status_t st = nxinstall_package_with(g_ai.buf, g_ai.len, APP_INSTALL_ROOT, g_ai.keys,
                                                    g_ai.key_count, &k_policy, &k_fs, g_ai_scratch, &res, err);
     char msg[AI_TEXT_MAX];
@@ -519,10 +528,10 @@ static int ai_installed_manifest(const char *bundle, nxmanifest_t *m) {
     return n > 0 && nxmanifest_parse((const char *)g_ai_scratch, (size_t)n, m, 0) == NXMANIFEST_OK ? 0 : -1;
 }
 
-int app_remove_request(const char *bundle, const char *program) {
+int app_remove_request(const char *bundle) {
     if (g_ai.state != AI_IDLE) return AI_ERR_BUSY;
     static const char root[] = APP_INSTALL_ROOT "/";
-    if (!bundle || !program || ai_len(program) >= (int)sizeof(g_ai.program)) return AI_ERR_INVAL;
+    if (!bundle) return AI_ERR_INVAL;
     for (int i = 0; root[i]; i++) if (bundle[i] != root[i]) return AI_ERR_INVAL;
     if (ai_installed_manifest(bundle, &g_ai.manifest) != 0) {
         ai_log2("cannot remove, no valid manifest: ", bundle);
@@ -537,7 +546,6 @@ int app_remove_request(const char *bundle, const char *program) {
         return AI_ERR_BUSY;
     }
     ai_copy(g_ai.source, (int)sizeof(g_ai.source), bundle);
-    ai_copy(g_ai.program, (int)sizeof(g_ai.program), program);
     app_remove_title(g_ai.title, (int)sizeof(g_ai.title), &g_ai.manifest);
     app_remove_describe(g_ai.message, (int)sizeof(g_ai.message), &g_ai.manifest,
                         nxstore_withdrawn(store_state(), g_ai.manifest.bundle_id, g_ai.manifest.version));
@@ -554,14 +562,9 @@ static void ai_do_remove(void) {
         ai_show_result("Cannot Remove", "The app was opened again. Close it, then remove it.");
         return;
     }
-    if (nxpolicy_reset_app(g_ai.program) != NXPOLICY_OK) {
-        ai_log2("not removed, its permissions could not be reset: ", g_ai.manifest.bundle_id);
-        ai_show_result("Remove Failed", "The disk could not save the change of the app's permissions. The app is still installed.");
-        return;
-    }
     int changed = 0;
-    nxinstall_status_t st = nxinstall_remove(APP_INSTALL_ROOT, g_ai.manifest.name, g_ai.manifest.bundle_id, &k_fs,
-                                             g_ai_scratch, &changed, err);
+    nxinstall_status_t st = app_remove_run(APP_INSTALL_ROOT, g_ai.manifest.name, g_ai.manifest.bundle_id, &k_fs,
+                                           g_ai_scratch, &changed, err);
     app_drawer_scan_apps();
     if (st == NXINSTALL_OK) {
         ai_copy(msg, (int)sizeof(msg), g_ai.manifest.name);

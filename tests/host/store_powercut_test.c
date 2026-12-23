@@ -11,6 +11,9 @@
  *   - a new list whenever the call had said it was saved;
  *   - no leftovers, a sound volume, other files untouched;
  *   - that the newer files are accepted, and older ones refused.
+ * The same for the way back from a stolen catalogue key: its catalogue with
+ * the highest serial and a late date is there, then come the key list that
+ * revokes the key and an honest catalogue.
  * The start itself is cut at every write as well.
  *
  * Copyright (c) 2025-2026 KetiveeAI
@@ -27,6 +30,8 @@
 static nxstore_t st;
 static char err[NXCAT_ERROR_MAX];
 static blob_t keys1, keys2, cat1, cat2;
+static uint64_t serial1, serial2;      /* of the catalogues */
+static int stolen;                     /* cat1 is a thief's, keys2 revokes its key */
 
 static void *t_alloc(size_t n) { return malloc(n); }
 
@@ -51,9 +56,14 @@ static int seen[3];
 
 /* @first: there was no list before. @saved: 0, 1 keys, 2 both reported saved */
 static void check(const char *what, uint32_t k, int mode, int first, int saved) {
-    uint64_t ks = st.keys_len ? st.keys.serial : 0, cs = st.catalogue_file ? st.catalogue.serial : 0;
+    uint64_t ks = st.keys_len ? st.keys.serial : 0, cs = !st.catalogue_file ? 0 : st.catalogue.serial == serial2 ? 2 : st.catalogue.serial == serial1 ? 1 : 9;
     uint64_t least = first ? 0 : 1;
     CHECK(ks == 2 || ks == least, "%s, cut %u mode %d: key list %d", what, k, mode, (int)ks);
+    if (stolen && ks == 2) {
+        CHECK(cs != 1, "%s, cut %u mode %d: the thief's catalogue is still used", what, k, mode);
+        CHECK(nxstore_now(&st, T0) == T0 + 1, "%s, cut %u mode %d: the thief's time still counts", what, k, mode);
+        least = 0;
+    }
     CHECK(cs == 2 || cs == least, "%s, cut %u mode %d: catalogue %d", what, k, mode, (int)cs);
     CHECK(cs != 2 || ks == 2, "%s, cut %u mode %d: the catalogue is newer than its keys", what, k, mode);
     if (saved >= 1) CHECK(ks == 2, "%s, cut %u mode %d: the saved key list is gone", what, k, mode);
@@ -68,6 +78,12 @@ static void check(const char *what, uint32_t k, int mode, int first, int saved) 
 static wlog_t main_log, rec_log;
 
 static void run(const char *what, int first, int reordered) {
+    serial1 = stolen ? ~0ull : 1;
+    serial2 = 2;
+    keys1 = make_keys(1, T0, NXKEYS_ACTIVE, stolen ? NXKEYS_ACTIVE : 0, NXKEYS_ACTIVE, NXKEYS_ACTIVE);
+    keys2 = make_keys(2, T0 + 1, stolen ? NXKEYS_REVOKED : NXKEYS_ACTIVE, stolen ? NXKEYS_ACTIVE : 0, NXKEYS_ACTIVE, NXKEYS_REVOKED);
+    cat1 = make_cat(serial1, stolen ? T0 + 90 * DAY : T0, 1, CAT, "0.0.0", PKG, 0, 1);
+    cat2 = make_cat(serial2, T0 + 1, 2, stolen ? CAT2 : CAT, "1.0.0", PKG, 0, 2);
     log_file = !reordered;
     make_volume(spc);
     boot();
@@ -151,16 +167,15 @@ int main(int argc, char **argv) {
         printf("[POWERCUT] out of memory\nRESULT: FAIL\n");
         return 1;
     }
-    keys1 = make_keys(1, T0, NXKEYS_ACTIVE, 0, NXKEYS_ACTIVE, NXKEYS_ACTIVE);
-    keys2 = make_keys(2, T0 + 1, NXKEYS_ACTIVE, 0, NXKEYS_ACTIVE, NXKEYS_REVOKED);
-    cat1 = make_cat(1, T0, 1, CAT, "0.0.0", PKG, 0, 1);
-    cat2 = make_cat(2, T0 + 1, 2, CAT, "1.0.0", PKG, 0, 2);
     static const uint32_t sizes[2] = { 1, 4 };
     for (int i = 0; i < 2; i++) {
         spc = sizes[i];
         for (int reordered = 0; reordered < 2; reordered++) {
             run("first lists", 1, reordered);
             run("newer lists", 0, reordered);
+            stolen = 1;
+            run("after a stolen key", 0, reordered);
+            stolen = 0;
         }
     }
     printf("[POWERCUT] %d checks, %d failures\n", checks, failures);
