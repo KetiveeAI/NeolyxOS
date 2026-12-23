@@ -100,7 +100,7 @@ backend reported it.
 - "Network Settings…".
 
 Choosing an open network joins it directly. Choosing a secured network
-opens Settings > Network and calls `network_pane_begin_join(ssid)`, so
+opens Settings > Network with the join sheet for that network (`settings_open_join(ssid)`; Settings is its own process), so
 the password is entered only in Settings.
 
 ## Previewing

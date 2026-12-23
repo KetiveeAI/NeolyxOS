@@ -70,10 +70,10 @@ run_test() {
 
 KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test bootlog_test cursor_image_test fat_alloc_test fat_powercut_test fat_truncate_test install_powercut_test lock_flow_test log_path_test
        mem_reclaim_test mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test
-       nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxconfig_test nxefi_headers_test nxefi_lib_test nxfiles_test nxgfx_canvas_test
+       nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxconfig_test elf2pe_test nxefi_headers_test nxefi_lib_test nxfiles_test nxgfx_canvas_test
        nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test
        nxsh_parse_test nxterm_test nxui_cursor_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test
-       nxw_check_test nxwindow_test pmm_high_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
+       nxw_check_test nxwindow_test pmm_high_test pmm_test power_flow_test sched_queue_test settings_check_test sip_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -161,6 +161,10 @@ run_test nxinstall_test -- -std=c11 -O1 -Wall -Wextra -Isdk/nxpkg -Ilib/nxcrypto
     lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
 run_test app_install_text_test -- -std=c11 -O1 -Wall -Wextra -fsanitize=address,undefined -Idesktop/include -Isdk/nxpkg \
     tests/host/app_install_text_test.c desktop/shell/app_install_text.c sdk/nxpkg/nxmanifest.c sdk/nxpkg/nxpkg.c
+run_test nxcatalogue_test -- -std=c11 -O2 -Wall -Wextra -fsanitize=address,undefined -Isdk/nxpkg -Ilib/nxcrypto/include \
+    tests/host/nxcatalogue_test.c sdk/nxpkg/nxcatalogue.c sdk/nxpkg/nxsign.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c \
+    lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c \
+    lib/nxcrypto/src/util.c
 # The install engine on the real VFS and FAT driver, power cut at every write.
 # kernel/include has its own stdint.h, so it is searched after the host's.
 run_test install_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
@@ -194,6 +198,8 @@ run_test nxui_cursor_test "$OUT/cursors.ppm" -- -std=c11 -O1 -Wall -Wextra -D_PO
 run_test nxs_damage_test -- -std=c11 -O1 -Wall -Wextra tests/host/nxs_damage_test.c
 run_test nxbus_check_test -- -std=c11 -O1 -Wall -Wextra \
     tests/host/nxbus_check_test.c desktop/shell/nxbus/nxbus_check.c
+run_test settings_check_test -- -std=c11 -O1 -Wall -Wextra \
+    tests/host/settings_check_test.c desktop/shell/settings_check.c
 # NXVideo engine (nxvideo/): containers, decoders, conversion; fixtures in tests/host/data/nxvideo
 run_test nxvideo_avi_test -- -std=c11 -O1 -Wall -Wextra -Inxvideo/include -Inxvideo/src tests/host/nxvideo_avi_test.c \
     nxvideo/src/core/io.c nxvideo/src/core/demux.c nxvideo/src/formats/avi.c nxvideo/src/core/util.c nxvideo/src/core/init.c -lm
@@ -275,8 +281,40 @@ if command -v valgrind > /dev/null 2>&1; then
 else
     echo "  SKIP  nxcrypto_ct_test (valgrind not installed)"
 fi
+# The store tool: builds, signs and checks a small store with throwaway keys
+if tests/host/nxstore_tool_test.sh > "$OUT/nxstore_tool_test.log" 2>&1; then
+    echo "  PASS  nxstore_tool_test"
+    PASSED=$((PASSED + 1))
+else
+    echo "  FAIL  nxstore_tool_test (see $OUT/nxstore_tool_test.log)"
+    tail -15 "$OUT/nxstore_tool_test.log" | sed 's/^/        /'
+    FAILED=$((FAILED + 1)); FAILED_NAMES+=(nxstore_tool_test)
+fi
 # nxlibc: printf, scanf, strtod, math, malloc, stdio, time and ABI checks
 run_suite nxlibc_tests -C sdk/libc check-host
+
+# Desktop preview harness (desktop/tools/preview): the real shell compiled
+# for this machine (ASan, UBSan) must build and render a frame that is not
+# one flat colour. Built from scratch: its Makefile tracks no headers.
+preview_check() {
+    local dir="$OUT/preview" log="$OUT/desktop_preview.log"
+    rm -rf "$dir" && mkdir -p "$dir" && dir="$(cd "$dir" && pwd)" || return 1
+    make -j"$(nproc)" -C desktop/tools/preview OBJ="$dir" EXTRA_CFLAGS="${EXTRA[*]}" > "$log" 2>&1 || return 1
+    "$dir/preview" -v -n 90 -o "$dir/desktop.png" >> "$log" 2>&1 || return 1
+    if grep -q 'runtime error:' "$log"; then echo "UBSan reported an error" >> "$log"; return 1; fi
+    # The PNG is stored uncompressed, so its bytes are the pixels
+    local values
+    values=$(od -An -v -tu1 -w1 "$dir/desktop.png" | sort -u | wc -l)
+    if [ "$values" -lt 64 ]; then echo "the frame is blank ($values byte values)" >> "$log"; return 1; fi
+}
+if preview_check; then
+    echo "  PASS  desktop_preview"
+    PASSED=$((PASSED + 1))
+else
+    echo "  FAIL  desktop_preview (see $OUT/desktop_preview.log)"
+    grep -E ': error:|fatal error:|undefined reference|runtime error:|FAILED|^the frame|AddressSanitizer' "$OUT/desktop_preview.log" | head -15 | sed 's/^/        /'
+    FAILED=$((FAILED + 1)); FAILED_NAMES+=(desktop_preview)
+fi
 
 echo "[HOST-TESTS] $PASSED passed, $FAILED failed${FAILED_NAMES[*]:+: ${FAILED_NAMES[*]}}"
 [ $FAILED -eq 0 ]

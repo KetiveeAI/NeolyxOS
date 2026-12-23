@@ -41,7 +41,7 @@ decision), **Unknown** (not verified).
 | 19 | RC1 is tagged, with the image, its SHA-256 and release notes | Open | No git tag, GitHub release or written release procedure exists | S10 |
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
 | 21 | The store client and Store app work | Open | Design approved 2026-12-23 (decision 11). Being built in six pull requests; the first is the version check | S7 |
-| 22 | Settings runs as its own process | Open | Still inside the desktop process on `main` | S2 |
+| 22 | Settings runs as its own process | PR open | `/apps/Settings`, asks the desktop for each change (`docs/desktop/proposals/settings-process.md`); `scripts/qemu_settings_test.sh`, `settings_check_test` | S2 |
 | 23 | RAM above 4 GB is safe to use | Open | Not started; D7 approved 2026-12-22, Option A | S9 |
 | 24 | The loader builds without gnu-efi | Met in QEMU once the D8 pull requests are merged | Own headers, library and `tools/elf2pe`; `make -C boot check` finds no third-party code and two builds are identical. Boots to the desktop on q35 and pc, with and without `diagnose.flg`, with the same text as the gnu-efi build except two memory addresses the firmware chooses. Not tried on real hardware | S9 |
 

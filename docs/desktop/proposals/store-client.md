@@ -55,6 +55,9 @@ fixes the hash and size of all others.
 
 ## 3. Catalogue format (`catalogue.nxc`)
 
+The exact rules, with the details settled while building, are in
+`System/Library/Specs/nxstore.md`.
+
 Binary, little-endian, fixed-size records, like `.nxpkg`: there is no text
 parser to attack, and every offset can be checked before use.
 

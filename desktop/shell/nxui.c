@@ -840,6 +840,28 @@ static nxc_status_t wallpaper_generate(nxc_surface_t *s) {
     return nxc_fill_rect_paint(&c, nxc_rect(0, 0, w, h), &vig);
 }
 
+/* Apps have no wallpaper (their passes start from the window background),
+ * but the picture is generated, so an app can make its own small one. */
+const nxc_surface_t *nxui_wallpaper_preview(void) {
+    static nxc_surface_t small;
+    static int tried;
+    if (g_ui.wallpaper.pixels) return &g_ui.wallpaper;
+    if (!g_ui.ready) return 0;
+    if (!tried) {
+        tried = 1;
+        fb_info_t fb = { 0 };
+        int32_t w = 480, h = 300;
+        if (nx_fb_info(&fb) == 0 && fb.width > 0 && fb.height > 0 && fb.width <= 16384 && fb.height <= 16384)
+            h = (int32_t)((uint64_t)w * fb.height / fb.width);
+        if (h < 1) h = 1;
+        if (h > 960) h = 960;
+        nxc_status_t st = nxc_surface_create(&small, w, h, NXC_SURFACE_OPAQUE);
+        if (st == NXC_OK && (st = wallpaper_generate(&small)) != NXC_OK) nxc_surface_destroy(&small);
+        if (st != NXC_OK) ui_log_status("wallpaper preview", st);
+    }
+    return small.pixels ? &small : 0;
+}
+
 /* ============ Cursor ============ */
 
 /* Draw every shape once. The arrow must work; another shape that fails is
