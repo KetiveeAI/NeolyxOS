@@ -56,6 +56,7 @@ static blob_t make_keys(uint64_t serial, uint64_t issued, int cat, int cat2, int
 
 /* One app, org.neolyx.paint, from version @min on, signed by @signer. @hash:
  * first byte of the listed package's SHA-256, the rest is 0 */
+__attribute__((unused))
 static blob_t make_cat(uint64_t serial, uint64_t issued, uint32_t keys_serial, const uint8_t *seed, const char *min,
                        const uint8_t *signer, uint32_t flags, uint8_t hash) {
     static blob_t f;

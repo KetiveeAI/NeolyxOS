@@ -3,6 +3,7 @@
 #   files/Files   the Path view (system file browser) -> /apps/Path
 #   notes/Notes   the Notes view (text editor)         -> /apps/Notes
 #   taskmgr/TaskManager  the Task Manager view         -> /apps/TaskManager
+#   store/Store   the Store (desktop/apps/Store.app)   -> /apps/Store
 #
 # Each program links one view from desktop/shell/views with the NxUI
 # toolkit (desktop/shell/nxui.c in app mode), NXCanvas, the icon set,
@@ -53,8 +54,21 @@ NOTES_OBJ   := $(BUILD)/host/notes/notes_main.o $(call d2o,$(NOTES_VIEW_SRC))
 TASKMGR_VIEW_SRC := shell/views/taskmgr_view.c lib/nxproc.c lib/nxglass.c
 TASKMGR_OBJ := $(BUILD)/host/taskmgr/taskmgr_main.o $(call d2o,$(TASKMGR_VIEW_SRC))
 
+# The Store: its window and logic, the formats of its lists, NXBus
+STORE_APP   := $(DESKTOP)/apps/Store.app
+STORE_VIEW_SRC := lib/nxglass.c lib/nxpath_relay.c apps/Store.app/src/store_view.c apps/Store.app/src/store_model.c \
+               apps/Store.app/fetch/fetch_client.c
+STORE_SDK_SRC := nxpkg/nxstore.c nxpkg/nxcatalogue.c nxpkg/nxinstall.c nxpkg/nxapp.c nxpkg/nxsign.c nxpkg/nxpkg.c \
+               nxpkg/nxmanifest.c nxbus/nxbus.c
+STORE_CRYPTO := util sha256 sha512 fe25519 ed25519
+STORE_OBJ   := $(BUILD)/host/store/store_main.o $(call d2o,$(STORE_VIEW_SRC)) $(patsubst %.c,$(BUILD)/sdk/%.o,$(STORE_SDK_SRC)) \
+               $(patsubst %,$(BUILD)/crypto/%.o,$(STORE_CRYPTO))
+$(STORE_OBJ): CFLAGS += -I$(ROOT)/sdk/nxpkg -I$(ROOT)/sdk/nxbus -I$(ROOT)/lib/nxcrypto/include -I$(STORE_APP)/src -I$(STORE_APP)/fetch
+# As in desktop/sources.mk: util.c and NXCanvas both have an nxc_status_str
+$(patsubst %,$(BUILD)/crypto/%.o,$(STORE_CRYPTO)): CFLAGS += -Dnxc_status_str=nxcrypto_status_str
+
 .PHONY: all clean $(NXWINDOW_DIR)/libnxwindow.a
-all: files/Files notes/Notes taskmgr/TaskManager
+all: files/Files notes/Notes taskmgr/TaskManager store/Store
 
 $(NXWINDOW_DIR)/libnxwindow.a:
 	$(MAKE) -C $(NXWINDOW_DIR)
@@ -71,6 +85,18 @@ taskmgr/TaskManager: $(TASKMGR_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/l
 	$(LD) $(LDFLAGS) -o $@ $(TASKMGR_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a
 	@echo "Built $@"
 
+store/Store: $(STORE_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a $(DESKTOP)/user.ld
+	$(LD) $(LDFLAGS) -o $@ $(STORE_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a
+	@echo "Built $@"
+
+$(BUILD)/sdk/%.o: $(ROOT)/sdk/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/crypto/%.o: $(ROOT)/lib/nxcrypto/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/desktop/%.o: $(DESKTOP)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -85,4 +111,4 @@ $(BUILD)/host/%.o: %.c viewhost.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf $(BUILD) files/Files notes/Notes taskmgr/TaskManager
+	rm -rf $(BUILD) files/Files notes/Notes taskmgr/TaskManager store/Store

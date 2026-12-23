@@ -40,7 +40,7 @@ decision), **Unknown** (not verified).
 | 18 | The app signing key has a backup | Owner | Ops #218, overdue since 2026-12-16: one copy exists. If it is lost, no app update can be signed with the key the image trusts | Owner |
 | 19 | RC1 is tagged, with the image, its SHA-256 and release notes | Open | No git tag, GitHub release or written release procedure exists | S10 |
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
-| 21 | The store client and Store app work | Open | Design approved 2026-12-23 (decision 11). Being built in six pull requests; the first is the version check | S7 |
+| 21 | The store client and Store app work | Open | Design approved 2026-12-23 (decision 11). Built in six stacked pull requests, all up for review (#122, #123, #125, #127 and the two after them); tested with throwaway keys and a local server. Then the owner opens the store: `docs/beta/store-setup.md` | S7 |
 | 22 | Settings runs as its own process | Open | Still inside the desktop process on `main` | S2 |
 | 23 | RAM above 4 GB is safe to use | Open | Not started; D7 approved 2026-12-22, Option A | S9 |
 | 24 | The loader builds without gnu-efi | Open | `boot/Makefile` still links gnu-efi; D8 approved 2026-12-22, not started | S9 |
