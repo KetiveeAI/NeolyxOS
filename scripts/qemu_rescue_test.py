@@ -33,11 +33,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qemu_install_powercut_test as q  # noqa: E402
 import qemu_browser_app_test as b  # noqa: E402
 
-RESCUE, BROWSER = 4, 5              # entries of the boot menu's right-hand list
+RESCUE, BROWSER = 3, 4              # entries of the boot menu's right-hand list
 WINDOW = b"[CXXHELLO] first frame on screen"
 ENDED = b"[RESCUE] the browser ended"
 UP = b"[RESCUE] network connection is up"
-ITEM_X, ITEM_Y, ITEM_STEP = 640, 281, 68    # Rescue's items on a 1280x800 screen
+ITEM_X, ITEM_Y = 640, 315       # Rescue's first item on a 1280x800 screen
 
 
 def shot(vm, out, name):

@@ -185,12 +185,16 @@ void sysconfig_set_profile(int profile) {
 
 /* Read keyboard status port */
 int kbd_wait_key(void) {
-    /* Wait for key in buffer */
-    while (!(inb(0x64) & 0x01)) {
+    /* Polls the controller: the caller has masked IRQ1 (boot_firmware.c,
+     * menu_input_polled), or the interrupt handler would take the key. */
+    for (;;) {
+        uint8_t status = inb(0x64);
+        if (status & 0x01) {
+            uint8_t data = inb(0x60);
+            if (!(status & 0x20)) return data;      /* bit 5: a mouse byte */
+        }
         __asm__ volatile("pause");
     }
-    /* Read and return scancode */
-    return inb(0x60);
 }
 
 /* power_print_status is in power.c - not duplicated here */

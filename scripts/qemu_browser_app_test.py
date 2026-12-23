@@ -56,6 +56,7 @@ def last_log():
 
 
 def make_image(source, work, name, standin):
+    """standin: False, True for /apps/cxxhello, or another program's path"""
     image = os.path.join(work, name)
     shutil.copyfile(source, image)
     for d in ("::/System", "::/System/Config"):
@@ -67,7 +68,7 @@ def make_image(source, work, name, standin):
     q.run("mcopy", "-o", "-i", image, "-", BOOT_LOG, input=last_log())
     if standin:
         prog = os.path.join(work, "Zepra")
-        q.run("mcopy", "-o", "-i", image, "::/apps/cxxhello", prog)
+        q.run("mcopy", "-o", "-i", image, "::" + (standin if isinstance(standin, str) else "/apps/cxxhello"), prog)
         q.run("mcopy", "-o", "-i", image, prog, "::/apps/Zepra")
     return image
 
@@ -77,14 +78,20 @@ def drawer_start(vm, path):
                 if l.startswith("[DRAWER] Found program /apps/")]
     if path not in programs:
         return False
-    vm.key("meta_l", 2)
-    vm.key("right")
-    for _ in range(len(programs) + 2):
-        vm.key("left", 0.05)
-    for _ in range(programs.index(path)):
-        vm.key("right", 0.05)
-    vm.key("ret", 1)
-    return True
+    # Several machines run at once: a key can get lost, so look and try again
+    started = b"[DRAWER] Launching " + path.encode() + b"\n"
+    for wait in (0.05, 0.1, 0.15):
+        vm.key("meta_l", 2)
+        vm.key("right")
+        for _ in range(len(programs) + 2):
+            vm.key("left", wait)
+        for _ in range(programs.index(path)):
+            vm.key("right", wait)
+        vm.key("ret", 1)
+        if started in vm.text().replace(b"\r", b""):
+            return True
+        vm.key("esc", 0.5)
+    return False
 
 
 def search(vm, word):
@@ -159,7 +166,7 @@ def boot_menu(vm, out, check):
     if not check(open_boot_menu(vm), "F2 shows the boot menu"):
         return
     vm.cmd("screendump " + os.path.join(out, "menu.ppm"), 0.3)
-    pick_right(vm, 6)
+    pick_right(vm, 5)
     check(b"Sidebar: About" in vm.text(), "it follows every arrow key")
     vm.key("esc", 0.5)
     vm.key("left", 0.4)
@@ -171,7 +178,9 @@ def boot_menu(vm, out, check):
 
 def run_all(source, out, scenarios):
     """Runs every (name, function(vm, out, check), stand-in on the image) on a
-    machine of its own, all at once: nothing here measures time or memory."""
+    machine of its own, all at once: nothing here measures time or memory. A
+    function's attribute "prepare"(image, work) may change the image first and
+    return more QEMU arguments."""
     os.makedirs(out, exist_ok=True)
     bad = []
 
@@ -184,7 +193,11 @@ def run_all(source, out, scenarios):
         work = tempfile.mkdtemp(prefix="nx-browser-")
         vm = None
         try:
-            vm = q.Vm(make_image(source, work, name + ".img", standin), os.path.join(out, name + ".log"), work)
+            image = make_image(source, work, name + ".img", standin)
+            prepare = getattr(scenario, "prepare", None)
+            extra = prepare(image, work) if prepare else ()
+            vm = q.Vm(image, os.path.join(out, name + ".log"), work, extra)
+            vm.work = work
             scenario(vm, out, check)
             check(b"[SESSION]" not in vm.text() and b"KERNEL EXCEPTION" not in vm.text() and
                   b"Process 1 ('desktop') exited" not in vm.text(), "no browser session in the kernel, no crash")

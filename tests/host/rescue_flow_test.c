@@ -55,8 +55,6 @@ static void menu(void) {
     rf_move(&f, 1);
     CHECK(f.selected == RF_ITEM_LOG);
     CHECK(rf_back(&f) == 1 && f.page == RF_PAGE_MENU);
-    CHECK(rf_choose(&f, RF_ITEM_REINSTALL) == RF_DO_NOTHING && f.page == RF_PAGE_REINSTALL);
-    CHECK(rf_back(&f) == 1);
     for (int i = -1; i <= RF_ITEM_COUNT; i++) CHECK(rf_title(i) && rf_detail(&f, i));
 }
 

@@ -35,6 +35,7 @@ typedef enum {
     INSTALL_STATE_SUMMARY,      /* Final confirmation */
     INSTALL_STATE_PARTITION,    /* Legacy: Creating partitions */
     INSTALL_STATE_COPYING,      /* Legacy: Copying files */
+    INSTALL_STATE_CONFIRM,      /* type ERASE */
     INSTALL_STATE_EXECUTING,    /* Installing (locked UI) */
     INSTALL_STATE_COMPLETE,
     INSTALL_STATE_REMOVE_MEDIA, /* Prompt to remove USB/CD */
@@ -86,6 +87,25 @@ typedef struct {
 
 #define MAX_DISKS 8
 #define MIN_DISK_SIZE_GB 16
+
+/* AHCI port of the disk the running system was mounted from (kernel_main) */
+#define INSTALLER_RUNNING_PORT 0
+
+/*
+ * Does an installation end up on the chosen disk? Not yet: the wizard
+ * partitions and formats it, but installer_copy_files() writes to the
+ * mounted volume, the disk the system runs from, so the chosen disk is left
+ * empty and does not start. Until that is written the boot menu says so
+ * instead of erasing a disk for nothing. For work on the installer:
+ * make -C kernel KCFLAGS=-DINSTALLER_WRITES_TARGET=1
+ */
+#ifndef INSTALLER_WRITES_TARGET
+#define INSTALLER_WRITES_TARGET 0
+#endif
+
+/* installer_run_wizard: 0 = installed, INSTALLER_CANCELLED = nothing was
+ * changed, -1 = failed (the user was told) */
+#define INSTALLER_CANCELLED 1
 
 /* ============ Installation Plan ============ */
 /* Filled by UI screens, executed by installer */

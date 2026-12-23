@@ -22,13 +22,12 @@ typedef enum { RF_OFF = 0, RF_SHELL, RF_BROWSER } rf_mode_t;
 typedef enum {
     RF_ITEM_BROWSER = 0,
     RF_ITEM_LOG,
-    RF_ITEM_REINSTALL,
     RF_ITEM_RESTART,
     RF_ITEM_SHUTDOWN,
     RF_ITEM_COUNT
 } rf_item_t;
 
-typedef enum { RF_PAGE_MENU = 0, RF_PAGE_LOG, RF_PAGE_REINSTALL } rf_page_t;
+typedef enum { RF_PAGE_MENU = 0, RF_PAGE_LOG } rf_page_t;
 
 typedef enum {
     RF_DO_NOTHING = 0,
