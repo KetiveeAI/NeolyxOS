@@ -262,21 +262,6 @@ int process_spawn(const char *path, int flags) {
 
 /* Note: process_kill is defined in process.c */
 
-/* ============ ZepraBrowser Session Stubs ============ */
-/* Weak stubs - real implementations in browser_session.c override these */
-
-__attribute__((weak)) void zepra_session_start(void) {
-    serial_puts("[ZEPRA] Session start (stub)\n");
-}
-
-__attribute__((weak)) void zepra_session_close(void) {
-    serial_puts("[ZEPRA] Session close (stub)\n");
-}
-
-__attribute__((weak)) void zepra_session_draw_launcher(void) {
-    serial_puts("[ZEPRA] Draw launcher (stub)\n");
-}
-
 /* ============ Platform/BSP Stubs ============ */
 /* Weak stubs - real implementations in bsp.c/platform_detect.c override these */
 
