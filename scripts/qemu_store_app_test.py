@@ -163,6 +163,7 @@ def main():
             check(vm.wait(b"nxinstall: installed", 30), "install: installed")
             time.sleep(3)
             shot("3-installed")
+            vm.key("ret", 0.5)                      # "App Installed", OK
             check(installed() == "1.0.0", "install: 1.0.0 is on the disk")
             check(not [n for n in s.names(image) if n.endswith(".nxpkg")], "install: the download is deleted")
         text = vm.text()
@@ -182,9 +183,10 @@ def main():
         shot("4-update")
         at(ROW_BUTTON)
         if confirm("update", 2, "5-update-dialog"):
-            check(seen(b"nxinstall: installed", 2, 30), "update: installed")
+            check(vm.wait(b"nxinstall: updated", 30), "update: installed")
             time.sleep(3)
             check(installed() == "1.1.0", "update: 1.1.0 is on the disk")
+            vm.key("ret", 0.5)
 
         with open(web + "/v1/catalogue.nxc", "wb") as f:
             f.write(first["catalogue.nxc"])
@@ -202,7 +204,8 @@ def main():
         time.sleep(3)
         shot("8-older")
         check(b"[Installer] asking the desktop to install" in vm.text(), "older: the desktop is asked")
-        check(vm.text().count(b"nxinstall: installed") == 2 and installed() == "1.1.0", "older: 1.1.0 stays")
+        check(vm.text().count(b"nxinstall: installed") == 1 and vm.text().count(b"nxinstall: updated") == 1 and
+              installed() == "1.1.0", "older: 1.1.0 stays")
         vm.kill()
 
         # Another start: the lists are there without the server; then the key is revoked
