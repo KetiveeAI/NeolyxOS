@@ -74,4 +74,15 @@ extern const char *const nxmanifest_permissions[];
 nxmanifest_status_t nxmanifest_parse(const char *json, size_t len,
                                      nxmanifest_t *out, char *error);
 
+/**
+ * nxmanifest_version_compare - Order two MAJOR.MINOR.PATCH versions.
+ * The three parts compare as numbers of any length ("1.10.0" is newer than
+ * "1.9.0", "01.0.0" equals "1.0.0").
+ * @order: receives -1, 0 or 1 when @a is older than, equal to or newer
+ *         than @b
+ * Returns 0, or -1 when a pointer is NULL or either text is not a version;
+ * @order is then 0 and must not be used.
+ */
+int nxmanifest_version_compare(const char *a, const char *b, int *order);
+
 #endif /* NEOLYX_SDK_NXMANIFEST_H */

@@ -8,7 +8,7 @@
 #ifndef NEOLYX_LOGO_H
 #define NEOLYX_LOGO_H
 
-#include <efi.h>
+#include <nxefi/nxefi.h>
 
 #define LOGO_WIDTH  128
 #define LOGO_HEIGHT 128

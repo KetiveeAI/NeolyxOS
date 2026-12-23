@@ -105,6 +105,15 @@ min=${REOXC_MIN_VERSION:-0.0.0}
 newest=$(printf '%s\n%s\n' "$min" "$ver" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)
 [ "$newest" = "$ver" ] || die "reoxc $ver is older than required $min"
 
+# ---- SDK modules -----------------------------------------------------------
+# `import nxui;` finds sdk/modules/nxui.rx: the SDK's module folder goes first on
+# reoxc's import path (REOX_IMPORT_PATH, separated like PATH; reoxc with -I
+# support reads it).  Folders already listed by the caller are kept after it.
+SDK_MODULES="$SDK_DIR/modules"
+[ -d "$SDK_MODULES" ] || die "missing SDK module folder $SDK_MODULES"
+REOX_IMPORT_PATH="$SDK_MODULES${REOX_IMPORT_PATH:+:$REOX_IMPORT_PATH}"
+export REOX_IMPORT_PATH
+
 # ---- run -------------------------------------------------------------------
 native=${REOXC_NATIVE:-}
 if [ -z "$native" ]; then
@@ -115,7 +124,7 @@ if [ "$native" = "1" ]; then
 else
     set -- "$REOXC_BIN" "$input" -o "$output" $passthru
 fi
-[ "$verbose" = "1" ] && printf 'reoxc-neolyx: %s\n' "$*" >&2
+[ "$verbose" = "1" ] && printf 'reoxc-neolyx: REOX_IMPORT_PATH=%s\nreoxc-neolyx: %s\n' "$REOX_IMPORT_PATH" "$*" >&2
 
 log=$(mktemp "${TMPDIR:-/tmp}/reoxc-neolyx.XXXXXX") || die "mktemp failed"
 "$@" >"$log" 2>&1

@@ -35,15 +35,15 @@ decision), **Unknown** (not verified).
 | 13 | Apps cannot read or draw over the whole screen or take global input | Met on c358312 with standard VGA | #96, #101 and #103. sectest: every such call is refused for an ordinary app, `cursor.set` included. Not run on virtio-gpu since the merge with #103 | S1 |
 | 14 | The regression passes again after those pull requests are merged | Met on c358312 | `report/2026-12-22-regression-c358312.md`: #95 to #103 and #106 are covered. #105 and #107 were merged during the run and do not change the kernel or the desktop. It has to run again on the RC1 commit | S10 |
 | 15 | A power cut while a file is being written cannot damage other files | Met in QEMU once #115 is merged | Ops #608, reproduced and fixed on FAT: `fat_powercut_test` failed before and passes now for writes, resizes, renames and moves, cut at every disk write. `scripts/qemu_install_powercut_test.py`: 5 of 5 cut points. Not tried on real hardware | S9 |
-| 16 | The image contains a loader built from the RC1 source | Open | `boot/` does not build on this machine (section 3). The committed `BOOTX64.EFI` dates from 2026-11-01 and `boot/main.c` changed on 2026-11-30 (#74), so locally built images carry an older loader. CI builds it from source on Ubuntu 24.04, but its image leaves out `cxxhello` | S9, S10 |
+| 16 | The image contains a loader built from the RC1 source | Met once the D8 pull requests are merged | `build_all.sh` now builds the loader on this machine and stops if that fails; it uses the committed `BOOTX64.EFI` only without GCC. Checked 2026-12-23: the loader in the image is the file built from source, byte for byte. Check it again on the RC1 commit | S9, S10 |
 | 17 | Nothing in the image or the public repository breaks a font or software licence | Owner | See decisions 8 and 9 | Owner |
 | 18 | The app signing key has a backup | Owner | Ops #218, overdue since 2026-12-16: one copy exists. If it is lost, no app update can be signed with the key the image trusts | Owner |
 | 19 | RC1 is tagged, with the image, its SHA-256 and release notes | Open | No git tag, GitHub release or written release procedure exists | S10 |
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
-| 21 | The store client and Store app work | Open | Not on `main`; proposal in #99, waiting for decision 11 | S7 |
+| 21 | The store client and Store app work | Open | Design approved 2026-12-23 (decision 11). Being built in six pull requests; the first is the version check | S7 |
 | 22 | Settings runs as its own process | PR open | `/apps/Settings`, asks the desktop for each change (`docs/desktop/proposals/settings-process.md`); `scripts/qemu_settings_test.sh`, `settings_check_test` | S2 |
 | 23 | RAM above 4 GB is safe to use | Open | Not started; D7 approved 2026-12-22, Option A | S9 |
-| 24 | The loader builds without gnu-efi | Open | `boot/Makefile` still links gnu-efi; D8 approved 2026-12-22, not started | S9 |
+| 24 | The loader builds without gnu-efi | Met in QEMU once the D8 pull requests are merged | Own headers, library and `tools/elf2pe`; `make -C boot check` finds no third-party code and two builds are identical. Boots to the desktop on q35 and pc, with and without `diagnose.flg`, with the same text as the gnu-efi build except two memory addresses the firmware chooses. Not tried on real hardware | S9 |
 
 ## 2. Owner decisions still open
 
@@ -52,14 +52,14 @@ decision), **Unknown** (not verified).
 | 1 | Milestone dates and scope: **decided 2026-12-22**, option B in `docs/beta/workstreams.md` (freeze 2027-01-31, RC1 2027-02-14, RC2 2027-02-21, beta 2027-02-25) | Nothing now | Answered |
 | 2 | Display security: **decided 2026-12-22** for Part A, cursor shapes and text clipboard; translucent windows wait until after the beta. #96 and #101 are merged | Nothing now | Answered |
 | 3 | D7: RAM above 4 GB: **decided 2026-12-22**, Option A (`docs/kernel/proposals/beta-memory-layout.md`) | Nothing now; the work is item 23. Until then the page allocator can hand out memory the kernel has not mapped, and the kernel then stops | Answered |
-| 4 | D8: loader without gnu-efi: **decided 2026-12-22**, as proposed (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | Nothing now; the work is item 24 | Answered |
+| 4 | D8: loader without gnu-efi: **decided 2026-12-22**, as proposed (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | Nothing now; built, see item 24 | Answered |
 | 5 | USB keyboard, mouse and boot stick (S8, paused; due about 2026-12-01) | Use on PCs without PS/2 input, and starting from a stick with a working disk | The beta is for VMs only |
 | 6 | Who may read files under `/System` (SIP read policy, ops #184) | Today any app can read them, except `/System/Security` | The beta ships that way and must say so |
 | 7 | Where the signing key backup goes (ops #218) | Item 18 | The key stays a single copy |
 | 8 | Fonts in the public repository (ops #600): 144 of 256 files in `desktop/apps/FontManager.app/resources/fonts` carry Microsoft's "any other use is prohibited" terms, and 87 others name Bitstream. `config/image-apps.list` does not put them on the image | Item 17. Removing them from git history rewrites the public branch, so it needs the owner's word | They stay public |
 | 9 | Licence: `LICENSE` forbids redistribution, but 392 tracked files say `SPDX-License-Identifier: MIT` | Item 17, and what beta users may do with the image | The two texts contradict each other |
 | 10 | A damaged account file locks the user out for good (#97). Its author recommends keeping that for the beta, because any way back in is also a way around the password | Nothing | It ships that way and must be in the beta notes |
-| 11 | Store client: 10 decisions (#99, section 11) | The store client and Store app, which are in scope for this beta | The freeze slips, or the owner drops the store |
+| 11 | Store client: 10 decisions (#99, section 11): **decided 2026-12-23**, all 10 as recommended (`docs/desktop/proposals/store-client.md`) | Nothing now; the work is item 21. The public server and the real keys are still the owner's to create | Answered |
 | 12 | New system call for the hardware cursor (#103) | Nothing; it is off by default | Answered: #103 was merged on 2026-12-22 |
 
 ## 3. Known limits to state in the beta notes
@@ -75,22 +75,17 @@ decision), **Unknown** (not verified).
 - **If the desktop crashes, the screen is gone until a restart** (same
   document, item 4; not checked again).
 - **One account**, and its password cannot be changed.
-- **An older signed package can replace a newer app** (found in #99).
 - **No store**, no app removal, no signing key rotation or revocation.
 - **No sound for apps**, no IPv6, TLS 1.3 only.
 - **Setup says "Not connected" on wired networks**, because it only looks at
   Wi-Fi (`setup_pages.c:772`), and Files opens `/Users` instead of the user's
   own folders (`Path.app/main.c:472`).
 - **Secure Boot must be off**: the loader is not signed.
-- **The loader does not build on this machine.** With binutils 2.46, `objcopy`
-  stops with "file format not recognized" and `build_all.sh` falls back to
-  the committed `boot/BOOTX64.EFI`. A failed `make` in `boot/` deletes that
-  file: afterwards always run `git checkout -- boot/BOOTX64.EFI`.
 
 ## 4. How to check a candidate
 
-1. `./build_all.sh --werror && ./rebuild_image.sh`, then make sure the loader
-   came from source (item 16).
+1. `./build_all.sh --werror && ./rebuild_image.sh`, then
+   `make -C boot check` (item 16).
 2. `scripts/regression.sh` (profiles `low` and `normal`).
 3. `scripts/qemu_setup_test.sh`, `scripts/qemu_power_test.sh` and
    `scripts/qemu_install_powercut_test.py`.

@@ -15,6 +15,7 @@ sdk/
   crt/rx_crt0_neolyx.c   _start for REOX apps (calls int main(void))
   crt/rx_mem_neolyx.c    memset/memcpy/memmove/strdup/... for freestanding apps
   nxui/nxui.h, nxui.c    NxUI: the REOX-visible UI API over gui/nxrender_c
+  modules/nxui.rx        the `nxui` REOX module: `import nxui;` (Window, Stack, Grid, Label, Button)
   nxwindow/nxwin_proto.h window protocol 1.0 (wire format, nxserver <-> apps)
   nxwindow/nxwindow.h    libnxwindow: open windows, draw, read events (C)
   package.mk             GNU make include: app-check, app-package, app-info
@@ -131,6 +132,46 @@ Point the SDK at an archive built elsewhere with
 
 Both hooks are weak symbols: an app that does not export them gets one
 logged diagnostic instead of a crash.
+
+### The `nxui` module (`modules/nxui.rx`)
+
+A REOX application imports the module instead of declaring NxUI's C
+functions itself.  `tools/reoxc-neolyx` puts `sdk/modules` on the import path
+(`REOX_IMPORT_PATH`; it needs a reoxc with `-I` support), so the application
+keeps no copy of it:
+
+```reox
+import nxui;
+
+ref struct Counter { n: int }
+
+fn main() -> int {
+    let win = Window.create("Counter", 240, 160);
+    let root = Stack.vertical(8);
+    let shown = Label.create("0");
+    let plus = Button.create("+");
+    let mut state = Counter { n: 0 };
+    plus.on_click(action() {
+        state.n = state.n + 1;
+        shown.set_text(str(state.n));
+    });
+    root.add_label(shown);
+    root.add_button(plus);
+    win.set_content(root);
+    return win.run();
+}
+```
+
+An action given to `on_click` or `on_key` may use variables from around it.
+Only a function that captures nothing can be given to C, so the module gives
+NxUI one of its own functions and a token (`nxui_button_on_click`,
+`nxui_window_on_key`) and keeps the application's actions in a table; they
+stay there until the application exits.  Every call returns `false` (or an
+invalid widget, see `is_valid()`) when NxUI refused it.  A complete example
+with a host test is `tests/userland/nxuirx`.
+
+The module is not kept next to `nxui.c`: the `%.c: %.rx` rule would write
+over `nxui.c`.
 
 ### NxUI (`nxui/nxui.h`)
 
