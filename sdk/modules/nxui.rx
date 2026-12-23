@@ -1,0 +1,305 @@
+// NeolyxOS REOX SDK - the `nxui` module
+//
+// The REOX face of NxUI (sdk/nxui/nxui.h).  An application writes
+//
+//     import nxui;
+//
+// and builds its window from Window, Stack, Grid, Label and Button.  The SDK's
+// compiler wrapper (sdk/tools/reoxc-neolyx) puts this folder (sdk/modules) on
+// the import path, so the application needs no copy of this file.  It is not
+// kept next to nxui.c: the build rule that makes X.c from X.rx would then
+// write over nxui.c.
+//
+// Events take an action, and the action may use variables from around it:
+//
+//     ref struct Counter { n: int }
+//     let mut state = Counter { n: 0 };
+//     plus.on_click(action() { state.n = state.n + 1; });
+//
+// How that reaches C: only a function that captures nothing can be given to
+// C, so this module gives NxUI one of its own named functions together with
+// an integer token.  The token is the index of the application's action in a
+// table kept here.  An action stays in the table until the application exits:
+// NxUI has no call that destroys a widget yet.
+//
+// Every call returns what NxUI returns: a handle of 0, or a result of -1,
+// means NxUI refused the call and logged why.  `is_valid()` and the `bool`
+// results below turn that into a test; nothing is ignored silently.
+//
+// Copyright (c) 2025 KetiveeAI
+
+extern fn nxui_log(message: string) -> void;
+extern fn nxui_error_count() -> int;
+extern fn nxui_window_create(title: string, width: int, height: int) -> int;
+extern fn nxui_window_set_root(window: int, widget: int) -> int;
+extern fn nxui_window_set_background(window: int, rgb: int) -> int;
+extern fn nxui_window_set_resizable(window: int, resizable: bool) -> int;
+extern fn nxui_window_on_key(window: int, handler: fn(int, int), token: int) -> int;
+extern fn nxui_vstack(gap: int) -> int;
+extern fn nxui_hstack(gap: int) -> int;
+extern fn nxui_grid(cols: int, gap: int) -> int;
+extern fn nxui_grid_set_cell_size(grid: int, cell_w: int, cell_h: int) -> int;
+extern fn nxui_add(container: int, child: int) -> int;
+extern fn nxui_widget_set_background(widget: int, rgb: int) -> int;
+extern fn nxui_label_create(text: string) -> int;
+extern fn nxui_label_set_text(label: int, text: string) -> int;
+extern fn nxui_label_get_text(label: int) -> string;
+extern fn nxui_label_set_font_size(label: int, size: int) -> int;
+extern fn nxui_label_set_color(label: int, rgb: int) -> int;
+extern fn nxui_label_set_align(label: int, align: int) -> int;
+extern fn nxui_button_create(label: string) -> int;
+extern fn nxui_button_on_click(button: int, handler: fn(int), token: int) -> int;
+extern fn nxui_button_set_colors(button: int, bg_rgb: int, fg_rgb: int) -> int;
+extern fn nxui_button_set_font_size(button: int, size: int) -> int;
+extern fn nxui_run(window: int) -> int;
+extern fn nxui_quit() -> void;
+
+// ---------------------------------------------------------------- Actions
+
+// The application's actions; a token given to NxUI is an index into these.
+ref struct ActionTable {
+    clicks: [fn()],
+    keys: [fn(int)]
+}
+
+// Made on first use: a global cannot be initialised with an object.
+let mut g_actions: ActionTable? = nil;
+
+fn ui_actions() -> ActionTable {
+    if let found = g_actions {
+        return found;
+    }
+    let made = ActionTable { clicks: [], keys: [] };
+    g_actions = made;
+    return made;
+}
+
+// NxUI calls this for a click.  A token that is not in the table cannot come
+// from this module; it is logged and dropped.
+fn ui_click_arrived(token: int) -> void {
+    let table = ui_actions();
+    if token < 0 || token >= table.clicks.len() {
+        nxui_log("[NXUI.RX] click with a token that names no action\n");
+        return;
+    }
+    let handler = table.clicks[token];
+    handler();
+}
+
+// NxUI calls this for a key pressed in a window that has a key action.
+fn ui_key_arrived(token: int, key: int) -> void {
+    let table = ui_actions();
+    if token < 0 || token >= table.keys.len() {
+        nxui_log("[NXUI.RX] key with a token that names no action\n");
+        return;
+    }
+    let handler = table.keys[token];
+    handler(key);
+}
+
+// ---------------------------------------------------------------- Widgets
+
+pub struct Label {
+    handle: int
+}
+
+extension Label {
+    // A label showing `text`.  Check is_valid(): 0 means NxUI refused.
+    pub static fn create(text: string) -> Label {
+        return Label { handle: nxui_label_create(text) };
+    }
+    pub fn is_valid() -> bool {
+        return self.handle != 0;
+    }
+    // The NxUI handle, for an NxUI call this module does not wrap.
+    pub fn raw_handle() -> int {
+        return self.handle;
+    }
+    pub fn set_text(text: string) -> bool {
+        return nxui_label_set_text(self.handle, text) == 0;
+    }
+    pub fn text() -> string {
+        return nxui_label_get_text(self.handle);
+    }
+    pub fn set_font_size(size: int) -> bool {
+        return nxui_label_set_font_size(self.handle, size) == 0;
+    }
+    // rgb is 0xRRGGBB
+    pub fn set_color(rgb: int) -> bool {
+        return nxui_label_set_color(self.handle, rgb) == 0;
+    }
+    // 0 left, 1 center, 2 right
+    pub fn set_align(align: int) -> bool {
+        return nxui_label_set_align(self.handle, align) == 0;
+    }
+}
+
+pub struct Button {
+    handle: int
+}
+
+extension Button {
+    pub static fn create(label: string) -> Button {
+        return Button { handle: nxui_button_create(label) };
+    }
+    pub fn is_valid() -> bool {
+        return self.handle != 0;
+    }
+    // The NxUI handle, for an NxUI call this module does not wrap.
+    pub fn raw_handle() -> int {
+        return self.handle;
+    }
+    // Run `handler` on every click.  A second call replaces the first for
+    // this button.  False when NxUI refused (the button is not valid).
+    pub fn on_click(handler: fn()) -> bool {
+        let mut table = ui_actions();
+        let token: int = table.clicks.len();
+        table.clicks.push(handler);
+        return nxui_button_on_click(self.handle, ui_click_arrived, token) == 0;
+    }
+    pub fn set_colors(bg_rgb: int, fg_rgb: int) -> bool {
+        return nxui_button_set_colors(self.handle, bg_rgb, fg_rgb) == 0;
+    }
+    pub fn set_font_size(size: int) -> bool {
+        return nxui_button_set_font_size(self.handle, size) == 0;
+    }
+}
+
+// Children one after another: down (vertical) or across (horizontal).
+pub struct Stack {
+    handle: int
+}
+
+extension Stack {
+    pub static fn vertical(gap: int) -> Stack {
+        return Stack { handle: nxui_vstack(gap) };
+    }
+    pub static fn horizontal(gap: int) -> Stack {
+        return Stack { handle: nxui_hstack(gap) };
+    }
+    pub fn is_valid() -> bool {
+        return self.handle != 0;
+    }
+    // The NxUI handle, for an NxUI call this module does not wrap.
+    pub fn raw_handle() -> int {
+        return self.handle;
+    }
+    // Put a child at the end.  False when NxUI refused (a handle is not
+    // valid, or the child already has a parent).
+    pub fn add_label(child: Label) -> bool {
+        return nxui_add(self.handle, child.handle) == 0;
+    }
+    pub fn add_button(child: Button) -> bool {
+        return nxui_add(self.handle, child.handle) == 0;
+    }
+    pub fn add_stack(child: Stack) -> bool {
+        return nxui_add(self.handle, child.handle) == 0;
+    }
+    pub fn add_grid(child: Grid) -> bool {
+        return nxui_add(self.handle, child.handle) == 0;
+    }
+    pub fn set_background(rgb: int) -> bool {
+        return nxui_widget_set_background(self.handle, rgb) == 0;
+    }
+}
+
+// Children in rows of `cols` cells.
+pub struct Grid {
+    handle: int
+}
+
+extension Grid {
+    pub static fn create(cols: int, gap: int) -> Grid {
+        return Grid { handle: nxui_grid(cols, gap) };
+    }
+    pub fn is_valid() -> bool {
+        return self.handle != 0;
+    }
+    // The NxUI handle, for an NxUI call this module does not wrap.
+    pub fn raw_handle() -> int {
+        return self.handle;
+    }
+    pub fn set_cell_size(cell_w: int, cell_h: int) -> bool {
+        return nxui_grid_set_cell_size(self.handle, cell_w, cell_h) == 0;
+    }
+    // Put a child at the end.  False when NxUI refused (a handle is not
+    // valid, or the child already has a parent).
+    pub fn add_label(child: Label) -> bool {
+        return nxui_add(self.handle, child.handle) == 0;
+    }
+    pub fn add_button(child: Button) -> bool {
+        return nxui_add(self.handle, child.handle) == 0;
+    }
+    pub fn add_stack(child: Stack) -> bool {
+        return nxui_add(self.handle, child.handle) == 0;
+    }
+    pub fn add_grid(child: Grid) -> bool {
+        return nxui_add(self.handle, child.handle) == 0;
+    }
+    pub fn set_background(rgb: int) -> bool {
+        return nxui_widget_set_background(self.handle, rgb) == 0;
+    }
+}
+
+// ---------------------------------------------------------------- Window
+
+pub struct Window {
+    handle: int
+}
+
+extension Window {
+    pub static fn create(title: string, width: int, height: int) -> Window {
+        return Window { handle: nxui_window_create(title, width, height) };
+    }
+    pub fn is_valid() -> bool {
+        return self.handle != 0;
+    }
+    // The NxUI handle, for an NxUI call this module does not wrap.
+    pub fn raw_handle() -> int {
+        return self.handle;
+    }
+    // The widget that fills the window.
+    pub fn set_content(content: Stack) -> bool {
+        return nxui_window_set_root(self.handle, content.handle) == 0;
+    }
+    pub fn set_content_grid(content: Grid) -> bool {
+        return nxui_window_set_root(self.handle, content.handle) == 0;
+    }
+    pub fn set_background(rgb: int) -> bool {
+        return nxui_window_set_background(self.handle, rgb) == 0;
+    }
+    // Let the user resize and tile the window.  Call before run().
+    pub fn set_resizable(resizable: bool) -> bool {
+        return nxui_window_set_resizable(self.handle, resizable) == 0;
+    }
+    // Run `handler` with the ASCII code of every key pressed in this window.
+    pub fn on_key(handler: fn(int)) -> bool {
+        let mut table = ui_actions();
+        let token: int = table.keys.len();
+        table.keys.push(handler);
+        return nxui_window_on_key(self.handle, ui_key_arrived, token) == 0;
+    }
+    // Show the window and handle events until the user closes it or
+    // ui_quit() is called.  Returns the number of errors NxUI saw during the
+    // run (0 is a clean run), or -1 when the window is not valid.
+    pub fn run() -> int {
+        return nxui_run(self.handle);
+    }
+}
+
+// ---------------------------------------------------------------- Application
+
+// Ask the running window to close; Window.run() then returns.
+pub fn ui_quit() -> void {
+    nxui_quit();
+}
+
+// Write a line to the system log.  End it with "\n".
+pub fn ui_log(message: string) -> void {
+    nxui_log(message);
+}
+
+// The number of calls NxUI has refused so far in this application.
+pub fn ui_error_count() -> int {
+    return nxui_error_count();
+}

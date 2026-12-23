@@ -75,10 +75,17 @@ typedef struct {
     uint16_t generation;
     int64_t action;          /* buttons: action id passed to rx_ui_on_action */
     bool resizable;          /* windows: the user may resize it (default no) */
+    /* buttons: click handler and its token (nxui_button_on_click);
+     * windows: key handler and its token (nxui_window_on_key). NULL = none. */
+    nxui_click_handler_t on_click;
+    nxui_key_handler_t on_key;
+    int64_t token;
 } nxui_slot_t;
 
 static nxui_slot_t g_slots[NXUI_MAX_HANDLES];
 static uint32_t g_slot_count = 0;
+/* The window nxui_run is showing; NULL outside nxui_run */
+static const nxui_slot_t* g_run_window = NULL;
 
 static nxui_handle_t make_handle(uint32_t index, uint16_t gen) {
     return ((int64_t)gen << 32) | (int64_t)(index + 1);
@@ -93,6 +100,9 @@ static nxui_handle_t register_handle(void* ptr, nxui_kind_t kind, const char* fn
             g_slots[i].generation++;
             g_slots[i].action = -1;
             g_slots[i].resizable = false;
+            g_slots[i].on_click = NULL;
+            g_slots[i].on_key = NULL;
+            g_slots[i].token = -1;
             return make_handle(i, g_slots[i].generation);
         }
     }
@@ -106,6 +116,9 @@ static nxui_handle_t register_handle(void* ptr, nxui_kind_t kind, const char* fn
     g_slots[i].generation = 1;
     g_slots[i].action = -1;
     g_slots[i].resizable = false;
+    g_slots[i].on_click = NULL;
+    g_slots[i].on_key = NULL;
+    g_slots[i].token = -1;
     return make_handle(i, 1);
 }
 
@@ -163,6 +176,26 @@ int64_t nxui_window_set_resizable(nxui_handle_t window, bool resizable) {
     w->resizable = resizable;
     reox_window_set_resizable(w->ptr, resizable);
     return 0;
+}
+
+int64_t nxui_window_on_key(nxui_handle_t window, nxui_key_handler_t handler, int64_t token) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_window_on_key");
+    if (!w) return -1;
+    if (!handler) { nxui_fail("nxui_window_on_key", "handler is NULL"); return -1; }
+    if (token < 0) { nxui_fail("nxui_window_on_key", "token must be >= 0"); return -1; }
+    w->on_key = handler;
+    w->token = token;
+    return 0;
+}
+
+/* A key pressed in window `w` (NULL: no window is running): the window's own
+ * handler, else the application-wide hook, else nothing. */
+static void nxui_deliver_key(const nxui_slot_t* w, int64_t key) {
+    if (w && w->kind == NXUI_KIND_WINDOW && w->on_key) {
+        w->on_key(w->token, key);
+    } else if (rx_ui_on_key) {
+        rx_ui_on_key(key);
+    }
 }
 
 int64_t nxui_window_set_background(nxui_handle_t window, int64_t rgb) {
@@ -269,6 +302,10 @@ static void nxui_button_trampoline(void* data) {
         nxui_fail("nxui_button_trampoline", "callback data does not name a live button");
         return;
     }
+    if (s->on_click) {
+        s->on_click(s->token);
+        return;
+    }
     if (!rx_ui_on_action) {
         if (!g_warned_no_action_hook) {
             g_warned_no_action_hook = true;
@@ -289,9 +326,50 @@ int64_t nxui_button_set_action(nxui_handle_t button, int64_t action_id) {
     if (!b) return -1;
     if (action_id < 0) { nxui_fail("nxui_button_set_action", "action id must be >= 0"); return -1; }
     b->action = action_id;
+    b->on_click = NULL;      /* the newest registration wins */
+    b->token = -1;
     reox_button_set_on_click(b->ptr, nxui_button_trampoline, b);
     return 0;
 }
+
+int64_t nxui_button_on_click(nxui_handle_t button, nxui_click_handler_t handler, int64_t token) {
+    nxui_slot_t* b = resolve(button, NXUI_KIND_BUTTON, "nxui_button_on_click");
+    if (!b) return -1;
+    if (!handler) { nxui_fail("nxui_button_on_click", "handler is NULL"); return -1; }
+    if (token < 0) { nxui_fail("nxui_button_on_click", "token must be >= 0"); return -1; }
+    b->on_click = handler;
+    b->token = token;
+    b->action = -1;
+    reox_button_set_on_click(b->ptr, nxui_button_trampoline, b);
+    return 0;
+}
+
+#if defined(NXUI_HOST_TEST) && defined(__NEOLYXOS__)
+#error "NXUI_HOST_TEST is for host test builds only"
+#endif
+
+#ifdef NXUI_HOST_TEST
+/* Host tests only (built with -DNXUI_HOST_TEST, never on NeolyxOS): do what a
+ * click on the button, or a key in the window, does, without a window server.
+ * 0, or -1 (logged) for a bad handle or a button nothing was registered on. */
+int64_t nxui_host_test_click(nxui_handle_t button) {
+    nxui_slot_t* b = resolve(button, NXUI_KIND_BUTTON, "nxui_host_test_click");
+    if (!b) return -1;
+    if (!b->on_click && b->action < 0) {
+        nxui_fail("nxui_host_test_click", "the button has no handler and no action id");
+        return -1;
+    }
+    nxui_button_trampoline(b);
+    return 0;
+}
+
+int64_t nxui_host_test_key(nxui_handle_t window, int64_t key) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_host_test_key");
+    if (!w) return -1;
+    nxui_deliver_key(w, key);
+    return 0;
+}
+#endif
 
 int64_t nxui_button_set_colors(nxui_handle_t button, int64_t bg_rgb, int64_t fg_rgb) {
     nxui_slot_t* b = resolve(button, NXUI_KIND_BUTTON, "nxui_button_set_colors");
@@ -444,8 +522,8 @@ static int evq_deliver(reox_ffi_input_event_t* out) {
             out->width = f.width;
             out->height = f.height;
             out->pitch = f.stride;
-        } else if (out->type == REOX_INPUT_KEY && out->pressed && out->keycode != 0 && rx_ui_on_key) {
-            rx_ui_on_key((int64_t)out->keycode);
+        } else if (out->type == REOX_INPUT_KEY && out->pressed && out->keycode != 0) {
+            nxui_deliver_key(g_run_window, (int64_t)out->keycode);
         }
         return 1;
     }
@@ -803,7 +881,9 @@ int64_t nxui_run(nxui_handle_t window) {
     if (!w) return -1;
     if (nxui_install_host(w) != 0) return -1;
     uint32_t before = reox_ffi_error_count();
+    g_run_window = w;
     reox_app_run(w->ptr);
+    g_run_window = NULL;
     nxui_remove_host();
     return (int64_t)(reox_ffi_error_count() - before);
 }
