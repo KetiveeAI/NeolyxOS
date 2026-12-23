@@ -16,7 +16,7 @@ for nothing, and some of its entries reach the same files.
 | Nucleus Disk | Formats and changes partitions. |
 | Install NeolyxOS | Erases a disk and installs. |
 | NeolyxOS Rescue, Zepra (PR #133) | The Rescue screen shows no personal files, but a program running in it can read `/Users`, like any program. |
-| Boot Options | Only stored; no option changes anything yet. |
+| Boot Options | Only stored; no option changes anything yet. (Removed with the new boot menu; "Show messages while starting" works.) |
 | The others | Start, restart, texts. |
 
 Until PR #132 the menu lost most key presses, which hid this.

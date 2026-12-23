@@ -6,10 +6,14 @@ NeolyxOS - nothing behind the boot menu without the password
 The F2 boot menu asks for no password, so nothing in it may show or change
 personal files. At once, on a machine each:
   menu     every entry is visited: no Terminal, no disk tool
+  mouse    the pointer alone goes through the menu and into Rescue
+  messages the switch under Options shows the start-up messages
+  restart, off
+           the two buttons at the bottom
   rescue   a program running in NeolyxOS Rescue in the browser's place can not
            list, read or change anything under /Users; the files stay as they were
   normal   the same program can, after a normal start
-  install  Install says that it is not available yet, and changes no disk
+  install  nothing in the menu installs or changes another disk
 
 With --installer, only the installer itself, for work on it, on an image whose
 kernel was built with KCFLAGS=-DINSTALLER_WRITES_TARGET=1: it follows the
@@ -36,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qemu_install_powercut_test as q  # noqa: E402
 import qemu_browser_app_test as b  # noqa: E402
 
-RESCUE = 3                          # entry of the menu's right-hand list
+RESCUE = 1                          # icon of the menu
 FILES = {"secret.txt": b"the personal text 4711\n", "other.txt": b"other\n", "gone.txt": b"gone\n"}
 NOTES = "::/Users/ana/notes"
 DISK_GB = 17
@@ -66,36 +70,93 @@ def answers(vm):
                 if l.startswith("[PERSONAL] ") and ": " in l)
 
 
+def said(vm):
+    return [l[7:].strip() for l in vm.text().decode("latin1").splitlines() if l.startswith("[MENU] ")]
+
+
+ICONS = [(352, 330), (544, 330), (736, 330), (928, 330)]    # on a 1280x800 screen
+BUTTON_Y = 465                                              # the chosen icon's button
+RESTART, SHUT_DOWN, BACK = (580, 710), (700, 710), (640, 721)
+
+
 def menu(vm, out, check):
-    """Every entry by position, except those that restart the machine"""
+    """Every entry, except those that restart the machine"""
     if not check(b.open_boot_menu(vm), "F2 shows the boot menu"):
         return
     shot(vm, out, "menu")
-
-    def choose(column, steps, leave):
-        vm.key("esc", 0.15)
-        vm.key("left", 0.15)
-        for _ in range(8):
-            vm.key("up", 0.08)
-        if column == "right":
-            vm.key("right", 0.15)
-        for _ in range(steps):
-            vm.key("down", 0.12)
-        vm.key("ret", 0.4)
-        said = [l for l in vm.text().decode("latin1").splitlines() if l.startswith(("Sidebar: ", "Selected: "))]
-        vm.key(leave, 0.2)
-        return said[-1] if said else ""
-
-    check(choose("right", 2, "esc") == "Sidebar: Support/Docs", "Terminal is gone from the right-hand list")
-    check(choose("right", 9, "esc") == "Sidebar: About", "the list ends with About")
-    check(choose("left", 9, "spc") == "Selected: Restore System", "the disk tool is gone from the left-hand list")
+    b.pick(vm, 3)
+    shot(vm, out, "options")
+    for _ in range(12):
+        vm.key("up", 0.05)
+    vm.key("ret", 0.2)
+    vm.key("ret", 0.2)                      # the switch, on and off
+    for _ in range(3):
+        vm.key("down", 0.1)
+        vm.key("ret", 0.3)
+        vm.key("esc", 0.3)
+    for _ in range(9):
+        vm.key("down", 0.05)
+    vm.key("ret", 0.3)
+    switch = "Show messages while starting"
+    check(said(vm) == ["Options", switch, switch, "Back", "Help", "Back", "About", "Back", "Back"],
+          "Options holds the switch, firmware settings, Help and About: no Terminal, no disk tool")
     check(b"Launching Terminal Shell" not in vm.text(), "no terminal was started")
+
+
+def mouse(vm, out, check):
+    """The pointer alone, from the menu to Rescue"""
+    if not check(b.open_boot_menu(vm), "F2 shows the boot menu"):
+        return
+    vm.click(*ICONS[3])
+    check(not said(vm), "the first click only chooses")
+    shot(vm, out, "mouse")
+    vm.click(ICONS[3][0], BUTTON_Y)
+    check(said(vm) == ["Options"], "the button under the icon opens it")
+    vm.click(*BACK)
+    vm.click(20, 20)
+    check(said(vm) == ["Options", "Back"], "Back works, a click beside everything does nothing")
+    vm.click(*ICONS[1])
+    vm.click(*ICONS[1])
+    check(said(vm)[-1] == "NeolyxOS Rescue" and vm.wait(b"[RESCUE] NeolyxOS Rescue", 30) and vm.wait(q.READY, 60),
+          "a second click on an icon starts it")
+    time.sleep(0.5)
+    vm.click(640, 349)
+    check(vm.wait(b"[RESCUE] ", 5), "the mouse still works in Rescue")
+    shot(vm, out, "mouse-rescue")
+
+
+def ends(where, name):
+    def scenario(vm, out, check):
+        if not check(b.open_boot_menu(vm), "F2 shows the boot menu"):
+            return
+        try:
+            vm.click(*where)
+        except OSError:                     # QEMU ended before the button was let go
+            pass
+        end = time.time() + 15
+        while time.time() < end and vm.p.poll() is None:
+            time.sleep(0.1)
+        check(said(vm) == [name] and vm.p.poll() is not None, name + " works with one click")
+        check((b"[POWER] Restarting" in vm.text()) == (name == "Restart"), "and is not the other one")
+    return scenario
+
+
+def messages(vm, out, check):
+    """The switch shows the log on the screen"""
+    if not check(b.open_boot_menu(vm), "F2 shows the boot menu"):
+        return
+    b.pick(vm, 3)
+    vm.key("ret", 0.2)
+    vm.key("esc", 0.3)
+    vm.key("ret", 1)
+    shot(vm, out, "messages")
+    check(b"Verbose boot, from the menu" in vm.text() and vm.wait(q.READY, 60), "NeolyxOS starts with its messages shown")
 
 
 def rescue(vm, out, check):
     if not check(b.open_boot_menu(vm), "F2 shows the boot menu"):
         return
-    b.pick_right(vm, RESCUE)
+    b.pick(vm, RESCUE)
     if not check(vm.wait(b"[RESCUE] network connection is up", 60) and vm.wait(q.READY, 30), "Rescue starts"):
         return
     check(b"personal files are hidden from programs" in vm.text(), "protection is on")
@@ -142,7 +203,7 @@ def installer(vm, out, check):
     old = names(part, NOTES)
     if not check(len(old) == 40 and b.open_boot_menu(vm), "a second disk with files, and the boot menu"):
         return
-    vm.key("down", 0.2)
+    b.pick(vm, 3)
     vm.key("down", 0.2)
     vm.key("ret", 0.5)
     check(vm.wait(b"STATE: Welcome", 10), "Install starts the installer")
@@ -199,13 +260,13 @@ def install(vm, out, check):
     if not check(len(old) == 40 and b.open_boot_menu(vm), "a second disk with files, and the boot menu"):
         return
     written = os.stat(disk).st_mtime_ns
-    vm.key("down", 0.2)
-    vm.key("down", 0.2)
-    vm.key("ret", 0.6)
-    check(b"[BOOT] Installing is not available yet" in vm.text(), "Install says that it is not available yet")
+    b.pick(vm, 3)
     shot(vm, out, "install")
-    for _ in range(12):
-        vm.key("ret", 0.15)
+    for _ in range(4):                      # to Back, the last one
+        vm.key("down", 0.1)
+        vm.key("ret", 0.2)
+        vm.key("esc", 0.2)
+    check("Install NeolyxOS" not in said(vm), "the menu does not offer to install, which does not work yet")
     check(b"[INSTALL]" not in vm.text() and names(part, NOTES) == old and os.stat(disk).st_mtime_ns == written,
           "no disk was changed")
 
@@ -226,7 +287,8 @@ def main():
     if not b.mtools_ok(a.image, "::/apps/personaltest"):
         q.stop("/apps/personaltest is not on the image")
     jobs = [("menu", menu, False), ("rescue", rescue, "/apps/personaltest"), ("normal", normal, False),
-            ("install", install, False)]
+            ("install", install, False), ("mouse", mouse, False), ("messages", messages, False),
+            ("restart", ends(RESTART, "Restart"), False), ("off", ends(SHUT_DOWN, "Shut Down"), False)]
     if a.installer:
         jobs = [("installer", installer, False)]
     if a.only:

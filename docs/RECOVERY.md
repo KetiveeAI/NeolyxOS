@@ -11,12 +11,13 @@ no browser code is in the kernel or the UEFI loader.
 ## Getting there
 
 On an installed computer, press F2 while the start-up screen says "Press F2
-for boot options". The boot menu has two entries for it:
+for boot options". The boot menu has two icons for it. Choose one with the
+arrow keys and Enter, or click it and then its Start button:
 
-| Entry | Starts |
+| Icon | Starts |
 | --- | --- |
 | NeolyxOS Rescue | the Rescue screen |
-| Zepra Browser - Get Help Online | Rescue, and the browser as soon as there is a network connection |
+| Zepra Browser | Rescue, and the browser as soon as there is a network connection |
 
 The menu appears when the disk has the `instald.mrk` marker: on an installed
 system, and on the images `rebuild_image.sh` makes.
@@ -24,7 +25,7 @@ system, and on the images `rebuild_image.sh` makes.
 ## How it works
 
 ```
-F2 boot menu (kernel/boot_firmware.c)
+F2 boot menu (kernel/src/video/boot_menu.c, run by kernel/boot_firmware.c)
   -> boot_desktop_set_start()          one value in kernel memory
   -> nx_kernel_start()                 the normal kernel start
   -> desktop.elf, argv[1] = "--rescue" or "--rescue=browser"
