@@ -8,7 +8,7 @@ checked. Whoever finishes an item updates its row in the same pull request.
 
 **Today: RC1 is not ready.** Every test that can be run today passes, at
 1 CPU and 1 GiB as well as at 2 CPUs and 4 GiB. What is missing is
-power-cut safety for ordinary file writes (item 15), a loader built from source
+a loader built from source
 (item 16), owner decisions (section 2), the release steps themselves (items 19
 and 20) and the work in items 21 to 24. Items 21 to 24 were added when
 the owner chose the fuller beta on 2026-12-22.
@@ -34,7 +34,7 @@ decision), **Unknown** (not verified).
 | 12 | HTTPS checks servers against root certificates on the image | Met on c358312, no public site tried | #95. tlstest loads the shipped Mozilla list (108 loaded, 4 skipped) and checks connections against a local test server with its own root. No revocation checks; the list changes only with a new image | S6 |
 | 13 | Apps cannot read or draw over the whole screen or take global input | Met on c358312 with standard VGA | #96, #101 and #103. sectest: every such call is refused for an ordinary app, `cursor.set` included. Not run on virtio-gpu since the merge with #103 | S1 |
 | 14 | The regression passes again after those pull requests are merged | Met on c358312 | `report/2026-12-22-regression-c358312.md`: #95 to #103 and #106 are covered. #105 and #107 were merged during the run and do not change the kernel or the desktop. It has to run again on the RC1 commit | S10 |
-| 15 | A power cut while a file is being written cannot damage other files | Open, nobody assigned | After a cut, a half-written file can share disk space with a new one on FAT (ops #608, found by reading the code, not reproduced) | S9 |
+| 15 | A power cut while a file is being written cannot damage other files | @@STATE@@ | Ops #608, reproduced and fixed on FAT: `fat_powercut_test` failed before and passes now for writes, resizes, renames and moves, cut at every disk write. `scripts/qemu_install_powercut_test.py`: @@INSTALL@@. Not tried on real hardware | S9 |
 | 16 | The image contains a loader built from the RC1 source | Open | `boot/` does not build on this machine (section 3). The committed `BOOTX64.EFI` dates from 2026-11-01 and `boot/main.c` changed on 2026-11-30 (#74), so locally built images carry an older loader. CI builds it from source on Ubuntu 24.04, but its image leaves out `cxxhello` | S9, S10 |
 | 17 | Nothing in the image or the public repository breaks a font or software licence | Owner | See decisions 8 and 9 | Owner |
 | 18 | The app signing key has a backup | Owner | Ops #218, overdue since 2026-12-16: one copy exists. If it is lost, no app update can be signed with the key the image trusts | Owner |
