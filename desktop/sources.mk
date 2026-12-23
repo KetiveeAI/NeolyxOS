@@ -57,15 +57,10 @@ AREA_SHARED_SRC   = shell/app_views.c
 
 AREA_GLASS_SRC    = lib/nxglass.c lib/nxframe.c
 
-AREA_SETTINGS_SRC = shell/views/settings_view.c \
-                    shell/views/settings_ui.c \
-                    shell/views/settings_prefs.c \
-                    shell/views/settings_dock_adapter.c \
-                    shell/views/settings_sysinfo.c \
-                    shell/views/settings_panes_system.c \
-                    shell/views/settings_panes_look.c \
-                    shell/views/settings_panes_input.c \
-                    shell/views/settings_panes_security.c
+# System Settings runs as its own process (desktop/viewhost/settings); the
+# desktop keeps the preference store and the service that applies changes.
+AREA_SETTINGS_SRC = shell/settings_service.c shell/settings_check.c \
+                    shell/views/settings_prefs.c shell/views/settings_util.c
 
 AREA_FONTS_SRC    = shell/views/fonts_view.c \
                     lib/nxfont_registry.c
@@ -74,7 +69,7 @@ AREA_SETUP_SRC    = shell/views/setup_assistant.c shell/views/setup_pages.c shel
 
 AREA_DOCK_SRC     = shell/dock_menu.c shell/taskbar_bar.c
 
-AREA_NET_SRC      = shell/views/settings_network_pane.c lib/nxnet.c
+AREA_NET_SRC      = lib/nxnet.c
 
 # Task Manager runs as its own process (desktop/viewhost/taskmgr); the
 # desktop keeps nxproc for the Shell's process commands.

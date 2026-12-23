@@ -1,5 +1,5 @@
 /*
- * NeolyxOS - System Settings app view (shell-hosted, see app_view.h)
+ * NeolyxOS - System Settings app view (its own process: desktop/viewhost/settings)
  *
  * Owns the Settings window: the glass sidebar (search field + grouped
  * pane list), the detail toolbar (back/forward + title), navigation
@@ -23,11 +23,8 @@
  */
 
 #include "app_view.h"
-#include "control_center.h"
 #include "settings_internal.h"
 #include "nxframe.h"
-
-extern int desktop_launch_app(const char *name);
 
 /* ============ Pane table ============ */
 
@@ -73,7 +70,7 @@ static const char *const g_group_names[] = {
 };
 #define GROUP_COUNT ((int)(sizeof(g_group_names) / sizeof(g_group_names[0])))
 
-/* Accepted aliases for settings_view_show_pane / control center ids. */
+/* Other names the shell may use for a page (settings_open_pane). */
 static const struct { const char *alias; const char *id; } g_aliases[] = {
     { "system", "about" }, { "info", "about" }, { "security", "privacy" }, { "trackpad", "mouse" },
     { "taskbar", "dock" }, { "accounts", "users" }, { "date", "datetime" },
@@ -119,7 +116,6 @@ static struct {
     int      focus;
     float    list_scroll;
     int      sidebar_size;           /* 0 small, 1 medium, 2 large */
-    int      pending;                /* pane index requested before launch, -1 none */
     /* pointer (local content coordinates) */
     int32_t  mx, my;
     int      hover_valid;
@@ -132,7 +128,7 @@ static struct {
     int      shift, ctrl, alt;
     /* geometry of the last frame */
     float    cw, ch;
-} V = { .current = 0,   /* About This System */ .pending = -1, .sidebar_size = 1, .pressed_row = -1 };
+} V = { .current = 0,   /* About This System */ .sidebar_size = 1, .pressed_row = -1 };
 
 static const float k_row_h[3]  = { 28.0f, 32.0f, 36.0f };
 static const float k_tile_s[3] = { 20.0f, 22.0f, 25.0f };
@@ -142,28 +138,6 @@ int settings_sidebar_size(void) { return V.sidebar_size; }
 void settings_set_sidebar_size(int size) {
     if (size < 0 || size > 2) return;
     V.sidebar_size = size;
-}
-
-static int window_is_open(void) {
-    if (V.win_id == 0) return 0;
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        const desktop_window_t *w = desktop_window_slot(i);
-        if (w && w->id == V.win_id) return 1;
-    }
-    return 0;
-}
-
-int settings_open_app(const char *name) {
-    if (!name || !name[0]) return -1;
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        const desktop_window_t *w = desktop_window_slot(i);
-        if (w && w->id && sx_streq_ci(w->title, name)) {
-            settings_log2("open app (focus): ", name);
-            return desktop_activate_window(w->id);
-        }
-    }
-    settings_log2("open app (launch): ", name);
-    return desktop_launch_app(name);
 }
 
 /* ============ Search & sidebar layout ============ */
@@ -239,6 +213,7 @@ static void show_pane(int idx, int push) {
     if (idx < 0 || idx >= PANE_COUNT || !g_panes[idx].pane) return;
     if (idx == V.current && V.hist_len > 0) return;
     settings_passwords_forget();         /* a generated password never outlives its page */
+    sset_forget_result();                /* nor does the note about a refused change */
     V.current = idx;
     if (push) {
         if (V.hist_len == 0) {
@@ -283,77 +258,17 @@ int settings_navigate(const char *pane_id) {
     return 0;
 }
 
-/* Control Center "pending panel" ids (control_center.c CC_PANEL_* and the
- * legacy Settings.app enum) mapped to pane ids. */
-static const char *cc_panel_to_id(int panel) {
-    switch (panel) {
-        case 1:  return "network";
-        case 2:  return "network";       /* Bluetooth lives with networking */
-        case 3:  return "display";
-        case 4:  return "sound";
-        case 5:  return "storage";
-        case 6:  return "users";
-        case 7:  return "privacy";
-        case 8:  return "privacy";
-        case 9:  return "appearance";
-        case 15: return "privacy";       /* CC_PANEL_SECURITY */
-        case 17: return "developer";
-        case 18: return "general";
-        case 19: return "keyboard";
-        case 20: return "mouse";
-        case 27: return "mouse";
-        case 28: return "datetime";
-        default: return 0;
-    }
-}
-
-static void poll_pending_panel(void) {
-    int p = control_center_get_pending_panel();
-    if (p == 0) return;
-    const char *id = cc_panel_to_id(p);
-    if (!id) { settings_log("control center requested an unknown panel"); return; }
-    settings_log2("control center request: ", id);
-    settings_navigate(id);
-    if (V.win_id) desktop_activate_window(V.win_id);
-}
-
-int settings_view_show_pane(const char *pane_id) {
-    int idx = pane_index(pane_id);
-    if (idx < 0) {
-        settings_log2("show_pane: unknown pane ", pane_id ? pane_id : "(null)");
-        return -1;
-    }
-    if (window_is_open()) {
-        show_pane(idx, 1);
-        return desktop_activate_window(V.win_id);
-    }
-    V.pending = idx;
-    if (desktop_launch_app("System Settings") != 0) {
-        V.pending = -1;
-        settings_log("show_pane: launch failed");
-        return -1;
-    }
-    return 0;
-}
-
 /* ============ App view entry points ============ */
 
 int settings_view_open(uint32_t win_id) {
     if (win_id == 0) return -1;
     V.win_id = win_id;
     settings_passwords_forget();
-    if (sprefs_init() != 0) settings_log("open: preferences unavailable, changes apply for this session only");
+    if (sset_start() != 0) settings_log("open: no connection to the desktop; nothing can be changed");
     static const char *const sizes[] = { "small", "medium", "large" };
     V.sidebar_size = sprefs_get_choice("appearance", "sidebar_icon_size", sizes, 3, 1);
 
     int start = V.current;
-    if (V.pending >= 0) {
-        start = V.pending;
-        V.pending = -1;
-    } else {
-        const char *cc = cc_panel_to_id(control_center_get_pending_panel());
-        if (cc && pane_index(cc) >= 0) start = pane_index(cc);
-    }
     if (start < 0 || start >= PANE_COUNT) start = pane_index("general");
     V.hist_len = 0;
     V.hist_pos = 0;
@@ -468,7 +383,6 @@ void settings_view_render(desktop_window_t *win, void *ctx) {
     nxc_canvas_t *c = nxui_canvas();
     if (!c) return;
     if (win->id != V.win_id) V.win_id = win->id;   /* window re-created without open (defensive) */
-    poll_pending_panel();
 
     nxc_rect_t R = app_view_content_rect(win);
     V.cw = R.w; V.ch = R.h;

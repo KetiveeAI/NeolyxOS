@@ -3,6 +3,7 @@
 #   files/Files   the Path view (system file browser) -> /apps/Path
 #   notes/Notes   the Notes view (text editor)         -> /apps/Notes
 #   taskmgr/TaskManager  the Task Manager view         -> /apps/TaskManager
+#   settings/Settings    the System Settings view      -> /apps/Settings
 #
 # Each program links one view from desktop/shell/views with the NxUI
 # toolkit (desktop/shell/nxui.c in app mode), NXCanvas, the icon set,
@@ -17,6 +18,7 @@ LD ?= ld
 ROOT    := $(abspath ../..)
 DESKTOP := $(ROOT)/desktop
 NXWINDOW_DIR := $(ROOT)/sdk/nxwindow
+NXBUS_DIR    := $(ROOT)/sdk/nxbus
 BUILD   := build
 
 EXTRA_CFLAGS ?=
@@ -26,7 +28,7 @@ CFLAGS := -Wall -Wextra -std=c11 -O2 -ffreestanding -fno-stack-protector -mno-re
           -I. -I$(DESKTOP)/include -I$(DESKTOP)/shell -I$(DESKTOP)/lib/nximage \
           -I$(ROOT)/gui/nxrender_c/include -I$(ROOT)/kernel/include \
           -I$(ROOT)/kernel/include/drivers -I$(ROOT)/kernel/include/core \
-          -I$(NXWINDOW_DIR) -I$(ROOT)/config
+          -I$(NXWINDOW_DIR) -I$(NXBUS_DIR) -I$(ROOT)/config
 LDFLAGS := -nostdlib -T $(DESKTOP)/user.ld
 
 # Toolkit shared by every hosted view (paths relative to desktop/)
@@ -53,11 +55,23 @@ NOTES_OBJ   := $(BUILD)/host/notes/notes_main.o $(call d2o,$(NOTES_VIEW_SRC))
 TASKMGR_VIEW_SRC := shell/views/taskmgr_view.c lib/nxproc.c lib/nxglass.c
 TASKMGR_OBJ := $(BUILD)/host/taskmgr/taskmgr_main.o $(call d2o,$(TASKMGR_VIEW_SRC))
 
-.PHONY: all clean $(NXWINDOW_DIR)/libnxwindow.a
-all: files/Files notes/Notes taskmgr/TaskManager
+SETTINGS_VIEW_SRC := shell/views/settings_view.c shell/views/settings_ui.c shell/views/settings_util.c \
+                     shell/views/settings_client.c shell/views/settings_dock_adapter.c \
+                     shell/views/settings_sysinfo.c shell/views/settings_panes_system.c \
+                     shell/views/settings_panes_look.c shell/views/settings_panes_input.c \
+                     shell/views/settings_panes_security.c shell/views/settings_network_pane.c \
+                     shell/settings_check.c lib/nxglass.c lib/nxnet.c lib/nxpolicy.c lib/nxpassword.c \
+                     lib/nxsec_platform.c
+SETTINGS_OBJ := $(BUILD)/host/settings/settings_main.o $(call d2o,$(SETTINGS_VIEW_SRC))
+
+.PHONY: all clean $(NXWINDOW_DIR)/libnxwindow.a $(NXBUS_DIR)/libnxbus.a
+all: files/Files notes/Notes taskmgr/TaskManager settings/Settings
 
 $(NXWINDOW_DIR)/libnxwindow.a:
 	$(MAKE) -C $(NXWINDOW_DIR)
+
+$(NXBUS_DIR)/libnxbus.a:
+	$(MAKE) -C $(NXBUS_DIR)
 
 files/Files: $(FILES_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a $(DESKTOP)/user.ld
 	$(LD) $(LDFLAGS) -o $@ $(FILES_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a
@@ -69,6 +83,10 @@ notes/Notes: $(NOTES_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow
 
 taskmgr/TaskManager: $(TASKMGR_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a $(DESKTOP)/user.ld
 	$(LD) $(LDFLAGS) -o $@ $(TASKMGR_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a
+	@echo "Built $@"
+
+settings/Settings: $(SETTINGS_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a $(NXBUS_DIR)/libnxbus.a $(DESKTOP)/user.ld
+	$(LD) $(LDFLAGS) -o $@ $(SETTINGS_OBJ) $(HOST_OBJ) $(TOOLKIT_OBJ) $(NXWINDOW_DIR)/libnxwindow.a $(NXBUS_DIR)/libnxbus.a
 	@echo "Built $@"
 
 $(BUILD)/desktop/%.o: $(DESKTOP)/%.c
@@ -85,4 +103,4 @@ $(BUILD)/host/%.o: %.c viewhost.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf $(BUILD) files/Files notes/Notes taskmgr/TaskManager
+	rm -rf $(BUILD) files/Files notes/Notes taskmgr/TaskManager settings/Settings

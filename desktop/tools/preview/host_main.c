@@ -58,6 +58,7 @@ static uint8_t g_buttons;
 static int g_verbose;
 static uint32_t g_end_frame = 120;
 static const char *g_out_path;
+static int g_write_failed;           /* a PNG could not be written: exit 1 */
 
 int preview_verbose(void) { return g_verbose; }
 
@@ -91,7 +92,7 @@ static int chunk(FILE *f, const char *t, const uint8_t *d, uint32_t n) {
     return (fwrite(h, 1, 8, f) == 8 && (!n || fwrite(d, 1, n, f) == n) && fwrite(tl, 1, 4, f) == 4) ? 0 : -1;
 }
 
-static int write_png(const char *path) {
+static int write_png_file(const char *path) {
     static int ready;
     if (!ready) { crc_init(); ready = 1; }
     const uint32_t *fb = preview_framebuffer();
@@ -136,6 +137,10 @@ static int write_png(const char *path) {
     if (rc == 0) fprintf(stderr, "preview: wrote %s (frame %u)\n", path, preview_frame_count());
     else fprintf(stderr, "preview: FAILED to write %s\n", path);
     return rc;
+}
+
+static void write_png(const char *path) {
+    if (write_png_file(path) != 0) g_write_failed = 1;
 }
 
 /* ============ Input queue ============ */
@@ -229,7 +234,7 @@ static void run_action(const action_t *a) {
         case ACT_END:
             if (g_out_path) write_png(g_out_path);
             fprintf(stderr, "preview: %u ticks, %u presents\n", preview_frame_count(), preview_flip_count());
-            exit(0);
+            exit(g_write_failed);
     }
 }
 
@@ -249,7 +254,7 @@ void preview_on_flip(uint32_t frame) {
     if (frame >= g_end_frame) {
         if (g_out_path) write_png(g_out_path);
         fprintf(stderr, "preview: %u ticks, %u presents\n", frame, preview_flip_count());
-        exit(0);
+        exit(g_write_failed);
     }
 }
 
