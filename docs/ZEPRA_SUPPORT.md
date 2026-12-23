@@ -459,7 +459,7 @@ its requests N1-N15. Where they stand after this branch:
 | Include shadowing | Use `-idirafter` (section 10); documented, no header moved. |
 | N7 heap, N8 threads, N9 W^X, N10 protocol 1.2, N12 image size, N13 app folders | Open: gaps 5, 3, 6, 9 below; N12 and N13 (installing an app folder from `config/image-apps.list`) are not started. |
 | N4-N6 networking | Network workstream (PR KetiveeAI/NeolyxOS#79 has C++-safe `nxtls`/`nxcrypto` headers). |
-| N14 `browser_session.c` | **Done**: removed from the kernel. The desktop starts `/apps/Zepra` as an ordinary app (`g_disk_apps` in `desktop/shell/desktop_shell.c`), with no arguments, and follows its windows by process, so page titles are free to change. |
+| N14 `browser_session.c` | **Done**: removed from the kernel. The desktop starts `/apps/Zepra` as an ordinary app (`g_disk_apps` in `desktop/shell/desktop_shell.c`), with no arguments, and follows its windows by process, so page titles are free to change. NeolyxOS Rescue starts it with `--recovery` (`docs/RECOVERY.md`): temporary profile, no extensions, no writes to the user's data. |
 
 
 In the order Zepra is likely to need it. "ABI" means a new syscall or a

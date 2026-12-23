@@ -19,7 +19,8 @@
 #   5. scripts/qemu_settings_test.sh: Settings changes, keeps and survives
 #   6. scripts/qemu_browser_app_test.py: the browser is an ordinary app, and
 #      the F2 boot menu takes the keyboard and starts the desktop
-#   7. writes report.md and keeps every log.
+#   7. scripts/qemu_rescue_test.py: NeolyxOS Rescue from the boot menu
+#   8. writes report.md and keeps every log.
 #
 # VM profiles (owner decision 2026-11-01: VMs first, low resources matter):
 #   low     1 vCPU, 1 GiB
@@ -264,6 +265,16 @@ log "browser app and boot menu: $browser"
     echo "## The browser is an app, and the boot menu works: $browser"
     echo
     grep -a ' FAIL ' "$OUT/browser-app.log" | sed 's/^/- /'
+    echo
+} >> "$REPORT"
+
+# ---- 7. NeolyxOS Rescue ----
+if scripts/qemu_rescue_test.py --out "$OUT/rescue" > "$OUT/rescue.log" 2>&1; then rescue=PASS; else rescue=FAIL; STATUS=1; fi
+log "NeolyxOS Rescue: $rescue"
+{
+    echo "## NeolyxOS Rescue: $rescue"
+    echo
+    grep -a ' FAIL ' "$OUT/rescue.log" | sed 's/^/- /'
     echo
 } >> "$REPORT"
 

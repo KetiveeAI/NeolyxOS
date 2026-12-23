@@ -148,6 +148,7 @@ class Vm:
                 break
         else:
             stop("OVMF firmware not found")
+        self.image = image
         self.serial, mon = serial, os.path.join(work, "mon.sock")
         open(serial, "wb").close()
         if os.path.exists(mon):

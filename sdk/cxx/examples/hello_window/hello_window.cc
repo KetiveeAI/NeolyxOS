@@ -446,7 +446,8 @@ private:
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) std::printf("[CXXHELLO] argument %d: %s\n", i, argv[i]);
     std::printf("[CXXHELLO] C++ runtime self-test\n");
     const int failed = cxx_selftest();
     std::printf("[CXXHELLO] self-test %s (%d failed)\n", failed ? "FAILED" : "passed", failed);

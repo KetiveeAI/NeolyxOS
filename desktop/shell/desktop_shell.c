@@ -37,6 +37,7 @@
 #include "../include/nxframe.h"
 #include "../include/desktop_items.h"
 #include "../include/power_dialog.h"
+#include "../include/rescue.h"
 #include "../include/menubar.h"
 #include "../include/app_view.h"
 #include "../include/nxpolicy.h"
@@ -1880,6 +1881,18 @@ static void frame_draw(int first_pass) {
         return;
     }
 
+    /* Rescue: its screen instead of the desktop, the browser's window above */
+    if (rescue_active()) {
+        rescue_render(frame);
+        PF_MARK(PF_NAV);
+        render_windows();
+        PF_MARK(PF_WINDOWS);
+        power_dialog_render(frame, (float)g_desktop.width, (float)g_desktop.height);
+        night_mode_pass();
+        PF_MARK(PF_OVERLAYS);
+        return;
+    }
+
     /* Below the windows: skipped where this pass cannot show them (pass
      * culling above). Components without fixed bounds are skipped only
      * when an opaque window covers the whole pass. */
@@ -2853,6 +2866,10 @@ void desktop_handle_scroll(int32_t notches) {
     if (notches < -127) notches = -127;
 
     if (shell_overlay_open()) return;
+    if (rescue_active() && !window_at_point(g_desktop.mouse_x, g_desktop.mouse_y)) {
+        rescue_handle_scroll(notches);
+        return;
+    }
 
     if (sprefs_get_bool("mouse", "natural_scrolling", 0)) notches = -notches;
 
@@ -2902,7 +2919,7 @@ void desktop_window_input_sent(uint32_t shell_id) {
 int desktop_clipboard_check(uint32_t shell_id, const char **why) {
     desktop_window_t *w = window_by_id(shell_id);
     nxs_clip_who_t who;
-    who.locked = lock_screen_is_active() || setup_assistant_active();
+    who.locked = lock_screen_is_active() || setup_assistant_active() || rescue_active();
     who.focused = w && w->focused && w->visible && !w->minimized;
     who.now_ms = nx_gettime();
     who.last_input_ms = w ? w->input_ms : 0;
@@ -2910,7 +2927,7 @@ int desktop_clipboard_check(uint32_t shell_id, const char **why) {
 }
 
 uint32_t desktop_clipboard_window(void) {
-    if (lock_screen_is_active() || setup_assistant_active()) return 0;
+    if (lock_screen_is_active() || setup_assistant_active() || rescue_active()) return 0;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         const desktop_window_t *w = &g_windows[i];
         if (w->id && w->focused && w->visible && !w->minimized) return w->id;
@@ -3209,6 +3226,9 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
         return;
     }
 
+    /* Rescue draws none of the shell's own parts below: on to the windows */
+    if (rescue_active()) goto windows;
+
     /* An app install dialog owns the pointer while it is shown */
     if (app_install_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons)) {
         return;
@@ -3277,6 +3297,7 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
         return;
     }
 
+windows:
     /* Window move/resize in progress, or a press on a resize edge */
     g_pointer_on_shell = 0;
     if (window_gesture_mouse(buttons, prev_buttons)) {
@@ -3286,6 +3307,14 @@ void desktop_handle_mouse(int32_t dx, int32_t dy, uint8_t buttons) {
     /* Shell-hosted app content (Settings, Task Manager, ...) */
     if (route_content_mouse(buttons, prev_buttons)) {
         return;
+    }
+    if (rescue_active()) {
+        if (!window_at_point(g_desktop.mouse_x, g_desktop.mouse_y)) {
+            g_pointer_on_shell = 1;
+            rescue_handle_mouse(g_desktop.mouse_x, g_desktop.mouse_y, buttons, prev_buttons);
+            return;
+        }
+        if (buttons & 0x02) return;     /* no window menus */
     }
     
     /* Update quick menu hover state */
@@ -3448,6 +3477,7 @@ static uint64_t g_last_input_ms = 0;
  */
 static void desktop_lock_service(void) {
     uint64_t now = nx_gettime();
+    if (rescue_active()) { g_lock_request = 0; return; }        /* nobody is signed in */
     uint64_t idle_ms = (uint64_t)nxpw_policy()->auto_lock_minutes * 60000u;
     if (!g_lock_request && idle_ms > 0 && now - g_last_input_ms >= idle_ms) g_lock_request = 2;
     if (!g_lock_request) return;
@@ -3633,9 +3663,19 @@ static int spawn_disk_app(const char *path, char *const argv[], int disk_app) {
     return pid;
 }
 
+/* Rescue starts one program, the browser, whoever asks (docs/RECOVERY.md). */
+static int rescue_allows(const char *what) {
+    if (!rescue_active() || shell_streq_ci(what, RESCUE_BROWSER_PATH)) return 1;
+    serial_puts("[RESCUE] not started in Rescue: ");
+    serial_puts(what);
+    serial_puts("\n");
+    return 0;
+}
+
 int desktop_spawn_tracked(const char *path, char *const argv[], int disk_app) {
     int n = 0;
     if (!path) return -1;
+    if (!rescue_allows(path)) return -1;
     while (path[n] && n < STARTED_PATH_MAX) n++;
     if (n == 0 || n >= STARTED_PATH_MAX) {
         serial_puts("[DESKTOP] ERROR: program path too long to track; not started\n");
@@ -3695,6 +3735,24 @@ int desktop_app_started_pid(const char *name, uint32_t pid) {
 const char *desktop_app_id_for_pid(uint32_t pid) {
     const started_proc_t *e = started_find(pid);
     return e ? e->path : 0;
+}
+
+/* The browser, for Rescue (rescue.h) */
+int desktop_browser_running(void) {
+    uint64_t now = nx_gettime();
+    for (int k = 0; k < STARTED_SLOTS; k++)
+        if (started_valid(&g_started[k], now) && shell_streq_ci(g_started[k].path, RESCUE_BROWSER_PATH)) return 1;
+    return 0;
+}
+
+int desktop_browser_show(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        if (window_is_named_app(&g_windows[i], RESCUE_BROWSER)) {
+            window_activate(&g_windows[i]);
+            return 0;
+        }
+    }
+    return -1;
 }
 
 int desktop_app_runs_under(const char *folder) {
@@ -4015,6 +4073,20 @@ static void desktop_mem_selftest(void) {
 }
 #endif
 
+/* 1 when a focused, visible window took the key. */
+static int key_to_focused_window(uint8_t scancode, uint8_t pressed) {
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        desktop_window_t *win = &g_windows[i];
+        if (win->id != 0 && win->visible && win->focused && 
+            !win->minimized && win->key_handler) {
+            shell_window_input(win);
+            win->key_handler(win, scancode, pressed, win->key_ctx);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
 #ifdef DESKTOP_MEM_SELFTEST
     if (scancode == 0x58 && pressed) {         /* F12 */
@@ -4039,6 +4111,12 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
     if (scancode == 0x38) g_alt_down = pressed ? 1 : 0;
     /* Shut Down / Restart dialog is modal (modifier state above stays current) */
     if (power_dialog_handle_key(scancode, pressed)) return;
+    /* Rescue has no shell shortcuts: keys go to the browser's window while it
+     * is up, else to the Rescue screen */
+    if (rescue_active()) {
+        if (!key_to_focused_window(scancode, pressed)) rescue_handle_key(scancode, pressed);
+        return;
+    }
     /* Ctrl+Shift+Esc opens (or focuses) Task Manager */
     if (scancode == 0x01 && pressed && g_ctrl_down && g_shift_down) {
         for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -4197,16 +4275,7 @@ void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
         }
     }
 
-    /* Forward to focused window */
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        desktop_window_t *win = &g_windows[i];
-        if (win->id != 0 && win->visible && win->focused && 
-            !win->minimized && win->key_handler) {
-            shell_window_input(win);
-            win->key_handler(win, scancode, pressed, win->key_ctx);
-            return;
-        }
-    }
+    (void)key_to_focused_window(scancode, pressed);
 }
 
 /* ============ Main Entry Points ============ */
@@ -4216,7 +4285,7 @@ int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pit
 
     /* Repair an install a power cut interrupted. First of all: before the
      * desktop writes any file (see app_install.h) and before apps are listed. */
-    app_install_recover();
+    if (!rescue_active()) app_install_recover();   /* left for the next normal start */
     store_state_init();                 /* the same, for the store's lists */
     
     /* For userspace mode, use syscalls to get framebuffer */
@@ -4319,13 +4388,14 @@ int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pit
     nx_debug_print("[DESKTOP] OSD components initialized\n");
 
     /* First-run Setup Assistant (active only until setup completes) */
-    setup_assistant_init();
+    if (!rescue_active()) setup_assistant_init();
 
     /* App policy before the window server, which enforces part of it. */
     desktop_policy_init();
 
     /* Sign-in when there is an account (after the password rules load) */
-    lock_screen_init();
+    if (!rescue_active()) lock_screen_init();
+    rescue_init();
 
     /* Window server: apps open windows through port "nx.display". A failure
      * is logged by nxserver_init; the shell keeps running without it. */
@@ -4447,6 +4517,7 @@ int desktop_launch_app(const char *name) {
         }
         return desktop_launch_disk_app(name) == 0 ? 0 : -1;
     }
+    if (!rescue_allows(name)) return -1;    /* the views below run in this process */
     /* Shell-hosted app views (app_view.h) */
     const app_view_t *view = app_view_find(name);
     if (view) {
@@ -4602,6 +4673,7 @@ void desktop_run(void) {
         nxserver_poll();
         nxbus_broker_poll();
         settings_service_poll();
+        if (rescue_poll()) shell_activity();
         
         g_pf[PF_INPUT] += rdtsc_now() - pf_in0;
         

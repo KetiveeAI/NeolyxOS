@@ -72,3 +72,17 @@ int boot_desktop_image_get(const void **data, uint64_t *size) {
     *size = g_desktop_image_size;
     return 0;
 }
+
+static boot_desktop_start_t g_desktop_start = BOOT_DESKTOP_NORMAL;
+
+void boot_desktop_set_start(boot_desktop_start_t how) {
+    g_desktop_start = how;
+}
+
+const char *boot_desktop_start_arg(void) {
+    switch (g_desktop_start) {
+        case BOOT_DESKTOP_RESCUE:         return "--rescue";
+        case BOOT_DESKTOP_RESCUE_BROWSER: return "--rescue=browser";
+        default:                          return 0;
+    }
+}
