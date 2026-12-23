@@ -28,6 +28,15 @@
  *   ... more [account] blocks ...
  *   check = <64 hex digits: SHA-256 of every byte before this line>
  *
+ * A second copy, NXACCT_BACKUP_PATH, is the recovery path for a damaged or
+ * missing file. It has the same format and passes the same checks, and is
+ * used only when the main file cannot be. The password is still needed:
+ * a copy only replaces what the password is compared with. The bad file is
+ * rewritten by nxacct_sync_copies, after a right password. When neither
+ * copy is good, every call fails: there is no way in without a password.
+ * Whoever adds changing a password must write both files, or the old
+ * password stays valid in the copy.
+ *
  * The file is untrusted on read: unknown keys, bad values, a missing or
  * wrong check line, or a file larger than NXACCT_FILE_MAX make the whole
  * load fail with NXACCT_ERR_CORRUPT. Nothing is ever guessed.
@@ -45,6 +54,7 @@
 #include <stdint.h>
 
 #define NXACCT_PATH            "/System/Security/accounts.nlc"
+#define NXACCT_BACKUP_PATH     "/System/Security/accounts-backup.nlc"
 #define NXACCT_DIR             "/System/Security"
 
 #define NXACCT_MAX             8      /* accounts in the file */
@@ -137,6 +147,19 @@ void nxacct_verify_cancel(void);
  * no account file.
  */
 int nxacct_list(nxacct_info_t *out, int max, int *count);
+
+/* 1 when the last read of the store had to use the backup copy. */
+int nxacct_using_backup(void);
+
+/*
+ * Make both copies of the store good and equal. Call only after a right
+ * password. A good main file is copied over a missing, bad or different
+ * backup; a good backup replaces a missing or damaged main file. A main
+ * file that cannot be read (NXACCT_ERR_IO) is left alone: it may be fine.
+ * NXACCT_OK when both are good afterwards. A failure changes nothing about
+ * the sign-in; it is logged and tried again after the next one.
+ */
+int nxacct_sync_copies(void);
 
 /* Short constant text for a status code, for log lines. */
 const char *nxacct_status_str(int status);

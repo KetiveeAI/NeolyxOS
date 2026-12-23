@@ -62,6 +62,7 @@ static const char *const k_store_paths[] = {
     "/System/Security",
     "/System/Security/accounts.nlc",
     "/System/Security/accounts.nlc.new",
+    "/System/Security/accounts-backup.nlc",
     "/system/SECURITY/accounts.nlc",                /* the FAT volume ignores case */
     "/Users/../System/./Security//accounts.nlc",    /* resolved before matching */
     "/System/Security/sub/deeper",

@@ -13,8 +13,10 @@
 # Then it locks with NX+L and from the system menu and checks that keys do
 # not reach the desktop while locked, that a wrong password is refused, that
 # the fifth one costs a 30 s wait the right password does not get past, and
-# that the right password unlocks after it. Last, it boots with the account
-# file damaged (boot 3) and deleted (boot 4): both must stay locked.
+# that the right password unlocks after it. Last come four more boots:
+#   - the account file damaged, then deleted, with its backup copy intact: the
+#     password is still asked for, and the right one repairs the file,
+#   - both copies damaged, then both deleted: sign-in must stay locked.
 # The image given is never changed.
 #
 # Usage: scripts/qemu_setup_test.sh [options]
@@ -132,12 +134,14 @@ trap cleanup EXIT
 # ---- Private copy without the Setup marker or any account ----
 cp "$IMAGE" "$WORK/disk.img" || fail "cannot copy $IMAGE"
 [ -n "$SIGNED_UP" ] || for f in ::/System/Config/setup_complete.nlc ::/System/Security/accounts.nlc \
-         ::/System/Security/accounts.nlc.new; do
+         ::/System/Security/accounts.nlc.new ::/System/Security/accounts-backup.nlc \
+         ::/System/Security/accounts-backup.nlc.new; do
     mdel -i "$WORK/disk.img" "$f" >/dev/null 2>&1 || true
 done
 
 if [ "$BLOCK" -eq 1 ]; then
     mdel -i "$WORK/disk.img" ::/System/Security/accounts.nlc >/dev/null 2>&1 || true
+    mdel -i "$WORK/disk.img" ::/System/Security/accounts-backup.nlc >/dev/null 2>&1 || true
     mrd -i "$WORK/disk.img" ::/System/Security >/dev/null 2>&1 || true
     printf 'not a folder\n' | mcopy -o -i "$WORK/disk.img" - ::/System/Security \
         || fail "cannot place the blocking file"
@@ -387,10 +391,31 @@ stop_qemu
 # Show what is on the disk now (names only, never the content).
 mdir -i "$WORK/disk.img" ::/System/Security > "$OUT/security-dir.txt" 2>&1 || true
 
-# ================= Boots 3 and 4: the account file is damaged / gone =================
+# ================= Boots 3 to 6: the account file is damaged / gone =================
 STORE=::/System/Security/accounts.nlc
+BACKUP=::/System/Security/accounts-backup.nlc
+get() { rm -f "$2"; mcopy -n -i "$WORK/disk.img" "$1" "$2" 2>/dev/null; }
+put() { mcopy -o -i "$WORK/disk.img" "$1" "$2" || fail "cannot write $2"; }
+backup_boot() {   # backup_boot NAME STORE-STATUS
+    log "account file $1, backup intact: the password is needed and repairs it"
+    boot "$OUT/serial-backup-$1.log"
+    wait_for "[LOCK] sign-in shown" "$BOOT_TIMEOUT"; check "backup_$1_signin_shown" $?
+    seen_after 0 "[ACCOUNT] WARNING: using the backup copy, account file is unusable: $2"; check "backup_$1_used" $?
+    wait_for "[DESKTOP] Initial render complete" 60
+    sleep 3
+    shot "backup-$1.ppm"
+    try_password "$WRONG_PASSWORD" "$REFUSED"; check "backup_$1_wrong_password_refused" $?
+    sleep 0.5
+    ! seen_after 0 "$UNLOCKED" && ! seen_after 0 "repaired"; check "backup_$1_not_repaired_yet" $?
+    try_password "$PASSWORD" "$UNLOCKED"; check "backup_$1_right_password_accepted" $?
+    seen_after 0 "[ACCOUNT] account file repaired from the backup copy"; check "backup_$1_repair_logged" $?
+    ! grep -aqF -- "$PASSWORD" "$SERIAL"; check "backup_$1_password_not_logged" $?
+    sleep 3
+    stop_qemu
+    get "$STORE" "$WORK/repaired" && cmp -s "$WORK/repaired" "$WORK/accounts.nlc"; check "backup_$1_file_repaired" $?
+}
 blocked_boot() {   # blocked_boot NAME STORE-STATUS
-    log "account file $1: sign-in must stay blocked"
+    log "both copies $1: sign-in must stay blocked"
     boot "$OUT/serial-$1.log"
     wait_for "[LOCK] sign-in blocked: account store unusable: $2" "$BOOT_TIMEOUT"; check "$1_store_blocks" $?
     wait_for "[DESKTOP] Initial render complete" 60
@@ -401,12 +426,19 @@ blocked_boot() {   # blocked_boot NAME STORE-STATUS
     ! seen_after 0 "$UNLOCKED" && ! seen_after 0 "starting first-run setup"; check "$1_store_never_opens" $?
     stop_qemu
 }
-if mcopy -n -i "$WORK/disk.img" "$STORE" "$WORK/accounts.nlc"; then
-    size=$(stat -c %s "$WORK/accounts.nlc")
-    printf '#' | dd of="$WORK/accounts.nlc" bs=1 seek=$((size / 2)) conv=notrunc status=none
-    mcopy -o -i "$WORK/disk.img" "$WORK/accounts.nlc" "$STORE" || fail "cannot damage the account file"
-    blocked_boot corrupt "corrupt"
+if get "$STORE" "$WORK/accounts.nlc"; then
+    get "$BACKUP" "$WORK/backup.nlc" && cmp -s "$WORK/backup.nlc" "$WORK/accounts.nlc"; check backup_on_disk $?
+    cp "$WORK/accounts.nlc" "$WORK/damaged.nlc"
+    size=$(stat -c %s "$WORK/damaged.nlc")
+    printf '#' | dd of="$WORK/damaged.nlc" bs=1 seek=$((size / 2)) conv=notrunc status=none
+    put "$WORK/damaged.nlc" "$STORE"
+    backup_boot corrupt "corrupt"
     mdel -i "$WORK/disk.img" "$STORE" || fail "cannot delete the account file"
+    backup_boot missing "not found"
+    put "$WORK/damaged.nlc" "$STORE"
+    put "$WORK/damaged.nlc" "$BACKUP"
+    blocked_boot corrupt "corrupt"
+    mdel -i "$WORK/disk.img" "$STORE" "$BACKUP" || fail "cannot delete the account files"
     blocked_boot missing "not found"
 else
     check account_file_on_disk 1

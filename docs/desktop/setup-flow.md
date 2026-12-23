@@ -224,7 +224,9 @@ The assistant moves on to Done by itself 0.8 s after the last task.
     an account, Setup continues only when the same name and password verify
     (a Setup that stopped after saving the account), and refuses otherwise.
   - The file ends with a SHA-256 check line and every field is checked on
-    read. An unreadable or damaged file is never overwritten.
+    read. Setup never overwrites an unreadable or damaged file.
+  - A backup copy, `accounts-backup.nlc`, is written next to it. Sign-in uses
+    and repairs from it: see `docs/desktop/lock-screen.md`.
   - Kernel SIP marks `/System/Security` SECRET: ordinary user processes can
     not read, list or write it; system processes (the desktop) can.
   - Log lines (`[ACCOUNT] ...`) carry the account name and the outcome, never

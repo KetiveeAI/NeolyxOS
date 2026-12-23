@@ -9,6 +9,8 @@
  * Rules:
  *   - Only NXACCT_OK from the account store opens the screen. Every other
  *     answer, including a missing, unreadable or damaged store, keeps it.
+ *   - The account store may answer from its backup copy (nxaccount.h). The
+ *     password is still needed; a right one also repairs the damaged file.
  *   - The typed password is wiped as soon as a check starts, and on every
  *     way out. It is never logged.
  *   - Wrong passwords are counted until a right one. From the limit in

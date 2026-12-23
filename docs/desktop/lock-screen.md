@@ -23,8 +23,34 @@ store (`/System/Security/accounts.nlc`) and the Setup marker
 | None | names an account, or unreadable | Blocked |
 | Unreadable or damaged | any | Blocked |
 
-**Blocked** says what is wrong and offers only Try Again, which reads the store
-again. There is no recovery or bypass path; adding one is the owner's decision.
+"Account store" here means the main file or its backup copy (next section), so
+**Blocked** needs both to be unusable. It says what is wrong and offers only
+Try Again, which reads the store again.
+
+## Recovery: the backup copy
+
+The owner asked for a recovery path on 2026-12-23. It is a second copy of the
+account file, `/System/Security/accounts-backup.nlc`, with the same format,
+checks and SIP protection. It is not a way around the password:
+
+- Setup writes both files. An account made before this gets its copy at the
+  next right password.
+- The copy is used when the main file is missing, damaged or unreadable. The
+  screen says so and asks for the same password as always.
+- After a right password (never before), a missing or damaged main file is
+  rewritten from the copy. An unreadable one is left alone, since the disk may
+  answer again later. If the two differ, the main file wins.
+- A repair that fails is logged and tried again at the next sign-in; it does
+  not stop the sign-in.
+- A damaged backup next to a missing main file is Blocked, not first-run Setup.
+
+It does not help when both copies are bad, when the password is forgotten, or
+on a disk whose Setup marker names an account that was never stored (Setup
+before the account store of #91). Those stay Blocked or locked. A recovery key or a reset
+would cover them, but each is a second way in, so it needs its own decision.
+
+Changing a password (not built yet) must write both files: until then the old
+password would still work from the copy if the main file went bad.
 
 ## Locking
 
@@ -71,6 +97,9 @@ notifications are not drawn at all. Apps keep running.
 
 - `tests/host/lock_flow_test.c`: right, wrong, empty and longest passwords,
   every printable character, waits, missing, unreadable and corrupt stores
-  before and during a lock, the boot table.
+  before and during a lock, with and without a good backup, the boot table.
+- `tests/host/nxaccount_test.c`: every pairing of missing, damaged and
+  unreadable copies, repair, and that nothing is written before it is asked for.
 - `scripts/qemu_setup_test.sh`: Setup, then sign-in, lock, wait and unlock,
-  then boots with a damaged and a deleted account file.
+  then boots with a damaged and a deleted account file: with the backup (the
+  password is needed and repairs the file) and without it (Blocked).

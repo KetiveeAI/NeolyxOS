@@ -36,10 +36,23 @@ static int    g_write_fails;
 static int    g_read_error;
 static int    g_writes;
 static char   g_path[128];
-static char   g_log[8192];
+static char   g_log[65536];
+
+/* The backup copy. g_writes and g_path above are about the main file. */
+static char   g_bak[NXACCT_FILE_MAX * 2];
+static size_t g_bak_len;
+static int    g_bak_exists, g_bak_write_fails, g_bak_read_error, g_bak_writes;
 
 int nxsec_file_read(const char *path, void *buf, size_t cap, size_t *len) {
     *len = 0;
+    if (strcmp(path, NXACCT_BACKUP_PATH) == 0) {
+        if (g_bak_read_error) return NXSEC_IO_ERROR;
+        if (!g_bak_exists) return NXSEC_IO_NOT_FOUND;
+        if (g_bak_len > cap) return NXSEC_IO_TOO_LARGE;
+        memcpy(buf, g_bak, g_bak_len);
+        *len = g_bak_len;
+        return NXSEC_IO_OK;
+    }
     if (strcmp(path, NXACCT_PATH) != 0) return NXSEC_IO_NOT_FOUND;
     if (g_read_error) return NXSEC_IO_ERROR;
     if (!g_file_exists) return NXSEC_IO_NOT_FOUND;
@@ -50,6 +63,15 @@ int nxsec_file_read(const char *path, void *buf, size_t cap, size_t *len) {
 }
 
 int nxsec_file_write(const char *path, const void *buf, size_t len) {
+    if (strcmp(path, NXACCT_BACKUP_PATH) == 0) {
+        g_bak_writes++;
+        if (g_bak_write_fails || len >= sizeof(g_bak)) return NXSEC_IO_ERROR;
+        memcpy(g_bak, buf, len);
+        g_bak[len] = '\0';
+        g_bak_len = len;
+        g_bak_exists = 1;
+        return NXSEC_IO_OK;
+    }
     g_writes++;
     snprintf(g_path, sizeof(g_path), "%s", path);
     if (g_write_fails) return NXSEC_IO_ERROR;
@@ -84,6 +106,8 @@ static void reset(void) {
     g_read_error = 0;
     g_writes = 0;
     g_entropy_fails = 0;
+    g_bak_len = 0;
+    g_bak_exists = g_bak_write_fails = g_bak_read_error = g_bak_writes = 0;
     g_log[0] = '\0';
     nxpw_policy_t p;
     nxpw_policy_defaults(&p);
@@ -275,6 +299,7 @@ static void test_failures(void) {
     /* An unreadable file is never overwritten. */
     reset();
     CHECK(create_ok() == NXACCT_OK);
+    g_bak_exists = 0;
     g_read_error = 1;
     g_writes = 0;
     CHECK(create_ok() == NXACCT_ERR_IO);
@@ -284,6 +309,7 @@ static void test_failures(void) {
     /* Nor is a damaged one. */
     reset();
     CHECK(create_ok() == NXACCT_OK);
+    g_bak_exists = 0;
     g_file[g_file_len - 3] ^= 1;
     g_writes = 0;
     CHECK(create_ok() == NXACCT_ERR_CORRUPT);
@@ -298,6 +324,7 @@ static void test_hostile_files(void) {
     size_t good_len;
     reset();
     CHECK(create_ok() == NXACCT_OK);
+    g_bak_exists = 0;
     memcpy(good, g_file, sizeof(g_file));
     good_len = g_file_len;
 #define RESTORE() do { memcpy(g_file, good, sizeof(g_file)); g_file_len = good_len; } while (0)
@@ -378,6 +405,111 @@ static void test_hostile_files(void) {
 #undef RESTORE
 }
 
+static int same_copies(void) {
+    return g_file_exists && g_bak_exists && g_file_len == g_bak_len && memcmp(g_file, g_bak, g_bak_len) == 0;
+}
+
+static void test_backup(void) {
+    printf("[backup copy]\n");
+    nxacct_info_t info[NXACCT_MAX];
+    int count;
+    reset();
+    CHECK(create_ok() == NXACCT_OK);
+    CHECK(same_copies() && g_bak_writes == 1);
+    CHECK(nxacct_list(info, NXACCT_MAX, &count) == NXACCT_OK && !nxacct_using_backup());
+    CHECK(nxacct_sync_copies() == NXACCT_OK);
+    CHECK(g_writes == 1 && g_bak_writes == 1);          /* equal: nothing written */
+
+    /* Main file missing (0), damaged (1), empty (2), unreadable (3). */
+    for (int bad = 0; bad < 4; bad++) {
+        reset();
+        CHECK(create_ok() == NXACCT_OK);
+        if (bad == 0) g_file_exists = 0;
+        if (bad == 1) g_file[g_file_len / 2] ^= 1;
+        if (bad == 2) g_file_len = 0;
+        if (bad == 3) g_read_error = 1;
+        g_writes = g_bak_writes = 0;
+        CHECK(nxacct_list(info, NXACCT_MAX, &count) == NXACCT_OK && count == 1);
+        CHECK(nxacct_using_backup() && strcmp(info[0].name, "testuser") == 0);
+        CHECK(nxacct_verify("testuser", "Neolyx-Beta8", 12) == NXACCT_ERR_DENIED);
+        CHECK(nxacct_verify("testuser", PW, strlen(PW)) == NXACCT_OK);
+        CHECK(nxacct_create_first("second", "S", "Gx7-paris-Lime", 14, "", fake_entropy) == NXACCT_ERR_EXISTS);
+        CHECK(g_writes == 0 && g_bak_writes == 0);      /* reading and checking repair nothing */
+        if (bad == 3) {
+            CHECK(nxacct_sync_copies() == NXACCT_ERR_IO);   /* may be fine: left alone */
+            CHECK(g_writes == 0 && g_bak_writes == 0);
+            continue;
+        }
+        g_write_fails = 1;
+        CHECK(nxacct_sync_copies() == NXACCT_ERR_IO);
+        g_write_fails = 0;
+        CHECK(nxacct_sync_copies() == NXACCT_OK && same_copies() && g_bak_writes == 0);
+        CHECK(nxacct_list(info, NXACCT_MAX, &count) == NXACCT_OK && !nxacct_using_backup());
+    }
+
+    /* Backup missing (an account made before there was one), damaged, or
+     * different: the main file wins and is copied. */
+    for (int bad = 0; bad < 3; bad++) {
+        reset();
+        CHECK(create_ok() == NXACCT_OK);
+        if (bad == 0) g_bak_exists = 0;
+        if (bad == 1) g_bak[g_bak_len / 2] ^= 1;
+        if (bad == 2) {
+            char keep[sizeof(g_file)];
+            size_t n = g_file_len;
+            memcpy(keep, g_file, sizeof(keep));
+            g_file_exists = g_bak_exists = 0;
+            CHECK(nxacct_create_first("old", "Old", "Gx7-paris-Lime", 14, "", fake_entropy) == NXACCT_OK);
+            memcpy(g_file, keep, sizeof(keep));
+            g_file_len = n;
+            CHECK(!same_copies());
+            CHECK(nxacct_verify("old", "Gx7-paris-Lime", 14) == NXACCT_ERR_DENIED);
+        }
+        g_writes = 0;
+        CHECK(nxacct_verify("testuser", PW, strlen(PW)) == NXACCT_OK && !nxacct_using_backup());
+        CHECK(nxacct_sync_copies() == NXACCT_OK && same_copies() && g_writes == 0);
+    }
+
+    /* No good copy: every call fails and nothing is written. */
+    static const int want[3][3] = {     /* [main][backup]: missing, damaged, unreadable */
+        { NXACCT_ERR_NOT_FOUND, NXACCT_ERR_CORRUPT, NXACCT_ERR_IO },
+        { NXACCT_ERR_CORRUPT,   NXACCT_ERR_CORRUPT, NXACCT_ERR_CORRUPT },
+        { NXACCT_ERR_IO,        NXACCT_ERR_IO,      NXACCT_ERR_IO },
+    };
+    for (int m = 0; m < 3; m++) for (int b = 0; b < 3; b++) {
+        reset();
+        CHECK(create_ok() == NXACCT_OK);
+        if (m == 0) g_file_exists = 0;
+        if (m == 1) g_file[g_file_len / 2] ^= 1;
+        if (m == 2) g_read_error = 1;
+        if (b == 0) g_bak_exists = 0;
+        if (b == 1) g_bak[g_bak_len / 2] ^= 1;
+        if (b == 2) g_bak_read_error = 1;
+        g_writes = g_bak_writes = 0;
+        CHECK(nxacct_list(info, NXACCT_MAX, &count) == want[m][b] && count == 0);
+        CHECK(nxacct_verify("testuser", PW, strlen(PW)) == want[m][b]);
+        CHECK(nxacct_sync_copies() != NXACCT_OK);
+        /* Only a computer with neither file may make a first account. */
+        if (m || b) CHECK(create_ok() == want[m][b]);
+        CHECK(g_writes == 0 && g_bak_writes == 0);
+    }
+
+    /* The backup must pass the same rules, not only its checksum. */
+    reset();
+    CHECK(create_ok() == NXACCT_OK);
+    edit("iterations = 600000", "iterations = 1000"); resign();
+    memcpy(g_bak, g_file, sizeof(g_bak));
+    g_bak_len = g_file_len;
+    g_file_exists = 0;
+    CHECK(nxacct_verify("testuser", PW, strlen(PW)) == NXACCT_ERR_CORRUPT);
+
+    /* No room for the backup: the account is made all the same, and logged. */
+    reset();
+    g_bak_write_fails = 1;
+    CHECK(create_ok() == NXACCT_OK && !g_bak_exists && strstr(g_log, "no backup copy yet"));
+    CHECK(strstr(g_log, PW) == NULL);
+}
+
 static void test_messages(void) {
     printf("[messages]\n");
     for (int s = 0; s >= -10; s--) {
@@ -392,6 +524,7 @@ int main(void) {
     test_create_refusals();
     test_failures();
     test_hostile_files();
+    test_backup();
     test_messages();
     printf("%d checks, %d failed\n", g_checks, g_failed);
     printf("RESULT: %s\n", g_failed ? "FAIL" : "PASS");
