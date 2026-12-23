@@ -154,6 +154,17 @@ static void test_transfer_limits(void) {
     CHECK(!ahci_transfer_valid(0xFFFFFFFFFFFFFFFFull, 1), "wrapping range refused");
 }
 
+static void test_bounce(void) {
+    printf("[ahci_dma_needs_bounce]\n");
+    const uint64_t G4 = 1ull << 32;
+    CHECK(!ahci_dma_needs_bounce(AHCI_CAP_S64A, 8 * G4, 4096), "64-bit controller reaches everything");
+    CHECK(!ahci_dma_needs_bounce(0, G4 - 4096, 4096), "32-bit: buffer that ends at 4 GB");
+    CHECK(ahci_dma_needs_bounce(0, G4 - 4096, 4097), "32-bit: buffer that crosses 4 GB");
+    CHECK(ahci_dma_needs_bounce(0, G4, 512), "32-bit: buffer above 4 GB");
+    CHECK(ahci_dma_needs_bounce(0x7FFFFFFFu, G4, 512), "other CAP bits do not matter");
+    CHECK(ahci_dma_needs_bounce(0, ~0ull - 100, 512), "32-bit: wrapping buffer");
+}
+
 static void test_codes(void) {
     printf("[result codes]\n");
     int codes[] = { AHCI_OK, AHCI_ERR_INVALID, AHCI_ERR_TIMEOUT, AHCI_ERR_DEVICE,
@@ -176,6 +187,7 @@ int main(void) {
     test_deadline();
     test_simulated_commands();
     test_transfer_limits();
+    test_bounce();
     test_codes();
     printf("%d checks, %d failed\n", checks, failures);
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");

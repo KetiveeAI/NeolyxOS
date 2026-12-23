@@ -38,6 +38,15 @@ static pmm_stats_t pmm_stats;
 /* Highest usable physical address */
 static uint64_t pmm_max_address = 0;
 
+/* RAM ranges above 4 GB, sorted and disjoint. Filled by pmm_init (the UEFI
+ * map itself sits in memory the PMM may hand out later), read by
+ * paging_init, and constant once the kernel page tables are active. */
+static pmm_range_t pmm_high[PMM_HIGH_RANGES_MAX];
+static int pmm_high_count = 0;
+
+_Static_assert(MAX_PHYSICAL_MEMORY <= AS_SHARED_BASE,
+               "identity-mapped RAM must stay below the shared-memory region");
+
 /* Spinlock for bitmap and statistics.
  * Interrupts are disabled while it is held and the caller's interrupt
  * flag is restored on release: a caller that runs with interrupts off
@@ -81,8 +90,12 @@ static inline void pmm_spin_unlock(uint64_t flags) {
  * every byte below it is 0xFF. Allocation searches from here instead of
  * from page 0, and a free moves it back down, so the result is exactly
  * the lowest free page, as before, without rescanning the used prefix.
- * Low-first placement matters: the kernel identity-maps only 0-4 GB. */
+ * Low-first placement also keeps early driver allocations below 4 GB. */
 static uint64_t pmm_hint_byte = 0;
+
+/* One past the last bitmap byte that can hold a free page. Searches stop
+ * here, so a small machine does not scan the bitmap of a 64 GB one. */
+static uint64_t pmm_top_byte = 0;
 
 /* Memory reserve (K0b): free pages ordinary user allocations may not
  * take. Set once in pmm_init: max(32 MiB, 2% of usable RAM), at most
@@ -182,6 +195,104 @@ static inline void pmm_pressure_update_locked(void) {
     }
 }
 
+/* ============ RAM above 4 GB ============ */
+
+/*
+ * Types that are RAM: mapped write-back above 4 GB. Everything else (holes,
+ * MMIO, reserved, unusable, persistent) stays unmapped there, because a
+ * write-back mapping lets the CPU read device registers speculatively.
+ */
+static int pmm_type_is_ram(uint32_t type) {
+    switch (type) {
+    case UEFI_LOADER_CODE:
+    case UEFI_LOADER_DATA:
+    case UEFI_BOOT_SERVICES_CODE:
+    case UEFI_BOOT_SERVICES_DATA:
+    case UEFI_RUNTIME_SERVICES_CODE:
+    case UEFI_RUNTIME_SERVICES_DATA:
+    case UEFI_CONVENTIONAL:
+    case UEFI_ACPI_RECLAIM:
+    case UEFI_ACPI_NVS:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/*
+ * Record a RAM range above 4 GB. The table stays sorted, and ranges that
+ * touch or overlap are merged, so paging_init() sees disjoint ranges with a
+ * gap between them. Returns 1 when recorded, 0 when the table is full.
+ */
+static int pmm_high_add(uint64_t base, uint64_t end) {
+    int i = 0;
+    while (i < pmm_high_count && pmm_high[i].end < base) i++;
+
+    int j = i;              /* [i, j) touch or overlap the new range */
+    while (j < pmm_high_count && pmm_high[j].base <= end) {
+        if (pmm_high[j].base < base) base = pmm_high[j].base;
+        if (pmm_high[j].end > end) end = pmm_high[j].end;
+        j++;
+    }
+
+    if (j == i) {
+        if (pmm_high_count >= PMM_HIGH_RANGES_MAX) return 0;
+        for (int k = pmm_high_count; k > i; k--) pmm_high[k] = pmm_high[k - 1];
+        pmm_high_count++;
+    } else {
+        int gone = j - i - 1;
+        for (int k = i + 1; k + gone < pmm_high_count; k++) pmm_high[k] = pmm_high[k + gone];
+        pmm_high_count -= gone;
+    }
+    pmm_high[i].base = base;
+    pmm_high[i].end = end;
+    return 1;
+}
+
+int pmm_high_ram_range(int index, pmm_range_t *out) {
+    if (!out || index < 0 || index >= pmm_high_count) return 0;
+    *out = pmm_high[index];
+    return 1;
+}
+
+int pmm_kernel_reachable(uint64_t addr, uint64_t size) {
+    uint64_t end = addr + size;
+    if (size == 0 || end < addr) return 0;
+    if (end <= PMM_4GB) return 1;
+    if (addr < PMM_4GB) addr = PMM_4GB;     /* the part below is always mapped */
+    for (int i = 0; i < pmm_high_count; i++) {
+        if (addr >= pmm_high[i].base && end <= pmm_high[i].end) return 1;
+    }
+    return 0;
+}
+
+void pmm_drop_high_ram(uint64_t from) {
+    for (int i = 0; i < pmm_high_count; i++) {
+        uint64_t end = pmm_high[i].end;
+        if (from < pmm_high[i].base || from >= end) continue;
+        /* Take the pages out of the allocator before the range shrinks */
+        pmm_reserve_region(from, end - from);
+        pmm_high[i].end = from;             /* may leave an empty range */
+        serial_puts("[PMM] WARNING: RAM ");
+        serial_hex64(from);
+        serial_puts(" - ");
+        serial_hex64(end);
+        serial_puts(" is not mapped and will not be used\n");
+        return;
+    }
+}
+
+/* Mark usable pages [start, end) free. A page listed twice counts once. */
+static void pmm_add_free(uint64_t start, uint64_t end) {
+    for (uint64_t page = addr_to_page(start); page < addr_to_page(end); page++) {
+        if (page < MAX_PAGES && bitmap_test(page)) {
+            bitmap_clear(page);
+            pmm_stats.free_pages++;
+            if (page / 8 >= pmm_top_byte) pmm_top_byte = page / 8 + 1;
+        }
+    }
+}
+
 void pmm_init(void *memory_map, uint64_t map_size, uint64_t descriptor_size) {
     serial_puts("[PMM] Initializing physical memory manager...\n");
     
@@ -190,21 +301,61 @@ void pmm_init(void *memory_map, uint64_t map_size, uint64_t descriptor_size) {
     
     /* Initialize statistics */
     pmm_memset(&pmm_stats, 0, sizeof(pmm_stats));
+    pmm_max_address = 0;
+    pmm_top_byte = 0;
+    pmm_high_count = 0;
+    
+    if (!memory_map || descriptor_size < sizeof(uefi_memory_descriptor_t)) {
+        serial_puts("[PMM] ERROR: no usable UEFI memory map, no memory available\n");
+        return;
+    }
     
     /* Parse UEFI memory map */
     uint8_t *entry = (uint8_t *)memory_map;
     uint64_t entries = map_size / descriptor_size;
+    uint64_t ignored_pages = 0;     /* RAM above MAX_PHYSICAL_MEMORY */
+    uint64_t dropped_pages = 0;     /* RAM above 4 GB that cannot be mapped */
     
     serial_puts("[PMM] Memory map entries: ");
     serial_dec(entries);
     serial_puts("\n");
     
-    for (uint64_t i = 0; i < entries; i++) {
+    for (uint64_t i = 0; i < entries; i++, entry += descriptor_size) {
         uefi_memory_descriptor_t *desc = (uefi_memory_descriptor_t *)entry;
         
         uint64_t start = desc->physical_start;
         uint64_t pages = desc->num_pages;
+        
+        if (pages == 0) continue;
+        if (!IS_PAGE_ALIGNED(start) || pages > (~0ULL - start) / PAGE_SIZE) {
+            serial_puts("[PMM] WARNING: invalid memory map entry at ");
+            serial_hex64(start);
+            serial_puts(" skipped\n");
+            continue;
+        }
         uint64_t end = start + (pages * PAGE_SIZE);
+        
+        /* RAM above the limit is left out of every count */
+        int ram = pmm_type_is_ram(desc->type);
+        if (ram && end > MAX_PHYSICAL_MEMORY) {
+            uint64_t from = start > MAX_PHYSICAL_MEMORY ? start : MAX_PHYSICAL_MEMORY;
+            ignored_pages += (end - from) / PAGE_SIZE;
+            if (from == start) continue;
+            end = from;
+            pages = (end - start) / PAGE_SIZE;
+        }
+        
+        /* RAM above 4 GB: record it for the identity map. What cannot be
+         * mapped is not handed out either. */
+        uint64_t free_end = end;
+        if (ram && end > PMM_4GB) {
+            uint64_t high = start > PMM_4GB ? start : PMM_4GB;
+            int cacheable = desc->attribute == 0 || (desc->attribute & UEFI_MEMORY_WB);
+            if (!cacheable || !pmm_high_add(high, end)) {
+                dropped_pages += (end - high) / PAGE_SIZE;
+                free_end = high;
+            }
+        }
         
         /* Track highest address */
         if (end > pmm_max_address) {
@@ -259,13 +410,8 @@ void pmm_init(void *memory_map, uint64_t map_size, uint64_t descriptor_size) {
         
         /* Mark usable pages as free in bitmap */
         if (usable) {
-            uint64_t start_page = addr_to_page(start);
-            for (uint64_t p = 0; p < pages; p++) {
-                if (start_page + p < MAX_PAGES) {
-                    bitmap_clear(start_page + p);
-                    pmm_stats.free_pages++;
-                }
-            }
+            pmm_add_free(start, free_end);
+            pmm_stats.reserved_pages += (end - free_end) / PAGE_SIZE;
         }
         
         /* Debug output for significant regions (> 4MB) */
@@ -280,8 +426,19 @@ void pmm_init(void *memory_map, uint64_t map_size, uint64_t descriptor_size) {
             serial_puts(type_name);
             serial_puts("\n");
         }
-        
-        entry += descriptor_size;
+    }
+    
+    if (ignored_pages) {
+        serial_puts("[PMM] WARNING: ");
+        serial_dec(ignored_pages * PAGE_SIZE / 1024 / 1024);
+        serial_puts(" MB of RAM above the ");
+        serial_dec(MAX_PHYSICAL_MEMORY / 1024 / 1024 / 1024);
+        serial_puts(" GB limit ignored\n");
+    }
+    if (dropped_pages) {
+        serial_puts("[PMM] WARNING: ");
+        serial_dec(dropped_pages * PAGE_SIZE / 1024);
+        serial_puts(" KB of RAM above 4 GB left out (not cacheable, or too many ranges)\n");
     }
     
     /* Reserve first 1 MB (legacy BIOS area, VGA, etc.) */
@@ -342,7 +499,7 @@ uint64_t pmm_alloc_page(void) {
     uint64_t flags = pmm_spin_lock();
     
     /* Find the lowest free page, starting at the hint */
-    for (uint64_t byte = pmm_hint_byte; byte < BITMAP_SIZE; byte++) {
+    for (uint64_t byte = pmm_hint_byte; byte < pmm_top_byte; byte++) {
         if (pmm_bitmap[byte] != 0xFF) {
             pmm_hint_byte = byte;
             for (int bit = 0; bit < 8; bit++) {
@@ -359,10 +516,51 @@ uint64_t pmm_alloc_page(void) {
             }
         }
     }
-    pmm_hint_byte = BITMAP_SIZE;
+    pmm_hint_byte = pmm_top_byte;
     
     pmm_spin_unlock(flags);
     serial_puts("[PMM] ERROR: Out of physical memory!\n");
+    return 0;
+}
+
+/*
+ * Take the lowest run of `count` free pages that ends at or below
+ * `limit_page`. Returns its address, or 0 when there is none (not logged).
+ */
+static uint64_t pmm_take_run(uint64_t count, uint64_t limit_page) {
+    uint64_t flags = pmm_spin_lock();
+    
+    /* Pages below the hint are all in use, so the search starts there */
+    uint64_t stop = pmm_top_byte * 8;
+    if (stop > limit_page) stop = limit_page;
+    uint64_t consecutive = 0;
+    
+    for (uint64_t page = pmm_hint_byte * 8; page < stop; page++) {
+        if ((page % 8) == 0 && pmm_bitmap[page / 8] == 0xFF) {
+            consecutive = 0;
+            page += 7;              /* eight used pages at once */
+            continue;
+        }
+        if (bitmap_test(page)) {
+            consecutive = 0;
+            continue;
+        }
+        if (++consecutive < count) continue;
+        
+        uint64_t start_page = page + 1 - count;
+        for (uint64_t p = 0; p < count; p++) {
+            bitmap_set(start_page + p);
+        }
+        pmm_stats.free_pages -= count;
+        pmm_stats.used_pages += count;
+        pmm_pressure_update_locked();
+        pmm_spin_unlock(flags);
+        
+        /* Not zeroed: the caller must clear the pages */
+        return page_to_addr(start_page);
+    }
+    
+    pmm_spin_unlock(flags);
     return 0;
 }
 
@@ -375,45 +573,30 @@ uint64_t pmm_alloc_pages(size_t count) {
         return 0;
     }
     
-    uint64_t flags = pmm_spin_lock();
-    
-    /* Find the lowest run of `count` free pages (pages below the hint
-     * are all in use, so the search starts there) */
-    uint64_t consecutive = 0;
-    uint64_t start_page = 0;
-    
-    for (uint64_t page = pmm_hint_byte * 8; page < MAX_PAGES; page++) {
-        if (!bitmap_test(page)) {
-            if (consecutive == 0) {
-                start_page = page;
-            }
-            consecutive++;
-            if (consecutive == count) {
-                /* Found enough contiguous pages */
-                for (uint64_t p = 0; p < count; p++) {
-                    bitmap_set(start_page + p);
-                }
-                pmm_stats.free_pages -= count;
-                pmm_stats.used_pages += count;
-                pmm_pressure_update_locked();
-                
-                uint64_t addr = page_to_addr(start_page);
-                pmm_spin_unlock(flags);
-                
-                /* Note: Page zeroing removed - caller must zero after mapping */
-                
-                return addr;
-            }
-        } else {
-            consecutive = 0;
-        }
+    uint64_t addr = pmm_take_run(count, MAX_PAGES);
+    if (addr == 0) {
+        serial_puts("[PMM] ERROR: Cannot allocate ");
+        serial_dec(count);
+        serial_puts(" contiguous pages!\n");
     }
+    return addr;
+}
+
+uint64_t pmm_alloc_pages_below(size_t count, uint64_t limit) {
+    if (count == 0) return 0;
     
-    pmm_spin_unlock(flags);
-    serial_puts("[PMM] ERROR: Cannot allocate ");
-    serial_dec(count);
-    serial_puts(" contiguous pages!\n");
-    return 0;
+    uint64_t limit_page = addr_to_page(limit);
+    if (limit_page > MAX_PAGES) limit_page = MAX_PAGES;
+    
+    uint64_t addr = count <= limit_page ? pmm_take_run(count, limit_page) : 0;
+    if (addr == 0) {
+        serial_puts("[PMM] ERROR: Cannot allocate ");
+        serial_dec(count);
+        serial_puts(" contiguous pages below ");
+        serial_hex64(limit);
+        serial_puts("!\n");
+    }
+    return addr;
 }
 
 void pmm_free_page(uint64_t page_addr) {
@@ -425,7 +608,8 @@ void pmm_free_page(uint64_t page_addr) {
     
     uint64_t page = addr_to_page(page_addr);
     
-    if (page >= MAX_PAGES) {
+    /* Never let a hole or device memory into the allocator */
+    if (page >= MAX_PAGES || !pmm_kernel_reachable(page_addr, PAGE_SIZE)) {
         serial_puts("[PMM] WARNING: Freeing invalid address!\n");
         return;
     }
@@ -445,6 +629,7 @@ void pmm_free_page(uint64_t page_addr) {
     pmm_stats.free_pages++;
     pmm_stats.used_pages--;
     if (page / 8 < pmm_hint_byte) pmm_hint_byte = page / 8;
+    if (page / 8 >= pmm_top_byte) pmm_top_byte = page / 8 + 1;
     pmm_pressure_update_locked();
     pmm_spin_unlock(flags);
 }

@@ -40,7 +40,6 @@ extern uint64_t paging_get_pml4(void);
 #define PTE_ADDR_MASK   0x000FFFFFFFFFF000ULL
 
 #define AS_PAGE         0x1000ULL
-#define IDENTITY_LIMIT  0x100000000ULL   /* Kernel identity map covers 0-4GB */
 
 #define WINDOW_PD_FIRST ((USER_WINDOW_BASE >> 21) & 0x1FF)   /* 8   */
 #define WINDOW_PD_END   ((USER_WINDOW_END >> 21) & 0x1FF)    /* 128 */
@@ -89,9 +88,9 @@ static uint64_t as_alloc_frame(void) {
         serial_puts("[AS] ERROR: out of physical memory\n");
         return 0;
     }
-    if (phys + AS_PAGE > IDENTITY_LIMIT) {
+    if (!pmm_kernel_reachable(phys, AS_PAGE)) {
         /* Not reachable by the kernel: refuse rather than corrupt */
-        serial_puts("[AS] ERROR: frame above identity map: ");
+        serial_puts("[AS] ERROR: frame outside the identity map: ");
         as_hex64(phys);
         serial_puts("\n");
         pmm_free_page(phys);
@@ -582,7 +581,7 @@ int addrspace_map_shared(addrspace_t *as, uint64_t va, const uint64_t *frames,
     for (uint64_t i = 0; i < count; i++) {
         uint64_t frame = frames[i];
         uint64_t *pte = NULL;
-        if ((frame & (AS_PAGE - 1)) == 0 && frame != 0 && frame + AS_PAGE <= IDENTITY_LIMIT) {
+        if ((frame & (AS_PAGE - 1)) == 0 && frame != 0 && pmm_kernel_reachable(frame, AS_PAGE)) {
             pte = as_shared_pte(as, va + i * AS_PAGE, 1);
         }
         if (!pte) {

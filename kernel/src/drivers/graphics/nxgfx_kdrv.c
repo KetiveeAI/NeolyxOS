@@ -270,11 +270,11 @@ static struct {
  * Simulated VRAM (in system memory for now). The pool is taken from the PMM
  * on first use rather than living in .bss: a 4 MB static array pushed the
  * kernel image past 16 MB, into the per-process user window
- * (include/mm/addrspace.h). The PMM reserves that window, and the kernel
- * page tables identity-map only the first 4 GB.
+ * (include/mm/addrspace.h). The PMM reserves that window.
  */
 extern uint64_t pmm_alloc_pages(size_t count);
 extern void pmm_free_pages(uint64_t addr, size_t count);
+extern int pmm_kernel_reachable(uint64_t addr, uint64_t size);
 
 int nxgfx_vram_init(void) {
     if (g_vram.vram_base == 0) {
@@ -283,10 +283,10 @@ int nxgfx_vram_init(void) {
             serial_puts("[NXGfx] ERROR: cannot allocate VRAM pool\n");
             return -1;
         }
-        if (base + VRAM_POOL_SIZE > 0x100000000ULL) {
+        if (!pmm_kernel_reachable(base, VRAM_POOL_SIZE)) {
             /* Not identity-mapped: give the pages back untouched */
             pmm_free_pages(base, VRAM_POOL_SIZE / 4096);
-            serial_puts("[NXGfx] ERROR: VRAM pool allocated above 4 GB\n");
+            serial_puts("[NXGfx] ERROR: VRAM pool outside the kernel identity map\n");
             return -1;
         }
         g_vram.vram_base = base;
