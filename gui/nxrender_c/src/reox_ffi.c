@@ -59,6 +59,8 @@ static nx_color_t g_desktop_bg = { 18, 18, 22, 255 };
 /* vtables of containers created through this bridge (for type checks) */
 static const nx_widget_vtable_t* g_vbox_vtable = NULL;
 static const nx_widget_vtable_t* g_hbox_vtable = NULL;
+static const nx_widget_vtable_t* g_label_vtable = NULL;
+static const nx_widget_vtable_t* g_button_vtable = NULL;
 
 /* ============ Diagnostics ============ */
 
@@ -266,6 +268,23 @@ void reox_window_set_root(reox_window_t win, reox_widget_t widget) {
     nx_window_set_root_widget((nx_window_t*)win, (nx_widget_t*)widget);
 }
 
+reox_widget_t reox_window_take_root(reox_window_t win) {
+    if (!win) { reox_ffi_fail("reox_window_take_root", "window is NULL"); return NULL; }
+    nx_window_t* w = (nx_window_t*)win;
+    nx_widget_t* root = w->root_widget;
+    /* Not nx_window_set_root_widget(win, NULL): that destroys the root */
+    w->root_widget = NULL;
+    w->dirty = true;
+    return (reox_widget_t)root;
+}
+
+void reox_window_relayout(reox_window_t win) {
+    if (!win) { reox_ffi_fail("reox_window_relayout", "window is NULL"); return; }
+    nx_window_t* w = (nx_window_t*)win;
+    if (w->root_widget) nx_widget_layout(w->root_widget, w->content_rect);
+    w->dirty = true;
+}
+
 void reox_window_set_background(reox_window_t win, reox_color_t color) {
     if (!win) { reox_ffi_fail("reox_window_set_background", "window is NULL"); return; }
     nx_window_t* w = (nx_window_t*)win;
@@ -282,6 +301,7 @@ reox_button_t reox_button_create(const char* label) {
         reox_ffi_fail("reox_button_create", "nx_button_create failed (out of memory)");
         return NULL;
     }
+    g_button_vtable = ((nx_widget_t*)btn)->vtable;
     return (reox_button_t)btn;
 }
 
@@ -343,6 +363,7 @@ reox_label_t reox_label_create(const char* text) {
         reox_ffi_fail("reox_label_create", "nx_label_create failed (out of memory)");
         return NULL;
     }
+    g_label_vtable = ((nx_widget_t*)lbl)->vtable;
     return (reox_label_t)lbl;
 }
 
@@ -640,6 +661,101 @@ void reox_container_add(reox_widget_t container, reox_widget_t child) {
     nx_widget_t* c = (nx_widget_t*)child;
     if (c->parent) { reox_ffi_fail("reox_container_add", "child already has a parent"); return; }
     nx_widget_add_child((nx_widget_t*)container, c);
+}
+
+/* Whether `w` is one of the widget kinds this bridge creates and knows how
+ * to free: vstack, hstack, grid, label, button. */
+static bool reox_known_widget(const nx_widget_t* w) {
+    if (!w || !w->vtable) return false;
+    return w->vtable == &GRID_VTABLE ||
+           (g_vbox_vtable && w->vtable == g_vbox_vtable) ||
+           (g_hbox_vtable && w->vtable == g_hbox_vtable) ||
+           (g_label_vtable && w->vtable == g_label_vtable) ||
+           (g_button_vtable && w->vtable == g_button_vtable);
+}
+
+static bool reox_is_container(const nx_widget_t* w) {
+    if (!w || !w->vtable) return false;
+    return w->vtable == &GRID_VTABLE ||
+           (g_vbox_vtable && w->vtable == g_vbox_vtable) ||
+           (g_hbox_vtable && w->vtable == g_hbox_vtable);
+}
+
+int reox_container_insert(reox_widget_t container, reox_widget_t child, int index) {
+    if (!container) { reox_ffi_fail("reox_container_insert", "container is NULL"); return -1; }
+    if (!child) { reox_ffi_fail("reox_container_insert", "child is NULL"); return -1; }
+    if (container == child) { reox_ffi_fail("reox_container_insert", "cannot add a widget to itself"); return -1; }
+    nx_widget_t* p = (nx_widget_t*)container;
+    nx_widget_t* c = (nx_widget_t*)child;
+    if (!reox_is_container(p)) { reox_ffi_fail("reox_container_insert", "widget is not a container (vstack/hstack/grid)"); return -1; }
+    if (c->parent) { reox_ffi_fail("reox_container_insert", "child already has a parent"); return -1; }
+    if (index < 0 || (size_t)index > p->child_count) { reox_ffi_fail("reox_container_insert", "index out of range"); return -1; }
+    /* The child must not be an ancestor of the container (a cycle) */
+    for (const nx_widget_t* a = p->parent; a; a = a->parent) {
+        if (a == c) { reox_ffi_fail("reox_container_insert", "child contains the container"); return -1; }
+    }
+    size_t before = p->child_count;
+    nx_widget_add_child(p, c);
+    if (p->child_count != before + 1) { reox_ffi_fail("reox_container_insert", "out of memory"); return -1; }
+    /* nx_widget_add_child appends: move the new child down to `index` */
+    for (size_t i = p->child_count - 1; i > (size_t)index; i--) {
+        p->children[i] = p->children[i - 1];
+    }
+    p->children[index] = c;
+    return 0;
+}
+
+int reox_container_remove(reox_widget_t container, reox_widget_t child) {
+    if (!container) { reox_ffi_fail("reox_container_remove", "container is NULL"); return -1; }
+    if (!child) { reox_ffi_fail("reox_container_remove", "child is NULL"); return -1; }
+    nx_widget_t* p = (nx_widget_t*)container;
+    nx_widget_t* c = (nx_widget_t*)child;
+    if (c->parent != p) { reox_ffi_fail("reox_container_remove", "widget is not a child of this container"); return -1; }
+    nx_widget_remove_child(p, c);
+    if (c->parent != NULL) { reox_ffi_fail("reox_container_remove", "child was not in the container's list"); return -1; }
+    return 0;
+}
+
+/* Deepest widget tree reox_widget_destroy walks (it recurses once per level) */
+#define REOX_MAX_TREE_DEPTH 64
+
+/* Check a whole tree before any of it is freed, so that a refused destroy
+ * leaves the tree exactly as it was. */
+static bool reox_tree_destroyable(const nx_widget_t* w, int depth) {
+    if (depth > REOX_MAX_TREE_DEPTH) { reox_ffi_fail("reox_widget_destroy", "widget tree is too deep"); return false; }
+    if (!reox_known_widget(w)) { reox_ffi_fail("reox_widget_destroy", "tree holds a widget this bridge did not create"); return false; }
+    if (w->child_count > 0 && !w->children) { reox_ffi_fail("reox_widget_destroy", "widget has a child count but no child list"); return false; }
+    for (size_t i = 0; i < w->child_count; i++) {
+        const nx_widget_t* c = w->children[i];
+        if (!c) { reox_ffi_fail("reox_widget_destroy", "widget has a NULL child"); return false; }
+        if (c->parent != w) { reox_ffi_fail("reox_widget_destroy", "child does not point back at its parent"); return false; }
+        if (!reox_tree_destroyable(c, depth + 1)) return false;
+    }
+    return true;
+}
+
+/* Free a tree, children first. Every widget is reported before it is freed.
+ * nx_widget_destroy is not used: it frees only one level of children. */
+static void reox_tree_free(nx_widget_t* w, void (*on_free)(reox_widget_t, void*), void* ctx) {
+    for (size_t i = 0; i < w->child_count; i++) {
+        reox_tree_free(w->children[i], on_free, ctx);
+    }
+    free(w->children);
+    w->children = NULL;
+    w->child_count = 0;
+    w->child_capacity = 0;
+    w->parent = NULL;
+    if (on_free) on_free((reox_widget_t)w, ctx);
+    w->vtable->destroy(w);
+}
+
+int reox_widget_destroy(reox_widget_t widget, void (*on_free)(reox_widget_t, void*), void* ctx) {
+    if (!widget) { reox_ffi_fail("reox_widget_destroy", "widget is NULL"); return -1; }
+    nx_widget_t* w = (nx_widget_t*)widget;
+    if (w->parent) { reox_ffi_fail("reox_widget_destroy", "widget is still in a container; remove it first"); return -1; }
+    if (!reox_tree_destroyable(w, 0)) return -1;
+    reox_tree_free(w, on_free, ctx);
+    return 0;
 }
 
 void reox_widget_set_background(reox_widget_t widget, reox_color_t color) {
