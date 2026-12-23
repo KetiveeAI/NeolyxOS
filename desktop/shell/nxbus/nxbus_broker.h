@@ -20,6 +20,7 @@
 
 #include <stdint.h>
 #include "nxbus_check.h"
+#include "nx_ipc.h"
 
 /* Upper bound of the broker's static state, checked at compile time. */
 #define NXB_BROKER_MEM_MAX     (256u * 1024u)
@@ -100,6 +101,32 @@ void nxbus_broker_poll(void);
  *         broker is not listening
  */
 int nxbus_broker_publish(const char *topic, const void *data, uint32_t len);
+
+/*
+ * A service the desktop itself offers. A CONNECT to its name makes a link
+ * as for an app's service, and the desktop keeps one end.
+ *   allow   may this process connect (and learn that the name exists)? It
+ *           alone decides: the policy hook and App Permissions are not
+ *           asked. A refused caller gets -NXB_ENOENT, and the refusal is
+ *           logged and counted.
+ *   accept  take the desktop's end of the link. 0: the callee owns the
+ *           handle. Anything else: the broker closes both ends and answers
+ *           -NXB_EAGAIN.
+ */
+#define NXB_HOSTED_MAX  4
+typedef struct {
+    const char *name;       /* a valid "sys." name; the string must stay valid */
+    int (*allow)(const nxbus_peer_t *caller, void *ctx);
+    int (*accept)(const nxbus_peer_t *caller, nx_handle_t link, void *ctx);
+    void *ctx;
+} nxbus_hosted_t;
+/*
+ * Offer a service (copied). Nobody can REGISTER the name afterwards.
+ * @return 0, -NXB_EINVAL (NULL, a bad name or a missing callback),
+ *         -NXB_EEXIST (the name is taken), -NXB_ENOMEM (NXB_HOSTED_MAX),
+ *         -NXB_EPIPE (the broker is not listening)
+ */
+int nxbus_broker_host(const nxbus_hosted_t *svc);
 
 /* The built-in policy, for hooks that extend it. */
 int nxbus_broker_default_allow(const nxbus_peer_t *caller, int op, const char *target);

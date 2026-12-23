@@ -13,7 +13,16 @@
  * Handles: 0 is never valid.  Every call checks the handle's slot, kind and
  * generation; a stale or foreign handle is rejected and logged.
  *
- * Hooks the application may export (all optional):
+ * Events: a button or window is given a handler function and an integer
+ * token, and NxUI calls handler(token, ...) when the event happens:
+ *     extern fn nxui_button_on_click(button: int, handler: fn(int), token: int) -> int;
+ *     extern fn nxui_window_on_key(window: int, handler: fn(int, int), token: int) -> int;
+ * REOX applications normally import the `nxui` module (sdk/modules/nxui.rx),
+ * which keeps the application's actions in a table and uses the token
+ * as the index, so an action may use variables from around it.
+ *
+ * Older hooks the application may export instead (all optional; they will be
+ * removed once Calculator no longer uses them):
  *     pub fn rx_ui_on_action(action: int) -> void;   button with that action id clicked
  *     pub fn rx_ui_on_key(key: int) -> void;         ASCII key pressed in the window
  *
@@ -32,6 +41,10 @@ extern "C" {
 
 typedef int64_t nxui_handle_t;
 
+/* Event handlers. `token` is the value given at registration, unchanged. */
+typedef void (*nxui_click_handler_t)(int64_t token);
+typedef void (*nxui_key_handler_t)(int64_t token, int64_t key);
+
 /* Diagnostics */
 void nxui_log(const char* message);
 int64_t nxui_error_count(void);
@@ -43,6 +56,10 @@ int64_t nxui_window_set_background(nxui_handle_t window, int64_t rgb);
 /* Let the user resize (and tile) the window; windows are not resizable by
  * default. Call before nxui_run. 0, or -1 for a bad handle. */
 int64_t nxui_window_set_resizable(nxui_handle_t window, bool resizable);
+/* Call handler(token, key) for every ASCII key pressed while nxui_run shows
+ * this window. A window with a handler no longer reaches rx_ui_on_key.
+ * 0, or -1 (logged) for a bad handle, a NULL handler or a negative token. */
+int64_t nxui_window_on_key(nxui_handle_t window, nxui_key_handler_t handler, int64_t token);
 
 /* Containers */
 nxui_handle_t nxui_vstack(int64_t gap);
@@ -64,7 +81,12 @@ int64_t nxui_label_set_align(nxui_handle_t label, int64_t align);
 
 /* Button */
 nxui_handle_t nxui_button_create(const char* label);
+/* Older form: a click calls the exported hook rx_ui_on_action(action_id). */
 int64_t nxui_button_set_action(nxui_handle_t button, int64_t action_id);
+/* Call handler(token) when the button is clicked. The newest of
+ * nxui_button_on_click and nxui_button_set_action wins.
+ * 0, or -1 (logged) for a bad handle, a NULL handler or a negative token. */
+int64_t nxui_button_on_click(nxui_handle_t button, nxui_click_handler_t handler, int64_t token);
 int64_t nxui_button_set_colors(nxui_handle_t button, int64_t bg_rgb, int64_t fg_rgb);
 int64_t nxui_button_set_font_size(nxui_handle_t button, int64_t size);
 

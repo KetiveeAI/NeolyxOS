@@ -9,11 +9,14 @@
 #ifndef NEOLYX_BOOT_MENU_H
 #define NEOLYX_BOOT_MENU_H
 
-#include <efi.h>
-#include <efilib.h>
+#include <nxefi/nxefi.h>
 
 /* Maximum number of boot options */
 #define MAX_BOOT_OPTIONS 16
+
+/* Lengths of an option's name and path, with the final 0 */
+#define BOOT_NAME_MAX 64
+#define BOOT_PATH_MAX 256
 
 /* Boot option types */
 #define BOOT_TYPE_NEOLYX   0
@@ -24,8 +27,8 @@
 
 /* Boot option structure */
 typedef struct {
-    CHAR16 name[64];          /* Display name */
-    CHAR16 path[256];         /* EFI file path */
+    CHAR16 name[BOOT_NAME_MAX];          /* Display name */
+    CHAR16 path[BOOT_PATH_MAX];         /* EFI file path */
     UINT8 type;               /* OS type */
     BOOLEAN is_neolyx;        /* Is this NeolyxOS? */
     EFI_HANDLE device;        /* Device handle */

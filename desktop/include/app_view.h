@@ -2,7 +2,7 @@
  * NeolyxOS - Shell-hosted app views
  *
  * A registry of the system apps whose window content is drawn by the
- * desktop shell (Settings, Font Manager, Task Manager, ...). Launching an
+ * desktop shell (Font Manager, Shell). Launching an
  * app by name (dock, app drawer, search, menu bar) looks it up here,
  * creates its window at the default size and installs its callbacks.
  *
@@ -70,9 +70,6 @@ void settings_view_render(desktop_window_t *win, void *ctx);
 void settings_view_key(desktop_window_t *win, uint8_t sc, uint8_t pressed, void *ctx);
 void settings_view_mouse(desktop_window_t *win, int32_t lx, int32_t ly, uint8_t b, uint8_t pb, void *ctx);
 void settings_view_scroll(desktop_window_t *win, int32_t lx, int32_t ly, int32_t notches, void *ctx);
-/* Open Settings on a pane by id (e.g. "network", "appearance"). Launches
- * or focuses the window. Returns 0 on success. */
-int  settings_view_show_pane(const char *pane_id);
 
 /* shell/views/fonts_view.c  (Fonts area) */
 int  fonts_view_open(uint32_t win_id);

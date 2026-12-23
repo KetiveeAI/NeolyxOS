@@ -8,6 +8,7 @@
  *   - what the default App Permissions allow an app that is not built in:
  *     no service registration ("Offer a service" is Ask, which refuses),
  *     lookups, subscriptions, INVOKE with no handler,
+ *   - that the desktop's "sys.settings" is refused to any other app,
  *   - that a process the desktop did not start (a child of this one) is
  *     not identified and cannot use an "app." name,
  *   - the library's own argument checks, and the link API on a private
@@ -93,6 +94,9 @@ static void child_anon(void) {
               "child: a process the desktop did not start is not identified", (int64_t)c.self.flags);
         r = nxbus_register(&c, "app.bustest.x", 0);
         check(r == -NXB_EPERM, "child: \"app.bustest.\" is refused to an unidentified process", r);
+        nx_handle_t link = 0;
+        r = nxbus_connect(&c, "sys.settings", &link, 0);
+        check(r == -NXB_ENOENT && link <= 0, "child: CONNECT to sys.settings is refused", r);
         nxbus_close(&c);
     }
     nx_exit(g_fail ? 1 : 0);
@@ -225,6 +229,14 @@ void _start(long argc, char **argv) {
     check(r == -NXB_EINVAL, "the broker refuses a malformed name", r);
     r = nxbus_register(&c, "sys.bustest", 0);
     check(r == -NXB_EPERM, "\"sys.\" names are for system processes", r);
+    /* The desktop's own service for Settings: only Settings may know it */
+    r = nxbus_lookup(&c, "sys.settings", 0);
+    check(r == -NXB_ENOENT, "LOOKUP of sys.settings is refused to other apps", r);
+    nx_handle_t none = 0;
+    r = nxbus_connect(&c, "sys.settings", &none, 0);
+    check(r == -NXB_ENOENT && none <= 0, "CONNECT to sys.settings is refused to other apps", r);
+    r = nxbus_register(&c, "sys.settings", 0);
+    check(r < 0, "REGISTER of sys.settings is refused", r);
     r = nxbus_subscribe(&c, "user.bustest.*");
     check(r == 0, "SUBSCRIBE user.bustest.*", r);
     r = nxbus_invoke(&c, "view", 0, "/System");

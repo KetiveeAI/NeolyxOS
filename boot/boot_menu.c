@@ -7,8 +7,7 @@
  * Copyright (c) 2025 KetiveeAI
  */
 
-#include <efi.h>
-#include <efilib.h>
+#include <nxefi/nxefi.h>
 #include "boot_menu.h"
 #include "graphics.h"
 
@@ -50,7 +49,7 @@ static void menu_fill_rect(UINT32 x, UINT32 y, UINT32 w, UINT32 h, UINT32 color)
     pixel.Red   = (color >> 16) & 0xFF;
     pixel.Reserved = 0;
     
-    uefi_call_wrapper(gMenuGOP->Blt, 10, gMenuGOP, &pixel,
+    gMenuGOP->Blt(gMenuGOP, &pixel,
         EfiBltVideoFill, 0, 0, x, y, w, h, 0);
 }
 
@@ -66,15 +65,13 @@ BOOLEAN boot_menu_check_f2(EFI_SYSTEM_TABLE *ST) {
     
     /* Create timer event */
     EFI_EVENT timer_event;
-    status = uefi_call_wrapper(ST->BootServices->CreateEvent, 5,
-        EVT_TIMER, TPL_APPLICATION, NULL, NULL, &timer_event);
+    status = ST->BootServices->CreateEvent(EVT_TIMER, TPL_APPLICATION, NULL, NULL, &timer_event);
     if (EFI_ERROR(status)) return FALSE;
     
     /* Set timer */
-    status = uefi_call_wrapper(ST->BootServices->SetTimer, 3,
-        timer_event, TimerRelative, timeout_ns);
+    status = ST->BootServices->SetTimer(timer_event, TimerRelative, timeout_ns);
     if (EFI_ERROR(status)) {
-        uefi_call_wrapper(ST->BootServices->CloseEvent, 1, timer_event);
+        ST->BootServices->CloseEvent(timer_event);
         return FALSE;
     }
     
@@ -83,10 +80,9 @@ BOOLEAN boot_menu_check_f2(EFI_SYSTEM_TABLE *ST) {
     events[0] = ST->ConIn->WaitForKey;
     events[1] = timer_event;
     
-    status = uefi_call_wrapper(ST->BootServices->WaitForEvent, 3,
-        2, events, &index);
+    status = ST->BootServices->WaitForEvent(2, events, &index);
     
-    uefi_call_wrapper(ST->BootServices->CloseEvent, 1, timer_event);
+    ST->BootServices->CloseEvent(timer_event);
     
     if (EFI_ERROR(status) || index == 1) {
         /* Timeout - no key pressed */
@@ -94,7 +90,7 @@ BOOLEAN boot_menu_check_f2(EFI_SYSTEM_TABLE *ST) {
     }
     
     /* Read the key */
-    status = uefi_call_wrapper(ST->ConIn->ReadKeyStroke, 2, ST->ConIn, &key);
+    status = ST->ConIn->ReadKeyStroke(ST->ConIn, &key);
     if (EFI_ERROR(status)) return FALSE;
     
     /* Check for F2 */
@@ -116,15 +112,13 @@ BOOLEAN boot_menu_check_f2_quick(EFI_SYSTEM_TABLE *ST) {
     
     /* Create timer event */
     EFI_EVENT timer_event;
-    status = uefi_call_wrapper(ST->BootServices->CreateEvent, 5,
-        EVT_TIMER, TPL_APPLICATION, NULL, NULL, &timer_event);
+    status = ST->BootServices->CreateEvent(EVT_TIMER, TPL_APPLICATION, NULL, NULL, &timer_event);
     if (EFI_ERROR(status)) return FALSE;
     
     /* Set timer */
-    status = uefi_call_wrapper(ST->BootServices->SetTimer, 3,
-        timer_event, TimerRelative, timeout_ns);
+    status = ST->BootServices->SetTimer(timer_event, TimerRelative, timeout_ns);
     if (EFI_ERROR(status)) {
-        uefi_call_wrapper(ST->BootServices->CloseEvent, 1, timer_event);
+        ST->BootServices->CloseEvent(timer_event);
         return FALSE;
     }
     
@@ -133,10 +127,9 @@ BOOLEAN boot_menu_check_f2_quick(EFI_SYSTEM_TABLE *ST) {
     events[0] = ST->ConIn->WaitForKey;
     events[1] = timer_event;
     
-    status = uefi_call_wrapper(ST->BootServices->WaitForEvent, 3,
-        2, events, &index);
+    status = ST->BootServices->WaitForEvent(2, events, &index);
     
-    uefi_call_wrapper(ST->BootServices->CloseEvent, 1, timer_event);
+    ST->BootServices->CloseEvent(timer_event);
     
     if (EFI_ERROR(status) || index == 1) {
         /* Timeout - no key pressed */
@@ -144,7 +137,7 @@ BOOLEAN boot_menu_check_f2_quick(EFI_SYSTEM_TABLE *ST) {
     }
     
     /* Read the key */
-    status = uefi_call_wrapper(ST->ConIn->ReadKeyStroke, 2, ST->ConIn, &key);
+    status = ST->ConIn->ReadKeyStroke(ST->ConIn, &key);
     if (EFI_ERROR(status)) return FALSE;
     
     /* Check for F2 */
@@ -161,7 +154,7 @@ EFI_STATUS boot_menu_init(BootMenu *menu) {
     if (!menu) return EFI_INVALID_PARAMETER;
     
     /* Clear menu structure */
-    SetMem(menu, sizeof(BootMenu), 0);
+    nx_memset(menu, 0, sizeof(BootMenu));
     menu->count = 0;
     menu->selected = 0;
     menu->menu_triggered = FALSE;
@@ -172,24 +165,23 @@ EFI_STATUS boot_menu_init(BootMenu *menu) {
 
 EFI_STATUS boot_menu_scan(BootMenu *menu, EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *ST) {
     EFI_STATUS status;
-    EFI_LOADED_IMAGE *loaded_image;
+    EFI_LOADED_IMAGE_PROTOCOL *loaded_image;
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs;
-    EFI_FILE *root;
+    EFI_FILE_PROTOCOL *root;
     UINTN handle_count;
     EFI_HANDLE *handles = NULL;
     
     if (!menu) return EFI_INVALID_PARAMETER;
     
     /* Add NeolyxOS as first option */
-    StrCpy(menu->options[0].name, L"NeolyxOS");
-    StrCpy(menu->options[0].path, L"\\EFI\\BOOT\\kernel.bin");
+    nx_strcpy16(menu->options[0].name, BOOT_NAME_MAX, L"NeolyxOS");
+    nx_strcpy16(menu->options[0].path, BOOT_PATH_MAX, L"\\EFI\\BOOT\\kernel.bin");
     menu->options[0].type = BOOT_TYPE_NEOLYX;
     menu->options[0].is_neolyx = TRUE;
     menu->count = 1;
     
     /* Get all filesystem handles */
-    status = uefi_call_wrapper(ST->BootServices->LocateHandleBuffer, 5,
-        ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, 
+    status = ST->BootServices->LocateHandleBuffer(ByProtocol, &nx_guid_simple_file_system, NULL, 
         &handle_count, &handles);
     
     if (EFI_ERROR(status)) {
@@ -198,62 +190,61 @@ EFI_STATUS boot_menu_scan(BootMenu *menu, EFI_HANDLE ImageHandle, EFI_SYSTEM_TAB
     
     /* Scan each filesystem for boot options */
     for (UINTN i = 0; i < handle_count && menu->count < MAX_BOOT_OPTIONS; i++) {
-        status = uefi_call_wrapper(ST->BootServices->HandleProtocol, 3,
-            handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID**)&fs);
+        status = ST->BootServices->HandleProtocol(handles[i], &nx_guid_simple_file_system, (VOID**)&fs);
         if (EFI_ERROR(status)) continue;
         
-        status = uefi_call_wrapper(fs->OpenVolume, 2, fs, &root);
+        status = fs->OpenVolume(fs, &root);
         if (EFI_ERROR(status)) continue;
         
         /* Check for Windows Boot Manager */
-        EFI_FILE *windows_file;
-        status = uefi_call_wrapper(root->Open, 5, root, &windows_file,
+        EFI_FILE_PROTOCOL *windows_file;
+        status = root->Open(root, &windows_file,
             L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", EFI_FILE_MODE_READ, 0);
         if (!EFI_ERROR(status)) {
-            uefi_call_wrapper(windows_file->Close, 1, windows_file);
+            windows_file->Close(windows_file);
             
             UINTN idx = menu->count++;
-            StrCpy(menu->options[idx].name, L"Windows Boot Manager");
-            StrCpy(menu->options[idx].path, L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
+            nx_strcpy16(menu->options[idx].name, BOOT_NAME_MAX, L"Windows Boot Manager");
+            nx_strcpy16(menu->options[idx].path, BOOT_PATH_MAX, L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
             menu->options[idx].type = BOOT_TYPE_WINDOWS;
             menu->options[idx].is_neolyx = FALSE;
             menu->options[idx].device = handles[i];
         }
         
         /* Check for Linux (GRUB) */
-        EFI_FILE *grub_file;
-        status = uefi_call_wrapper(root->Open, 5, root, &grub_file,
+        EFI_FILE_PROTOCOL *grub_file;
+        status = root->Open(root, &grub_file,
             L"\\EFI\\ubuntu\\grubx64.efi", EFI_FILE_MODE_READ, 0);
         if (!EFI_ERROR(status)) {
-            uefi_call_wrapper(grub_file->Close, 1, grub_file);
+            grub_file->Close(grub_file);
             
             UINTN idx = menu->count++;
-            StrCpy(menu->options[idx].name, L"Ubuntu Linux");
-            StrCpy(menu->options[idx].path, L"\\EFI\\ubuntu\\grubx64.efi");
+            nx_strcpy16(menu->options[idx].name, BOOT_NAME_MAX, L"Ubuntu Linux");
+            nx_strcpy16(menu->options[idx].path, BOOT_PATH_MAX, L"\\EFI\\ubuntu\\grubx64.efi");
             menu->options[idx].type = BOOT_TYPE_LINUX;
             menu->options[idx].is_neolyx = FALSE;
             menu->options[idx].device = handles[i];
         }
         
         /* Check for Fedora */
-        status = uefi_call_wrapper(root->Open, 5, root, &grub_file,
+        status = root->Open(root, &grub_file,
             L"\\EFI\\fedora\\grubx64.efi", EFI_FILE_MODE_READ, 0);
         if (!EFI_ERROR(status)) {
-            uefi_call_wrapper(grub_file->Close, 1, grub_file);
+            grub_file->Close(grub_file);
             
             UINTN idx = menu->count++;
-            StrCpy(menu->options[idx].name, L"Fedora Linux");
-            StrCpy(menu->options[idx].path, L"\\EFI\\fedora\\grubx64.efi");
+            nx_strcpy16(menu->options[idx].name, BOOT_NAME_MAX, L"Fedora Linux");
+            nx_strcpy16(menu->options[idx].path, BOOT_PATH_MAX, L"\\EFI\\fedora\\grubx64.efi");
             menu->options[idx].type = BOOT_TYPE_LINUX;
             menu->options[idx].is_neolyx = FALSE;
             menu->options[idx].device = handles[i];
         }
         
-        uefi_call_wrapper(root->Close, 1, root);
+        root->Close(root);
     }
     
     if (handles) {
-        uefi_call_wrapper(ST->BootServices->FreePool, 1, handles);
+        ST->BootServices->FreePool(handles);
     }
     
     return EFI_SUCCESS;
@@ -322,36 +313,34 @@ EFI_STATUS boot_menu_run(BootMenu *menu, EFI_SYSTEM_TABLE *ST) {
     if (!menu || !ST) return EFI_INVALID_PARAMETER;
     
     /* Get GOP for drawing */
-    status = uefi_call_wrapper(ST->BootServices->LocateProtocol, 3,
-        &gEfiGraphicsOutputProtocolGuid, NULL, (VOID**)&gMenuGOP);
+    status = ST->BootServices->LocateProtocol(&nx_guid_graphics_output, NULL, (VOID**)&gMenuGOP);
     
     /* Draw initial menu */
     boot_menu_draw(menu);
     
     /* Menu must be displayed using text mode if no GOP */
     if (!gMenuGOP) {
-        Print(L"\n\n");
-        Print(L"  NeolyxOS Boot Menu\n");
-        Print(L"  ==================\n\n");
+        nx_print(L"\n\n");
+        nx_print(L"  NeolyxOS Boot Menu\n");
+        nx_print(L"  ==================\n\n");
         
         for (UINTN i = 0; i < menu->count; i++) {
             if (i == menu->selected) {
-                Print(L"  > %s\n", menu->options[i].name);
+                nx_print(L"  > %s\n", menu->options[i].name);
             } else {
-                Print(L"    %s\n", menu->options[i].name);
+                nx_print(L"    %s\n", menu->options[i].name);
             }
         }
         
-        Print(L"\n  [UP/DOWN] Select  [ENTER] Boot  [ESC] Default\n");
+        nx_print(L"\n  [UP/DOWN] Select  [ENTER] Boot  [ESC] Default\n");
     }
     
     /* Input loop */
     while (1) {
         /* Wait for key */
-        uefi_call_wrapper(ST->BootServices->WaitForEvent, 3,
-            1, &ST->ConIn->WaitForKey, &index);
+        ST->BootServices->WaitForEvent(1, &ST->ConIn->WaitForKey, &index);
         
-        status = uefi_call_wrapper(ST->ConIn->ReadKeyStroke, 2, ST->ConIn, &key);
+        status = ST->ConIn->ReadKeyStroke(ST->ConIn, &key);
         if (EFI_ERROR(status)) continue;
         
         switch (key.ScanCode) {
@@ -395,34 +384,33 @@ EFI_STATUS boot_menu_launch(BootMenu *menu, EFI_HANDLE ImageHandle, EFI_SYSTEM_T
     
     /* If it's NeolyxOS, return success - caller will load kernel normally */
     if (opt->is_neolyx) {
-        Print(L"    Booting NeolyxOS...\n");
+        nx_print(L"    Booting NeolyxOS...\n");
         return EFI_SUCCESS;
     }
     
     /* Chain-load another EFI application */
-    Print(L"    Chain-loading %s...\n", opt->name);
+    nx_print(L"    Chain-loading %s...\n", opt->name);
     
     /* Load the EFI image */
-    EFI_DEVICE_PATH *device_path = FileDevicePath(opt->device, opt->path);
-    if (!device_path) {
-        Print(L"    Error: Failed to create device path\n");
+    EFI_DEVICE_PATH_PROTOCOL *device_path = NULL;
+    status = nx_file_device_path(opt->device, opt->path, &device_path);
+    if (EFI_ERROR(status)) {
+        nx_print(L"    Error: Failed to create device path\n");
         return EFI_NOT_FOUND;
     }
     
     EFI_HANDLE loaded_image_handle;
-    status = uefi_call_wrapper(ST->BootServices->LoadImage, 6,
-        FALSE, ImageHandle, device_path, NULL, 0, &loaded_image_handle);
+    status = ST->BootServices->LoadImage(FALSE, ImageHandle, device_path, NULL, 0, &loaded_image_handle);
     
-    FreePool(device_path);
+    ST->BootServices->FreePool(device_path);
     
     if (EFI_ERROR(status)) {
-        Print(L"    Error: Failed to load image: 0x%lx\n", status);
+        nx_print(L"    Error: Failed to load image: 0x%lx\n", status);
         return status;
     }
     
     /* Start the loaded image */
-    status = uefi_call_wrapper(ST->BootServices->StartImage, 3,
-        loaded_image_handle, NULL, NULL);
+    status = ST->BootServices->StartImage(loaded_image_handle, NULL, NULL);
     
     /* If we get here, the loaded OS returned (unusual) */
     return status;
