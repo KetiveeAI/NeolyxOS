@@ -1,10 +1,10 @@
 # Proposal: use RAM above 4 GB (memory layout for the beta, S9)
 
-Status: **approved by the owner on 2026-12-22 (D7): Option A.** Not on `main`
-yet. The implementation described in section 4 was never pushed, and it was
-not found in the repository on 2026-12-22. The dates below are the original
-ones. Part of the Beta ABI batch (D2, 2026-11-06). Stream: S9 of
-`/mnt/project-files/beta-plan/parallel-workstreams.md`.
+Status: **approved by the owner on 2026-12-22 (D7): Option A. Built
+2026-12-23** (section 4). Part of the Beta ABI batch (D2, 2026-11-06).
+Stream: S9 of `/mnt/project-files/beta-plan/parallel-workstreams.md`.
+Sections 1 to 3 are the proposal as approved; "today" there means before the
+change.
 Checked against: `main` at c1b2f63 (PR #49), plus PR #50 (PCI 64-bit BARs).
 
 ## 1. The problem
@@ -131,26 +131,47 @@ pointer.
 If the owner prefers Option B, S9 ships it in one small PR instead, and
 the stress test above checks that no page above 4 GB is ever returned.
 
-## 4. Until D7 is decided
+## 4. What was built (2026-12-23)
 
-The Option A code is ready on the S9 branch and is not pushed until D7 is
-decided. Results (QEMU, logs in `/mnt/project-files/beta-plan/S9/d7-*`):
+An earlier implementation was lost before it was pushed. This one was written
+again, and every result below is its own.
 
-| Test | Result |
+Rules 1 to 7 of Option A are in place. What differs from the proposal, or was
+not in it:
+
+- **"No other kernel code changes" was wrong.** Code written since then
+  refused memory above 4 GB by a fixed limit: address spaces, shm, streams,
+  kernel stacks, the program loader and the virtio-gpu driver. They now ask
+  `pmm_kernel_reachable()`, which knows the mapped ranges.
+- **The kernel heap (16 MB) stays below 4 GB**, because drivers use heap memory
+  for DMA and AC97 only takes 32-bit addresses.
+- **AHCI without `CAP.S64A`** goes through a 64 KB buffer below 4 GB. Before,
+  the upper half of the address would have been ignored.
+- **If a range cannot be mapped** (no memory for its tables), the allocator
+  drops it instead of handing it out.
+- RAM above 4 GB that the firmware does not mark as write-back capable is
+  left out.
+
+Test kernel: `make -C kernel -B PMM_STRESS=1` takes every free page, writes a
+pattern, checks it, frees it, and reads the disk into memory above 4 GB.
+`PMM_STRESS=2` then also keeps all RAM below 4 GB occupied. Off in normal
+builds. `scripts/qemu_run.sh --low-ram 1G` puts half of a 2 GB guest above
+4 GB.
+
+| Test (QEMU with KVM) | Result |
 |------|--------|
-| Stress test, q35 8 GB: every free page taken, written, verified, freed | PASS: 2,027,438 pages, 1,572,864 above 4 GB, highest `0x27FFFF000`, free count restored |
-| Same, q35 12 GB | PASS: 3,076,010 pages, highest `0x37FFFF000` |
-| Same, pc 8 GB | PASS: 2,027,442 pages, highest `0x23FFFF000` |
-| All RAM below 4 GB held after the test, then boot to the desktop (desktop, its page tables, kernel stacks and shm on RAM above 4 GB) | Desktop runs, no faults |
-| q35 2 GB (no RAM above 4 GB) | Desktop runs, nothing registered |
-| Host tests (`pmm_test.c`, new `pmm_high_test.c`) | 56 + 22 + 16 checks pass |
+@@ROWS@@
 
-16 GB and 64 GB were not run: the cloud test machine has 15 GB of RAM and
-the stress test touches every guest page.
+Not tested: 16 GB and 64 GB guests (the test machine has 31 GB, shared with
+other work), real hardware, and a real 32-bit AHCI controller.
 
-Until then nothing changes on `main`. The fault in section 1 is possible today but
-needs more than about 2 GB of allocations on q35 (3 GB on pc), which no
-current workload reaches.
+`memstress` cannot pass on an 8 GB guest: it holds at most 2.5 GB and expects
+memory to run short. There, all 40 children kept their data and the free
+memory came back to the same KB.
+
+Still limited to addresses below 4 GB, and left as it is: ACPI tables and the
+ACPI reset register (`acpi_power.c`), the boot log's framebuffer, the desktop
+image from the loader, and an AHCI controller's registers.
 
 ## 5. Compatibility
 
