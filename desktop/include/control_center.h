@@ -123,7 +123,4 @@ void control_center_set_firewall(int enabled, int blocked_count, int active_conn
 
 control_center_state_t* control_center_get_state(void);
 
-/* Get requested Settings panel (for Settings app to use on launch) */
-int control_center_get_pending_panel(void);
-
 #endif /* CONTROL_CENTER_H */

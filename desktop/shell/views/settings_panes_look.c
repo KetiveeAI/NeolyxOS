@@ -3,18 +3,15 @@
  *
  * Appearance, Display (Night Mode), Wallpaper, Dock & Taskbar, Fonts.
  *
- * Live system state is the source of truth for what the system applies
- * today (NXUI appearance, Night Mode strength, dock settings); every
- * change is applied, saved through settings_prefs.c and audited.
+ * The desktop's live state is the source of truth for what is in force
+ * (appearance, Night Mode strength, dock settings); the desktop applies,
+ * saves and audits every change (settings_client.c).
  *
  * Copyright (c) 2025 KetiveeAI
  */
 
 #include "settings_internal.h"
 #include "dock.h"
-#include "desktop_shell.h"
-#include "control_center.h"
-#include "nxappearance.h"
 
 /* ============ Appearance ============ */
 
@@ -62,17 +59,6 @@ static void draw_mode_thumb(nxc_canvas_t *c, nxc_rect_t r, int dark, int selecte
         nxc_stroke_rrect(c, nxc_rect(r.x - 4.0f, r.y - 4.0f, r.w + 8.0f, r.h + 8.0f), 11.0f, 2.0f, th->control_fill_hover);
 }
 
-static void apply_appearance(int dark) {
-    nxui_set_appearance(dark ? NXUI_APPEARANCE_DARK : NXUI_APPEARANCE_LIGHT);
-    appearance_settings_t *a = nxappearance_get();
-    if (a) a->theme = dark ? THEME_DARK : THEME_LIGHT;
-    control_center_state_t *cc = control_center_get_state();
-    if (cc) cc->dark_mode.enabled = dark;            /* keep the Control Center tile in step */
-    static const char *const modes[] = { "light", "dark" };
-    sprefs_set_choice("appearance", "mode", modes, 2, dark ? 1 : 0);
-    settings_log(dark ? "appearance: dark" : "appearance: light");
-}
-
 static void build_appearance(sui_t *ui) {
     const nxui_theme_t *th = nxui_theme();
     sui_header(ui, "appearance", "Appearance", "Choose how NeolyxOS looks: light or dark, accent color and sidebar size.");
@@ -89,8 +75,7 @@ static void build_appearance(sui_t *ui) {
         nxc_rect_t r = nxc_rect(tx0 + (float)i * (tw + tg), blk.y + 18.0f, tw, 80.0f);
         uint32_t st = 0;
         if (sui_hotspot(ui, nxc_rect(r.x - 4.0f, r.y - 4.0f, r.w + 8.0f, r.h + 30.0f), &st) && dark != is_dark) {
-            apply_appearance(is_dark);
-            dark = is_dark;
+            if (sset_set(SET_APPEARANCE_MODE, is_dark, 0) >= 0) dark = is_dark;
         }
         if (ui->pass == SUI_DRAW) {
             draw_mode_thumb(ui->c, r, is_dark, dark == is_dark, st);
@@ -150,9 +135,9 @@ static void build_display(sui_t *ui) {
         float mx = blk.x + (blk.w - mw) * 0.5f, my = blk.y + 14.0f;
         nxc_rect_t scr = nxc_rect(mx, my, mw, mh);
         nxc_fill_rrect(ui->c, nxc_rect(mx - 4.0f, my - 4.0f, mw + 8.0f, mh + 8.0f), 7.0f, NXC_RGB(0x1A, 0x1C, 0x22));
-        const nxc_surface_t *wp = nxui_wallpaper();
+        const nxc_surface_t *wp = nxui_wallpaper_preview();
         if (wp) nxc_draw_surface_rrect(ui->c, wp, nxc_irect(0, 0, wp->width, wp->height), scr, 3.0f, 255, NXC_FILTER_SMOOTH);
-        float night = desktop_get_night_mode();
+        float night = (float)sset_state()->night_percent / 100.0f;
         if (night > 0.001f) nxc_fill_rrect(ui->c, scr, 3.0f, NXC_ARGB((uint8_t)(night * 70.0f), 0xFF, 0x8A, 0x20));
         nxc_fill_rect(ui->c, nxc_rect(mx + mw * 0.5f - 10.0f, my + mh + 4.0f, 20.0f, 8.0f), NXC_RGB(0x5A, 0x5E, 0x68));
         nxc_fill_rrect(ui->c, nxc_rect(mx + mw * 0.5f - 30.0f, my + mh + 12.0f, 60.0f, 4.0f), 2.0f, NXC_RGB(0x5A, 0x5E, 0x68));
@@ -164,32 +149,22 @@ static void build_display(sui_t *ui) {
     sui_info(ui, "Scaling", "Default (1x)");
     sui_card_end(ui);
 
-    /* Night Mode: live strength from the shell; the warmth used when it is
-     * turned on is remembered in prefs (and for the session while off). */
-    static float warm_session = -1.0f;
-    if (warm_session < 0.0f)
-        warm_session = (float)sprefs_get_int("display", "night_warmth", 50, 10, 100) / 100.0f;
-    float strength = desktop_get_night_mode();
-    int on = strength > 0.001f;
-    float warmth = on ? strength : warm_session;
+    int on = sset_get(SET_DISPLAY_NIGHT_MODE) != 0;
+    static float drag = -1.0f;          /* the slider while it is held */
+    float warmth = drag >= 0.0f ? drag : (float)sset_get(SET_DISPLAY_NIGHT_WARMTH) / 100.0f;
     sui_section(ui, "Night Mode");
     sui_card_begin(ui);
-    if (sui_toggle(ui, "Night Mode", "Warms the colors of the display to reduce blue light", &on)) {
-        desktop_set_night_mode(on ? warm_session : 0.0f);
-        sprefs_set_bool("display", "night_mode", on);
-        settings_log(on ? "display: night mode on" : "display: night mode off");
-    }
+    if (sui_toggle(ui, "Night Mode", "Warms the colors of the display to reduce blue light", &on))
+        (void)sset_set(SET_DISPLAY_NIGHT_MODE, on, 0);
     int r = sui_slider(ui, "Warmth", &warmth, "Less", "More");
     if (r) {
-        if (warmth < 0.1f) warmth = 0.1f;
-        warm_session = warmth;
-        if (on) desktop_set_night_mode(warmth);
-        if (r == 2) {
-            int pct = (int)(warmth * 100.0f + 0.5f);
-            if (pct < 10) pct = 10;
-            if (pct > 100) pct = 100;
-            sprefs_set_int("display", "night_warmth", pct, 10, 100);
-        }
+        int pct = (int)(warmth * 100.0f + 0.5f);
+        if (pct < 10) pct = 10;
+        if (pct > 100) pct = 100;
+        drag = r == 2 ? -1.0f : (float)pct / 100.0f;
+        if (r == 2) (void)sset_set(SET_DISPLAY_NIGHT_WARMTH, pct, 0);
+        else if (on && pct != (int)sset_state()->values[SET_DISPLAY_NIGHT_WARMTH])
+            (void)sset_set(SET_DISPLAY_NIGHT_WARMTH, pct, 1);
     }
     sui_card_end(ui);
     sui_note(ui, "Brightness follows the display's own controls: the kernel has no backlight interface for desktop displays yet.");
@@ -205,11 +180,13 @@ static void build_wallpaper(sui_t *ui) {
     sui_card_begin(ui);
     float pw = ui->w - 28.0f;
     if (pw > 420.0f) pw = 420.0f;
-    float ph = pw * (float)(nxui_height() > 0 ? nxui_height() : 800) / (float)(nxui_width() > 0 ? nxui_width() : 1280);
+    uint32_t sw = 0, sh = 0, bpp = 0;
+    int have_size = settings_sys_display(&sw, &sh, &bpp) == 0 && sw > 0 && sh > 0;
+    float ph = have_size ? pw * (float)sh / (float)sw : pw * 0.625f;
     nxc_rect_t blk = sui_block(ui, ph + 74.0f);
     if (ui->pass == SUI_DRAW) {
         nxc_rect_t pr = nxc_rect(blk.x + (blk.w - pw) * 0.5f, blk.y + 16.0f, pw, ph);
-        const nxc_surface_t *wp = nxui_wallpaper();
+        const nxc_surface_t *wp = nxui_wallpaper_preview();
         if (wp) {
             nxui_elevation(ui->c, pr, 8.0f, 1);
             nxc_draw_surface_rrect(ui->c, wp, nxc_irect(0, 0, wp->width, wp->height), pr, 8.0f, 255, NXC_FILTER_SMOOTH);
@@ -224,12 +201,12 @@ static void build_wallpaper(sui_t *ui) {
                           "Generated for this display at startup", th->text_secondary, NXC_ALIGN_CENTER);
     }
     char res[32], n[16];
-    sx_itoa(nxui_width(), res, (int)sizeof(res));
+    sx_itoa(sw, res, (int)sizeof(res));
     sx_strcat(res, " x ", (int)sizeof(res));
-    sx_strcat(res, sx_itoa(nxui_height(), n, (int)sizeof(n)), (int)sizeof(res));
-    sui_info(ui, "Size", res);
-    sui_status(ui, "Frosted glass", nxui_wallpaper_blurred() ? "Active" : "Off",
-               nxui_wallpaper_blurred() ? th->success : th->text_tertiary);
+    sx_strcat(res, sx_itoa(sh, n, (int)sizeof(n)), (int)sizeof(res));
+    sui_info(ui, "Size", have_size ? res : "Unavailable");
+    int glass = sset_state()->glass_active != 0;
+    sui_status(ui, "Frosted glass", glass ? "Active" : "Off", glass ? th->success : th->text_tertiary);
     sui_card_end(ui);
     sui_note(ui, "Choosing another picture needs a wallpaper selection interface in the desktop shell, which is not available yet.");
 }
