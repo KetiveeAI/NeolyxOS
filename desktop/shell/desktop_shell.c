@@ -3492,16 +3492,22 @@ static int shell_streq_ci(const char *a, const char *b) {
  * Names here are the window titles the apps give themselves, so a second
  * launch focuses the open window (the loop in desktop_on_app_launched).
  */
+#define DISK_APP_OPTIONAL  0x1u  /* may be absent: "Not available yet", not a broken system */
+#define DISK_APP_ANY_TITLE 0x2u  /* its window titles change (page titles): known by PID only */
 static const struct {
     const char *name;   /* launch name (dock label, drawer name) */
     const char *path;   /* program on the boot volume */
+    unsigned    flags;  /* DISK_APP_* */
 } g_disk_apps[] = {
-    { "Calculator", "/apps/Calculator" },
-    { "Path",       "/apps/Path" },      /* Files: the Path view in desktop/viewhost */
-    { "Notes",      "/apps/Notes" },     /* the text editor: Notes view in desktop/viewhost */
-    { "Task Manager", "/apps/TaskManager" }, /* Task Manager view in desktop/viewhost */
-    { "System Settings", "/apps/Settings" }, /* Settings view in desktop/viewhost; settings_service.c */
-    { "Store",      "/apps/Store" },     /* desktop/apps/Store.app, hosted by desktop/viewhost */
+    { "Calculator", "/apps/Calculator", 0 },
+    { "Path",       "/apps/Path", 0 },      /* Files: the Path view in desktop/viewhost */
+    { "Notes",      "/apps/Notes", 0 },     /* the text editor: Notes view in desktop/viewhost */
+    { "Task Manager", "/apps/TaskManager", 0 }, /* Task Manager view in desktop/viewhost */
+    { "System Settings", "/apps/Settings", 0 }, /* Settings view in desktop/viewhost; settings_service.c */
+    { "Store",      "/apps/Store", 0 },     /* desktop/apps/Store.app, hosted by desktop/viewhost */
+    /* The browser: an app like the others, built in its own repository
+     * (docs/ZEPRA_SUPPORT.md) and not on every image yet. */
+    { "Zepra",      "/apps/Zepra", DISK_APP_OPTIONAL | DISK_APP_ANY_TITLE },
 };
 
 /* Other names the dock, app drawer, search and Settings use for the apps
@@ -3511,6 +3517,7 @@ static const struct { const char *alias, *name; } g_disk_app_aliases[] = {
     { "Text Editor", "Notes" }, { "Note", "Notes" }, { "Notepad", "Notes" },
     { "Activity", "Task Manager" }, { "Tasks", "Task Manager" }, { "Activity Monitor", "Task Manager" },
     { "TaskManager", "Task Manager" }, { "Settings", "System Settings" },
+    { "Browser", "Zepra" }, { "Zepra Browser", "Zepra" }, { "Web", "Zepra" },
 };
 
 static const char *disk_app_name(const char *name) {
@@ -3528,7 +3535,12 @@ static const char *disk_app_name(const char *name) {
  * draws itself ("Shell", "Font Manager") and the Trash: no process owns
  * their windows. */
 static int window_is_named_app(const desktop_window_t *w, const char *name) {
-    if (w->id == 0 || !shell_streq_ci(w->title, name)) return 0;
+    if (w->id == 0) return 0;
+    for (int i = 0; i < DISK_APP_COUNT; i++) {
+        if ((g_disk_apps[i].flags & DISK_APP_ANY_TITLE) && shell_streq_ci(name, g_disk_apps[i].name))
+            return desktop_app_started_pid(g_disk_apps[i].name, nxserver_window_pid(w->id));
+    }
+    if (!shell_streq_ci(w->title, name)) return 0;
     for (int i = 0; i < DISK_APP_COUNT; i++) {
         if (shell_streq_ci(name, g_disk_apps[i].name))
             return desktop_app_started_pid(g_disk_apps[i].name, nxserver_window_pid(w->id));
@@ -3651,6 +3663,11 @@ int desktop_spawn_tracked(const char *path, char *const argv[], int disk_app) {
     e->claims = 0;
     e->spawned_ms = now;
     e->disk_app = (disk_app >= 0 && disk_app < DISK_APP_COUNT) ? disk_app : -1;
+    /* The app drawer starts programs by path: it is still that app, so the
+     * dock and search find its window instead of starting a second copy.
+     * Only the name follows from this; grants were decided at the spawn. */
+    for (int i = 0; e->disk_app < 0 && i < DISK_APP_COUNT; i++)
+        if (shell_streq_ci(g_disk_apps[i].path, path)) e->disk_app = i;
     for (int i = 0; i <= n; i++) e->path[i] = path[i];
     return pid;
 }
@@ -3716,6 +3733,12 @@ static void desktop_policy_init(void) {
         }
     }
     for (int i = 0; i < DISK_APP_COUNT; i++) {
+        if (g_disk_apps[i].flags & DISK_APP_OPTIONAL) {
+            /* Not on this image: nothing to list in Settings > Apps */
+            int fd = nx_open(g_disk_apps[i].path, O_RDONLY);
+            if (fd < 0) continue;
+            (void)nx_close(fd);
+        }
         const char *name = shell_streq_ci(g_disk_apps[i].name, "Path") ? "Files" : g_disk_apps[i].name;
         if (nxpolicy_register(g_disk_apps[i].path, name, NXPOLICY_CLASS_BUILTIN_APP) != NXPOLICY_OK) {
             serial_puts("[DESKTOP] WARNING: app policy did not accept ");
@@ -3794,6 +3817,17 @@ static int desktop_launch_disk_app_arg(const char *name, const char *arg) {
             return 0;
         }
         int fd = nx_open(g_disk_apps[i].path, O_RDONLY);
+        if (fd < 0 && (g_disk_apps[i].flags & DISK_APP_OPTIONAL)) {
+            serial_puts("[DESKTOP] not available yet: ");
+            serial_puts(g_disk_apps[i].name);
+            serial_puts(" (no ");
+            serial_puts(g_disk_apps[i].path);
+            serial_puts(" on this image)\n");
+            notification_push(g_disk_apps[i].name, "Not available yet",
+                              "This app isn't part of this NeolyxOS build yet.", 0xFF8E8E93);
+            theme_osd_show_message(g_disk_apps[i].name, "Not available yet");
+            return -1;
+        }
         if (fd < 0) {
             serial_puts("[DESKTOP] ERROR: ");
             serial_puts(g_disk_apps[i].path);
@@ -3862,7 +3896,7 @@ static void desktop_on_app_launched(const nx_event_t *event, void *userdata) {
         return;
     }
     if (desktop_launch_app(name) != 0) {
-        /* Nothing behind this name yet (Browser, Mail, Trash, ... in the
+        /* Nothing behind this name yet (Mail, Trash, ... in the
          * dock, or a pin saved by an older build): say so instead of
          * opening an empty window that looks like a broken app. */
         serial_puts("[DESKTOP] not available yet: ");

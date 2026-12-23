@@ -112,7 +112,6 @@ obj-y += stubs.o
 obj-y += boot_guard.o
 obj-y += session_manager.o
 obj-y += app_launcher.o
-obj-y += browser_session.o
 
 # NXGame Bridge (games/heavy apps)
 obj-y += nxgame_bridge.o
@@ -712,10 +711,6 @@ session_manager.o: src/core/session_manager.c include/core/session_manager.h
 # App Launcher - REOX app execution
 app_launcher.o: src/core/app_launcher.c
 	$(CC) $(CFLAGS) -c src/core/app_launcher.c -o app_launcher.o
-
-# Browser Session Manager - ZepraBrowser firmware integration
-browser_session.o: browser_session.c browser_session.h
-	$(CC) $(CFLAGS) -c browser_session.c -o browser_session.o
 
 # NXGame Bridge - direct hardware access for games
 nxgame_bridge.o: src/drivers/nxgame/nxgame_bridge.c include/drivers/nxgame/nxgame_bridge.h

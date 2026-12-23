@@ -29,7 +29,6 @@
 #include "fs/nxfs.h"
 #include "storage/ahci_block.h"
 #include "include/config/nlc_config.h"
-#include "browser_session.h"
 
 /* Forward declarations */
 
@@ -594,6 +593,7 @@ static int mouse_poll(int8_t *dx, int8_t *dy, uint8_t *buttons) {
     /* Check if mouse data available (bit 0 = data ready, bit 5 = from mouse) */
     uint8_t status = inb(MOUSE_STATUS_PORT);
     if (!(status & 0x01)) return 0;  /* No data */
+    if (!(status & 0x20)) return 0;  /* A key: get_key() reads it */
     
     /* Read first byte */
     uint8_t byte1 = inb(MOUSE_DATA_PORT);
@@ -818,10 +818,19 @@ static uint8_t get_key(void) {
 
 /* Wait for key (blocking) - busy wait to verify polling works */
 static uint8_t wait_key(void) {
-    while (!key_available()) {
+    for (;;) {
+        /* Nothing draws the pointer here: drop mouse bytes, which would
+         * otherwise sit in the controller in front of the next key. */
+        if ((inb(KEYBOARD_STATUS_PORT) & 0x21) == 0x21 && ps2_controller_present())
+            (void)inb(KEYBOARD_DATA_PORT);
+        if (key_available()) {
+            uint8_t key = inb(KEYBOARD_DATA_PORT);
+            /* A release (bit 7), e.g. of the Enter that opened this
+             * screen, is not a key press; neither is the 0xE0 prefix. */
+            if (!(key & 0x80)) return key;
+        }
         __asm__ volatile("pause");
     }
-    return inb(KEYBOARD_DATA_PORT);
 }
 
 
@@ -829,6 +838,26 @@ static uint8_t wait_key(void) {
 
 
 
+
+/*
+ * Who reads the PS/2 controller: the boot manager polls its ports, but the
+ * interrupt handlers (IRQ1 keyboard, IRQ12 mouse; on since idt_init) would
+ * take nearly every byte first and the menu would not react. It masks both
+ * while it is on screen. The installer, the terminal and the kernel proper
+ * use the interrupt-driven drivers: hand input back before calling them.
+ */
+extern void pic_mask_irq(uint8_t irq);
+extern void pic_unmask_irq(uint8_t irq);
+
+static void menu_input_polled(int polled) {
+    if (polled) {
+        pic_mask_irq(1);
+        pic_mask_irq(12);
+    } else {
+        pic_unmask_irq(1);
+        pic_unmask_irq(12);
+    }
+}
 
 /* Execute command */
 
@@ -1602,6 +1631,7 @@ void kernel_main(NeolyxBootInfo *boot_info) {
         
         /* Initial draw - only reached if F2 pressed or not installed */
         splash_hide();   /* the boot manager owns the screen from here */
+        menu_input_polled(1);
         serial_puts("[BOOT] Drawing boot manager...\n");
         draw_boot_manager(selected, in_sidebar);
         cursor_draw();
@@ -1929,7 +1959,9 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             draw_install_progress();  /* Show initial progress */
                             
                             /* Call real installer - it handles all disk operations */
+                            menu_input_polled(0);
                             int install_result = installer_run_wizard();
+                            menu_input_polled(1);
                             
                             /* Installation complete - show result */
                             fb_clear(COLOR_PURPLE_BG);
@@ -1990,11 +2022,15 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                                 mouse_initialized = 0;
                                 serial_puts("[BOOT] Mouse disabled, starting installer...\n");
                                 
+                                menu_input_polled(0);
                                 installer_run_wizard();
+                                menu_input_polled(1);
                                 
                                 /* After installation, boot to desktop */
                                 serial_puts("[BOOT] Installation complete, booting...\n");
+                                menu_input_polled(0);
                                 nx_kernel_start();
+                                menu_input_polled(1);   /* only if the kernel came back */
                                 
                                 draw_boot_manager(selected, in_sidebar);
                                 break;
@@ -2017,7 +2053,9 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             serial_puts("[BOOT] Launching full kernel...\n");
                             
                             /* Launch the full NeolyxOS kernel */
+                            menu_input_polled(0);
                             nx_kernel_start();
+                            menu_input_polled(1);   /* only if the kernel came back */
                             
                             /* If kernel returns, go back to menu */
                             draw_boot_manager(selected, in_sidebar);
@@ -2061,12 +2099,16 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             serial_puts("[BOOT] Mouse disabled, starting installer...\n");
                             
                             extern int installer_run_wizard(void);
+                            menu_input_polled(0);
                             installer_run_wizard();
+                            menu_input_polled(1);
                             
                             /* After installation, re-init mouse and boot */
                             mouse_init();
                             serial_puts("[BOOT] Install complete, booting...\n");
+                            menu_input_polled(0);
                             nx_kernel_start();
+                            menu_input_polled(1);   /* only if the kernel came back */
                             
                             /* If it returns, go back to menu */
                             draw_boot_manager(selected, in_sidebar);
@@ -2145,7 +2187,9 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             /* Launch terminal shell - takes over screen */
                             extern void terminal_shell_run(uint64_t fb_addr, uint32_t width, 
                                                           uint32_t height, uint32_t pitch);
+                            menu_input_polled(0);
                             terminal_shell_run((uint64_t)framebuffer, fb_width, fb_height, fb_pitch);
+                            menu_input_polled(1);
                             
                             /* After terminal exits, redraw boot manager */
                             serial_puts("[BOOT] Terminal exited, returning to boot manager\n");
@@ -2170,49 +2214,13 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                         }
                         
                         if (selected == 5) { /* Zepra Browser */
-                            serial_puts("[BOOT] Launching Zepra Browser session...\n");
-                            
-                            /* Disable mouse during browser session */
-                            mouse_wait_write();
-                            outb(0x64, 0xA7);  /* Disable auxiliary device (mouse) */
-                            mouse_initialized = 0;
-                            
-                            /* Initialize browser session */
-                            extern void zepra_session_init(BrowserSessionConfig*);
-                            extern BrowserCloseAction zepra_session_start(void);
-                            extern void zepra_session_close(BrowserCloseAction);
-                            extern void zepra_session_draw_launcher(void);
-                            
-                            /* Launch browser - it will use NXRender for UI */
-                            /* When browser closes:
-                             *   0 = CLOSE_ACTION_SHUTDOWN (disconnect + shutdown)
-                             *   1 = CLOSE_ACTION_RELAUNCH (show launcher)
-                             *   2 = CLOSE_ACTION_INSTALL (yield to installer)
-                             */
-                            int close_action = zepra_session_start();
-                            
-                            if (close_action == 0) {
-                                /* Shutdown requested */
-                                serial_puts("[BOOT] Browser requested shutdown\n");
-                                fb_clear(COLOR_PURPLE_BG);
-                                nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2, "Shutting down...", 24, COLOR_WHITE, fb_width, fb_height);
-                                zepra_session_close(0);
-                                goto halt_loop;
-                            } else if (close_action == 2) {
-                                /* Install requested - run installer */
-                                serial_puts("[BOOT] Browser requested install, launching installer...\n");
-                                extern int installer_run_wizard(void);
-                                installer_run_wizard();
-                                nx_kernel_start();
-                            } else {
-                                /* Relaunch - show launcher screen */
-                                serial_puts("[BOOT] Browser closed, showing launcher\n");
-                                zepra_session_draw_launcher();
-                                wait_key();
-                            }
-                            
-                            /* Re-init mouse and redraw */
-                            mouse_init();
+                            /* The browser is a userspace program that the
+                             * desktop starts; nothing of it runs here. */
+                            serial_puts("[BOOT] Zepra Browser: an app, opened from the desktop\n");
+                            fb_clear(COLOR_PURPLE_BG);
+                            nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 - 20, "Zepra Browser opens from the desktop", 24, COLOR_WHITE, fb_width, fb_height);
+                            nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 + 20, "Choose Boot NeolyxOS first. Press any key to return...", 20, 0x00808090, fb_width, fb_height);
+                            wait_key();
                             draw_boot_manager(selected, in_sidebar);
                             break;
                         }
