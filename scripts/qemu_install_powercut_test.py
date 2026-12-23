@@ -11,12 +11,14 @@ points, recognised by what /Applications holds on the disk:
   moving-old  CutTest.app is being renamed to .previous-CutTest.app: both
               names are there, on the same folder
   between     the old version is moved aside, the new one not yet moved in
-  moving-new  .staging-CutTest.app is being renamed to CutTest.app
+  moving-new  .staging-CutTest.app is being renamed to CutTest.app: both
+              names are there, so the rename has not happened yet and the
+              FAT driver takes it back
   cleanup     the new version is in, the old copy is being removed
 
 At each point the VM is paused for a copy of the disk; at the last one QEMU
 is killed with SIGKILL. Every copy is then booted: the desktop must repair
-/Applications by itself, and afterwards version 1 (first three points) or
+/Applications by itself, and afterwards version 1 (first four points) or
 version 2 must be there byte for byte, with nothing left over, listed in
 the app drawer, on a volume fsck.fat finds no shared or broken files on.
 
@@ -48,7 +50,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 READY = b"[DESKTOP] Initial render complete"
 APP, STAGING, PREVIOUS = "CutTest.app", ".staging-CutTest.app", ".previous-CutTest.app"
-POINTS = {"staging": 1, "moving-old": 1, "between": 1, "moving-new": 2, "cleanup": 2}
+POINTS = {"staging": 1, "moving-old": 1, "between": 1, "moving-new": 1, "cleanup": 2}
 STAGING_WRITES = 200        # disk writes a second while files are staged
 # Screen positions at 1280x800: "Install" of the only package in the
 # Installer's window, and "Install" in the desktop's dialog.

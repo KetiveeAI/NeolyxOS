@@ -1,0 +1,282 @@
+/*
+ * A simulated disk with a volatile write cache, for the power-cut tests
+ * (install_powercut_test.c, fat_powercut_test.c). Include it once, after
+ * fs/vfs.h and fs/fat.h; it provides the kernel services fat.c and vfs.c
+ * call, so each test links those two files and nothing else of the kernel.
+ *
+ * Record the writes and flushes of an operation (recording), go back
+ * (disk_revert), then cut() puts on the disk what a power cut after the
+ * k-th of them can leave:
+ *   ordered    exactly the writes up to the cut;
+ *   reordered  every write before the last flush, and an arbitrary part of
+ *              the ones after it (what a drive with a write cache may do).
+ * boot() mounts the volume again; volume_sound() says whether every file
+ * owns its clusters alone.
+ *
+ * Copyright (c) 2025-2026 KetiveeAI
+ */
+
+#ifndef POWERCUT_DISK_H
+#define POWERCUT_DISK_H
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+
+static int checks = 0;
+static int failures = 0;
+
+#define CHECK(cond, ...) do { \
+    checks++; \
+    if (!(cond)) { \
+        if (failures++ < 20) { printf("[POWERCUT] FAIL (line %d) ", __LINE__); printf(__VA_ARGS__); printf("\n"); } \
+    } \
+} while (0)
+
+/* ============ Kernel services the file systems use ============ */
+
+/* The VFS keeps looked-up nodes for the life of the kernel, so memory
+ * comes from an arena that every simulated boot empties. */
+#define ARENA_SIZE (256u * 1024 * 1024)
+static uint8_t *arena;
+static size_t arena_used;
+
+void *kmalloc(size_t size) {
+    size_t n = (size + 15) & ~(size_t)15;
+    if (n > ARENA_SIZE - arena_used) { printf("[POWERCUT] arena full\nRESULT: FAIL\n"); exit(1); }
+    void *p = arena + arena_used;
+    arena_used += n;
+    return p;
+}
+void *kzalloc(size_t size) { return memset(kmalloc(size), 0, size); }
+void kfree(void *p) { (void)p; }
+static int verbose = 0;
+void serial_puts(const char *s) { if (verbose) fputs(s, stdout); }
+void serial_putc(char c) { if (verbose) putchar(c); }
+int sip_check_path(const char *path, int operation) { (void)path; (void)operation; return 0; }
+
+/* ============ The disk ============ */
+
+#define SECTORS_MAX (4u * 70000 + 2000)
+static uint8_t (*disk)[512];           /* what the driver reads: cache and media */
+static uint8_t (*saved)[512];          /* sectors as they were at disk_mark() */
+static uint8_t *is_dirty;
+static uint32_t dirty[SECTORS_MAX];
+static uint32_t dirty_count;
+
+typedef struct { uint32_t sector; uint8_t data[512]; } wr_t;     /* sector 0xFFFFFFFF = flush */
+#define FLUSH_MARK 0xFFFFFFFFu
+#define LOG_MAX 20000
+typedef struct { wr_t *w; uint32_t n; } wlog_t;
+static wlog_t *recording;
+
+static uint32_t disk_ops;              /* writes and flushes since the last reset */
+static uint32_t fail_from, fail_count; /* these operations fail; 0 = none */
+static int fail_lands;                 /* a failed write is on the disk all the same */
+
+static void disk_put(uint32_t sector, const void *data) {
+    if (!is_dirty[sector]) {
+        is_dirty[sector] = 1;
+        memcpy(saved[sector], disk[sector], 512);
+        dirty[dirty_count++] = sector;
+    }
+    memcpy(disk[sector], data, 512);
+}
+
+/* The state disk_revert() goes back to is the one now on the disk */
+static void disk_mark(void) {
+    for (uint32_t i = 0; i < dirty_count; i++) is_dirty[dirty[i]] = 0;
+    dirty_count = 0;
+}
+
+static void disk_revert(void) {
+    for (uint32_t i = 0; i < dirty_count; i++) {
+        memcpy(disk[dirty[i]], saved[dirty[i]], 512);
+        is_dirty[dirty[i]] = 0;
+    }
+    dirty_count = 0;
+}
+
+static void record(uint32_t sector, const void *data) {
+    if (!recording) return;
+    if (recording->n >= LOG_MAX) { printf("[POWERCUT] write log full\nRESULT: FAIL\n"); exit(1); }
+    wr_t *w = &recording->w[recording->n++];
+    w->sector = sector;
+    if (data) memcpy(w->data, data, 512);
+}
+
+static int op_fails(void) {
+    disk_ops++;
+    return fail_from && disk_ops >= fail_from && disk_ops - fail_from < fail_count;
+}
+
+int ahci_read(int port, uint64_t sector, uint32_t count, void *buffer) {
+    (void)port;
+    if (sector + count > SECTORS_MAX) return -1;
+    memcpy(buffer, disk[sector], (size_t)count * 512);
+    return 0;
+}
+
+int ahci_write(int port, uint64_t sector, uint32_t count, const void *buffer) {
+    (void)port;
+    if (sector + count > SECTORS_MAX) return -1;
+    int failed = op_fails();
+    if (failed && !fail_lands) return -1;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *d = (const uint8_t *)buffer + (size_t)i * 512;
+        record((uint32_t)sector + i, d);
+        disk_put((uint32_t)sector + i, d);
+    }
+    return failed ? -1 : 0;
+}
+
+int ahci_flush(int port) {
+    (void)port;
+    if (op_fails()) return -1;
+    record(FLUSH_MARK, NULL);
+    return 0;
+}
+
+/* ============ Volume ============ */
+
+static struct { int port; uint64_t sector_count, block_count, partition_offset; } dev;
+static uint32_t spc;                   /* sectors per cluster */
+static uint32_t fat_size, data_start, clusters;
+#define RESERVED 32
+
+static void make_volume(uint32_t sectors_per_cluster) {
+    spc = sectors_per_cluster;
+    clusters = 66000;                  /* FAT32 needs at least 65525 */
+    fat_size = ((clusters + 2) * 4 + 511) / 512;
+    data_start = RESERVED + 2 * fat_size;
+    uint32_t total = data_start + clusters * spc;
+    memset(disk, 0, (size_t)SECTORS_MAX * 512);
+    uint8_t *b = disk[0];
+    fat32_bpb_t *bpb = (fat32_bpb_t *)b;
+    bpb->bpb.bytes_per_sector = 512;
+    bpb->bpb.sectors_per_cluster = (uint8_t)spc;
+    bpb->bpb.reserved_sectors = RESERVED;
+    bpb->bpb.num_fats = 2;
+    bpb->bpb.total_sectors_32 = total;
+    bpb->fat_size_32 = fat_size;
+    bpb->root_cluster = 2;
+    memcpy(b + 82, "FAT32   ", 8);
+    b[510] = 0x55; b[511] = 0xAA;
+    for (int c = 0; c < 2; c++) {
+        uint32_t *f = (uint32_t *)disk[RESERVED + (uint32_t)c * fat_size];
+        f[0] = 0x0FFFFFF8; f[1] = 0x0FFFFFFF; f[2] = 0x0FFFFFFF;
+    }
+    dirty_count = 0;
+    memset(is_dirty, 0, SECTORS_MAX);
+    dev.sector_count = total;
+}
+
+static void boot(void) {
+    static int first = 1;
+    if (first) { vfs_init(); fat_init(); first = 0; }
+    else vfs_unmount("/");
+    arena_used = 0;
+    if (vfs_mount("/", &dev, "fat32", 0) != VFS_OK) { printf("[POWERCUT] mount failed\nRESULT: FAIL\n"); exit(1); }
+}
+
+/* ============ Is the volume sound? ============ */
+
+static uint8_t used[70002];
+
+static uint32_t fat_entry(uint32_t c) {
+    return ((uint32_t *)disk[RESERVED + c * 4 / 512])[c % 128] & 0x0FFFFFFF;
+}
+
+/* Claim the chain at @c; returns its length or -1 (cross link, free or bad
+ * cluster in it) */
+static int claim(uint32_t c) {
+    int n = 0;
+    for (;;) {
+        if (c < 2 || c >= clusters + 2 || used[c]) return -1;
+        used[c] = 1;
+        n++;
+        uint32_t next = fat_entry(c);
+        if (next >= FAT32_EOC) return n;
+        c = next;
+    }
+}
+
+static int sound_dir(uint32_t first, int depth) {
+    if (depth > 12) return 0;
+    for (uint32_t c = first; c < FAT32_EOC; c = fat_entry(c)) {
+        fat_dirent_t *de = (fat_dirent_t *)disk[data_start + (c - 2) * spc];
+        for (uint32_t i = 0; i < spc * 16; i++) {
+            uint8_t f = (uint8_t)de[i].name[0];
+            if (f == 0) continue;
+            if (f == 0xE5 || de[i].attr == FAT_ATTR_LFN || f == '.') continue;
+            uint32_t cl = ((uint32_t)de[i].first_cluster_hi << 16) | de[i].first_cluster_lo;
+            if (cl == 0) {
+                if (de[i].file_size != 0 || (de[i].attr & FAT_ATTR_DIRECTORY)) return 0;
+                continue;
+            }
+            int n = claim(cl);
+            if (n < 0) return 0;
+            if (de[i].attr & FAT_ATTR_DIRECTORY) {
+                if (!sound_dir(cl, depth + 1)) return 0;
+            } else if (de[i].file_size > (uint32_t)n * spc * 512) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+__attribute__((unused)) static int volume_sound(void) {
+    memset(used, 0, sizeof(used));
+    return claim(2) > 0 && sound_dir(2, 0);
+}
+
+/* ============ Files through the VFS ============ */
+
+static long read_all(const char *path, uint8_t *buf, uint32_t cap) {
+    vfs_file_t *f = vfs_open(path, VFS_O_RDONLY);
+    if (!f) return -1;
+    long got = 0;
+    int64_t r;
+    while ((uint32_t)got < cap && (r = vfs_read(f, buf + got, cap - (uint32_t)got)) > 0) got += (long)r;
+    uint8_t extra;
+    if ((uint32_t)got == cap && vfs_read(f, &extra, 1) > 0) got = -1;
+    vfs_close(f);
+    return got;
+}
+
+__attribute__((unused)) static int write_all(const char *path, const void *data, uint32_t size, uint32_t mode) {
+    vfs_file_t *f = vfs_open(path, VFS_O_WRONLY | VFS_O_CREATE | mode);
+    if (!f) return -1;
+    int ok = size == 0 || vfs_write(f, data, size) == (int64_t)size;
+    vfs_close(f);
+    return ok ? 0 : -1;
+}
+
+__attribute__((unused)) static int is_text(const char *path, const char *text) {
+    uint8_t b[256];
+    long n = read_all(path, b, sizeof(b));
+    return n == (long)strlen(text) && memcmp(b, text, (size_t)n) == 0;
+}
+
+/* ============ Cutting the power ============ */
+
+static uint32_t rng = 12345;
+static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
+
+/* Put on the disk what is there when the power goes after the first @k
+ * operations of @log. @mode 0: exactly those. 1: of the writes after the
+ * last flush, only the last. 2: all but the first. 3 and up: a random part. */
+static void cut(const wlog_t *log, uint32_t k, int mode) {
+    uint32_t safe = 0;
+    for (uint32_t i = 0; i < k; i++) if (log->w[i].sector == FLUSH_MARK) safe = i + 1;
+    for (uint32_t i = 0; i < k; i++) {
+        if (log->w[i].sector == FLUSH_MARK) continue;
+        int keep = i < safe || mode == 0 || (mode == 1 && i == k - 1) || (mode == 2 && i != safe) ||
+                   (mode > 2 && (rnd() & 1));
+        if (keep) disk_put(log->w[i].sector, log->w[i].data);
+    }
+}
+
+#endif /* POWERCUT_DISK_H */
