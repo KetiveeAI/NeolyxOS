@@ -67,9 +67,12 @@ for machine in "${MACHINES[@]}"; do
         sleep 1; waited=$((waited + 1))
     done
     : > "$LOG" || fail "cannot write $LOG"
+    # A fresh copy each time: OVMF started with -bios may save its boot
+    # settings on the disk (NvVars), and the next machine would read them.
+    cp "$IMG" "$WORK/boot.img" || fail "cannot copy the test image"
     # loadtest.efi switches the machine off; the timeout is for a hang
     timeout "$TIMEOUT" qemu-system-x86_64 "${ACCEL[@]}" -bios "$OVMF" -machine "$machine",usb=off \
-        -m 512M -device ahci,id=ahci0 -drive file="$IMG",format=raw,if=none,id=boot \
+        -m 512M -device ahci,id=ahci0 -drive file="$WORK/boot.img",format=raw,if=none,id=boot \
         -device ide-hd,drive=boot,bus=ahci0.0 -display none -monitor none -net none \
         -serial file:"$LOG" -no-reboot
     tr -d '\r' < "$LOG" | grep -aoE '\[(HELLO|LOADTEST)\].*' | sed "s/^/  $machine  /"
