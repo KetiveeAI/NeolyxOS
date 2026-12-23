@@ -33,4 +33,21 @@ int boot_desktop_image_init(uint64_t phys, uint64_t size, uint64_t magic);
  */
 int boot_desktop_image_get(const void **data, uint64_t *size);
 
+/*
+ * How the desktop is started: normally, or as NeolyxOS Rescue
+ * (docs/RECOVERY.md), chosen in the boot menu. It becomes argv[1] of the
+ * desktop process and changes nothing else: this is not boot_guard's
+ * recovery mode, which would allow System Integrity Protection to be
+ * turned off.
+ */
+typedef enum {
+    BOOT_DESKTOP_NORMAL = 0,
+    BOOT_DESKTOP_RESCUE,            /* "--rescue" */
+    BOOT_DESKTOP_RESCUE_BROWSER     /* "--rescue=browser" */
+} boot_desktop_start_t;
+
+void boot_desktop_set_start(boot_desktop_start_t how);
+/* argv[1] for the desktop, or NULL for a normal start. */
+const char *boot_desktop_start_arg(void);
+
 #endif /* NEOLYX_BOOT_IMAGE_H */

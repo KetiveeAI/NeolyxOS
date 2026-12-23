@@ -7,9 +7,9 @@ Zepra is built in its own repository, so another program stands in for it:
 from the app drawer; search for "browser" must then bring its window forward
 and not start a second copy, although the window has another title. After it
 is closed the desktop runs on and search starts it again. On an image
-without /apps/Zepra, search says that it is not available yet. The browser
-entry of the boot menu (F2) runs nothing and returns to the menu, from which
-the desktop starts as usual.
+without /apps/Zepra, search says that it is not available yet. The boot menu
+(F2) follows the keyboard, and the desktop starts from it as usual. (Its
+browser entry is NeolyxOS Rescue: qemu_rescue_test.py.)
 
 Usage: scripts/qemu_browser_app_test.py [--image FILE] [--out DIR]
   --image FILE  image from build_all.sh and rebuild_image.sh (never written)
@@ -33,6 +33,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qemu_install_powercut_test as q  # noqa: E402
 
+BOOT_LOG = "::/EFI/NEOLYX/boot.log"
 MARKER = "::/System/Config/setup_complete.nlc"
 SPAWN = b"[PROC] Spawned 'Zepra'"
 KEY = b"[CXXHELLO] key "
@@ -47,6 +48,13 @@ def mtools_ok(image, path):
         return False
 
 
+def last_log():
+    """A saved log of the last normal start, of the kernel's fixed size"""
+    text = b"NeolyxOS kernel log (desktop started)\n" + b"".join(b"line %d of the last start\n" % i for i in range(1, 200))
+    text += b"\x1b[32mlast normal start 4711\x1b[0m\n"
+    return text + b" " * (65536 - len(text) - 1) + b"\n"
+
+
 def make_image(source, work, name, standin):
     image = os.path.join(work, name)
     shutil.copyfile(source, image)
@@ -56,6 +64,7 @@ def make_image(source, work, name, standin):
     q.run("mcopy", "-o", "-i", image, "-", MARKER, input=b"[setup]\n")
     # An installed system: only then does the kernel offer its boot menu
     q.run("mcopy", "-o", "-i", image, "-", "::/EFI/BOOT/instald.mrk", input=b"installed\n")
+    q.run("mcopy", "-o", "-i", image, "-", BOOT_LOG, input=last_log())
     if standin:
         prog = os.path.join(work, "Zepra")
         q.run("mcopy", "-o", "-i", image, "::/apps/cxxhello", prog)
@@ -124,29 +133,75 @@ def without_browser(vm, out, check):
           "search says it is not available yet")
 
 
-def boot_menu(vm, out, check):
+def open_boot_menu(vm):
     # The kernel looks for F2 for about half a second after this line. (The
     # UEFI loader has an F2 menu of its own before that.)
     vm.wait(b"[BOOT] NeolyxOS detected", 60)
     end = time.time() + 3
     while time.time() < end and b"F2 pressed" not in vm.text():
         vm.key("f2", 0.02)
-    if not check(vm.wait(b"Boot Firmware displayed", 5), "F2 shows the boot menu"):
-        return
+    ok = vm.wait(b"Boot Firmware displayed", 5)
     time.sleep(0.5)
-    vm.cmd("screendump " + os.path.join(out, "menu.ppm"), 0.3)
+    return ok
+
+
+def pick_right(vm, entry, picture=None):
+    """Entry of the boot menu's right-hand list, counted from 0"""
     vm.key("right", 0.4)
-    for _ in range(5):
+    for _ in range(entry):
         vm.key("down", 0.3)
-    vm.key("ret", 1)
-    vm.cmd("screendump " + os.path.join(out, "menu-browser.ppm"), 0.3)
-    check(b"[BOOT] Zepra Browser: an app, opened from the desktop" in vm.text(), "its browser entry runs nothing")
-    vm.key("spc", 0.5)      # leaves the message
-    vm.key("left", 0.3)
+    if picture:
+        vm.cmd("screendump " + picture, 0.3)
+    vm.key("ret", 0.5)
+
+
+def boot_menu(vm, out, check):
+    if not check(open_boot_menu(vm), "F2 shows the boot menu"):
+        return
+    vm.cmd("screendump " + os.path.join(out, "menu.ppm"), 0.3)
+    pick_right(vm, 6)
+    check(b"Sidebar: About" in vm.text(), "it follows every arrow key")
+    vm.key("esc", 0.5)
+    vm.key("left", 0.4)
     vm.key("ret", 0.5)
     check(vm.wait(q.READY, 60), "Boot NeolyxOS starts the desktop")
     search(vm, "browser")
     check(vm.wait(b"[DESKTOP] not available yet: Zepra", 5), "with a working keyboard")
+
+
+def run_all(source, out, scenarios):
+    """Runs every (name, function(vm, out, check), stand-in on the image) on a
+    machine of its own, all at once: nothing here measures time or memory."""
+    os.makedirs(out, exist_ok=True)
+    bad = []
+
+    def run(name, scenario, standin):
+        def check(ok, what):
+            q.log(("ok    " if ok else "FAIL  ") + name + ": " + what)
+            if not ok:
+                bad.append(what)
+            return ok
+        work = tempfile.mkdtemp(prefix="nx-browser-")
+        vm = None
+        try:
+            vm = q.Vm(make_image(source, work, name + ".img", standin), os.path.join(out, name + ".log"), work)
+            scenario(vm, out, check)
+            check(b"[SESSION]" not in vm.text() and b"KERNEL EXCEPTION" not in vm.text() and
+                  b"Process 1 ('desktop') exited" not in vm.text(), "no browser session in the kernel, no crash")
+        except BaseException as e:      # a stopped VM must fail the test, not hide in a thread
+            check(False, "stopped: %r" % e)
+        finally:
+            if vm:
+                vm.kill()
+            shutil.rmtree(work, ignore_errors=True)
+
+    jobs = [threading.Thread(target=run, args=j) for j in scenarios]
+    for j in jobs:
+        j.start()
+    for j in jobs:
+        j.join()
+    q.log("RESULT: " + ("FAIL" if bad else "PASS"))
+    return 1 if bad else 0
 
 
 def main():
@@ -158,38 +213,8 @@ def main():
         q.stop("image not found: " + a.image)
     if not mtools_ok(a.image, "::/apps/cxxhello"):
         q.stop("/apps/cxxhello is not on the image (it needs g++ 15)")
-    os.makedirs(a.out, exist_ok=True)
-    out, bad = os.path.abspath(a.out), []
-
-    def run(name, scenario, standin):
-        def check(ok, what):
-            q.log(("ok    " if ok else "FAIL  ") + name + ": " + what)
-            if not ok:
-                bad.append(what)
-            return ok
-        work = tempfile.mkdtemp(prefix="nx-browser-")
-        vm = None
-        try:
-            vm = q.Vm(make_image(a.image, work, name + ".img", standin), os.path.join(out, name + ".log"), work)
-            scenario(vm, out, check)
-            check(b"[SESSION]" not in vm.text() and b"KERNEL EXCEPTION" not in vm.text(),
-                  "no browser session in the kernel, no crash")
-        except BaseException as e:      # a stopped VM must fail the test, not hide in a thread
-            check(False, "stopped: %r" % e)
-        finally:
-            if vm:
-                vm.kill()
-            shutil.rmtree(work, ignore_errors=True)
-
-    # Three machines at once: nothing here measures time or memory
-    jobs = [threading.Thread(target=run, args=j) for j in (
-        ("with", with_browser, True), ("without", without_browser, False), ("menu", boot_menu, False))]
-    for j in jobs:
-        j.start()
-    for j in jobs:
-        j.join()
-    q.log("RESULT: " + ("FAIL" if bad else "PASS"))
-    return 1 if bad else 0
+    return run_all(a.image, os.path.abspath(a.out), (
+        ("with", with_browser, True), ("without", without_browser, False), ("menu", boot_menu, False)))
 
 
 if __name__ == "__main__":

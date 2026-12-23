@@ -75,7 +75,7 @@ KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_r
        nxfetch_test nxfiles_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
        nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test nxsh_parse_test nxstore_test nxterm_test nxui_cursor_test nxvideo_avi_test
        nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test
-       power_flow_test sched_queue_test settings_check_test sip_test store_model_test store_powercut_test store_view_test virtio_proto_test)
+       power_flow_test rescue_flow_test sched_queue_test settings_check_test sip_test store_model_test store_powercut_test store_view_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -235,6 +235,8 @@ run_test lock_flow_test -- -std=gnu11 -O2 -Wall -Wextra -Idesktop/include -Ilib/
     tests/host/lock_flow_test.c desktop/shell/lock_flow.c desktop/lib/nxaccount.c desktop/lib/nxpassword.c \
     lib/nxcrypto/src/util.c lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/hash.c \
     lib/nxcrypto/src/hmac.c lib/nxcrypto/src/pbkdf2.c
+run_test rescue_flow_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
+    tests/host/rescue_flow_test.c desktop/shell/rescue_flow.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxsec_test.c desktop/lib/nxpolicy.c desktop/lib/nxpassword.c
 run_test app_drawer_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function -ffunction-sections -fdata-sections -Wl,--gc-sections \

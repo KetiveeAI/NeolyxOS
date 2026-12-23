@@ -15,6 +15,7 @@
  */
 
 #include "core/acpi_power.h"
+#include "include/core/boot_image.h"
 #include <stdint.h>
 #include "include/ui/vector_icons_v2.h"
 #include "include/ui/disk_icons.h"
@@ -315,8 +316,8 @@ static const char *menu_sidebar_labels[MENU_SIDEBAR_COUNT] = {
     "UEFI Settings",
     "Terminal",
     "Support/Docs",
-    "Recovery Shell",
-    "Zepra Browser",
+    "NeolyxOS Rescue",
+    "Zepra Browser - Get Help Online",
     "About"
 };
 
@@ -2205,22 +2206,18 @@ void kernel_main(NeolyxBootInfo *boot_info) {
                             break;
                         }
                         
-                        if (selected == 4) { /* Recovery Shell */
+                        /* NeolyxOS Rescue, alone or with the browser: the
+                         * desktop started in its rescue mode, which runs the
+                         * browser as an ordinary program (docs/RECOVERY.md) */
+                        if (selected == 4 || selected == 5) {
+                            serial_puts("[BOOT] Starting NeolyxOS Rescue...\n");
                             fb_clear(COLOR_PURPLE_BG);
-                            nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2, "Recovery Shell not available", 24, COLOR_WHITE, fb_width, fb_height);
-                            wait_key();
-                            draw_boot_manager(selected, in_sidebar);
-                            break;
-                        }
-                        
-                        if (selected == 5) { /* Zepra Browser */
-                            /* The browser is a userspace program that the
-                             * desktop starts; nothing of it runs here. */
-                            serial_puts("[BOOT] Zepra Browser: an app, opened from the desktop\n");
-                            fb_clear(COLOR_PURPLE_BG);
-                            nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 - 20, "Zepra Browser opens from the desktop", 24, COLOR_WHITE, fb_width, fb_height);
-                            nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2 + 20, "Choose Boot NeolyxOS first. Press any key to return...", 20, 0x00808090, fb_width, fb_height);
-                            wait_key();
+                            nxf_draw_centered(framebuffer, fb_pitch, fb_width, fb_height/2, "Starting NeolyxOS Rescue...", 32, COLOR_WHITE, fb_width, fb_height);
+                            boot_desktop_set_start(selected == 5 ? BOOT_DESKTOP_RESCUE_BROWSER : BOOT_DESKTOP_RESCUE);
+                            menu_input_polled(0);
+                            nx_kernel_start();
+                            menu_input_polled(1);   /* only if the kernel came back */
+                            boot_desktop_set_start(BOOT_DESKTOP_NORMAL);
                             draw_boot_manager(selected, in_sidebar);
                             break;
                         }
