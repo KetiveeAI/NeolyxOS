@@ -160,6 +160,41 @@ catalogue lists the app, the package must be signed by the key it names and
 must not be below min_version. These rules hold for every caller and every
 file, also after the lists have expired.
 
+## Downloading
+
+`/bin/store-fetch` (`desktop/apps/Store.app/fetch`) downloads one file for the
+Store. It takes the server's address from the image, never from its caller,
+and trusts only the image's web roots:
+
+```
+store-fetch keys
+store-fetch catalogue
+store-fetch icons   SHA256 SIZE
+store-fetch package SHA256 SIZE NAME-VERSION.nxpkg
+```
+
+Files go to `/Users/Shared/Downloads`: `.store-keys.nxk`,
+`.store-catalogue.nxc`, `.store-icons-<16 hash digits>.bin`, or the package's name (`NAME-2`
+and so on when another file has it). Its output is one line per event:
+`progress DONE TOTAL`, `retry SECONDS`, `done PATH`, `failed WORD`, with WORD
+one of `argument`, `offline`, `certificate`, `server`, `damaged`, `full`,
+`disk`, `stopped`.
+
+- A file with a hash is written to `.store-<16 hash digits>.part`, with a
+  `.note` that holds its start time and final name. It is flushed every 4 MiB,
+  goes on where it was after a cut, a stop or a power cut, and gets its name
+  only after its size and SHA-256 are right as read back from the disk.
+- An answer is refused unless its status, range, length and encoding are
+  exactly what was asked for. Redirects are refused. A server that ignores the
+  range makes it start again. After a wrong answer or wrong bytes it starts
+  again once.
+- Lost connections are tried again after 2, 8 and 30 seconds.
+- A package needs free space for itself, its installed copy and 8 MiB.
+- Its own downloads that nobody touched for 7 days are deleted at the next
+  start; a file that has changed since is left alone.
+
+`fetch_client.h` starts the program and reads its lines.
+
 ## Making the files
 
 ```
