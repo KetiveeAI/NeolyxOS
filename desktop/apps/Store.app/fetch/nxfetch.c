@@ -454,7 +454,9 @@ nxf_result_t nxf_run(const nxf_job_t *job, const nxf_env_t *e, nxh_client *clien
     }
     if (out == NXF_OK) return NXF_OK;
     w->path[0] = '\0';
-    if (!job->hashed || out == NXF_ERR_FULL || out == NXF_ERR_DISK || out == NXF_ERR_DAMAGED) {
+    /* An empty part (the server had no such file) is nothing to go on from */
+    if (!job->hashed || out == NXF_ERR_FULL || out == NXF_ERR_DISK || out == NXF_ERR_DAMAGED ||
+        e->size(e->ctx, part) == 0 || e->size(e->ctx, part) == -1) {
         (void)e->remove(e->ctx, part);
         if (job->hashed) (void)e->remove(e->ctx, note);
     }
