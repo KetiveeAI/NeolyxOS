@@ -17,6 +17,9 @@
 #include "../include/nxglass.h"
 #include "../include/nxicons.h"
 #include "../include/nxpath_relay.h"
+#include "../include/app_remove.h"
+#include "../include/notification_center.h"
+#include "../include/desktop_shell.h"
 #include "nxapp.h"
 #include "nxsign.h"
 #include "nxinstall.h"
@@ -38,7 +41,7 @@ extern void serial_puts(const char *s);
 #define AI_DIR_BATCH   32
 #define AI_FIND_MAX    256         /* entries of /Applications looked at for leftovers */
 
-typedef enum { AI_IDLE = 0, AI_CONFIRM, AI_RESULT } ai_state_t;
+typedef enum { AI_IDLE = 0, AI_CONFIRM, AI_REMOVE, AI_RESULT } ai_state_t;
 
 static struct {
     ai_state_t state;
@@ -61,6 +64,7 @@ static struct {
 static uint8_t g_ai_scratch[NXINSTALL_MANIFEST_READ_MAX];
 
 static const char *const k_confirm_buttons[] = { "Cancel", "Install" };
+static const char *const k_remove_buttons[] = { "Cancel", "Remove" };
 static const char *const k_result_buttons[] = { "OK" };
 #define AI_BTN_CANCEL  0
 #define AI_BTN_INSTALL 1
@@ -303,6 +307,11 @@ void app_install_recover(void) {
     }
 }
 
+void app_install_tidy_permissions(void) {
+    if (app_permissions_tidy(APP_INSTALL_ROOT, &k_fs) != 0)
+        ai_log("warning: the permissions of a removed app could not be cleared; the next start tries again");
+}
+
 /* ============ Trusted keys ============ */
 
 /* Load /System/Library/Keys/packages/<name>.pub (read-only under SIP) */
@@ -481,6 +490,11 @@ int app_install_request(const char *path, const char *requester) {
 static void ai_do_install(void) {
     nxinstall_result_t res;
     char err[NXAPP_ERROR_MAX];
+    if (app_permissions_ready(APP_INSTALL_ROOT, g_ai.manifest.name, &k_fs) != 0) {
+        ai_log2("not installed, the permissions of an earlier app could not be cleared: ", g_ai.manifest.bundle_id);
+        ai_show_result("Install Failed", "Nothing was changed. The disk could not clear the permissions of an app that was removed.");
+        return;
+    }
     nxinstall_status_t st = nxinstall_package_with(g_ai.buf, g_ai.len, APP_INSTALL_ROOT, g_ai.keys,
                                                    g_ai.key_count, &k_policy, &k_fs, g_ai_scratch, &res, err);
     char msg[AI_TEXT_MAX];
@@ -501,7 +515,89 @@ static void ai_do_install(void) {
     }
 }
 
+/* ============ Removing ============ */
+
+/* Read <APP_INSTALL_ROOT>/<folder>/manifest.npa. 0 or -1 */
+static int ai_installed_manifest(const char *bundle, nxmanifest_t *m) {
+    char path[NXRELAY_PATH_MAX];
+    path[0] = '\0';
+    ai_cat(path, (int)sizeof(path), bundle);
+    ai_cat(path, (int)sizeof(path), "/" NXPKG_MANIFEST_NAME);
+    if (ai_len(path) >= (int)sizeof(path) - 1) return -1;
+    long n = fs_read(0, path, g_ai_scratch, sizeof(g_ai_scratch));
+    return n > 0 && nxmanifest_parse((const char *)g_ai_scratch, (size_t)n, m, 0) == NXMANIFEST_OK ? 0 : -1;
+}
+
+int app_remove_request(const char *bundle) {
+    if (g_ai.state != AI_IDLE) return AI_ERR_BUSY;
+    static const char root[] = APP_INSTALL_ROOT "/";
+    if (!bundle) return AI_ERR_INVAL;
+    for (int i = 0; root[i]; i++) if (bundle[i] != root[i]) return AI_ERR_INVAL;
+    if (ai_installed_manifest(bundle, &g_ai.manifest) != 0) {
+        ai_log2("cannot remove, no valid manifest: ", bundle);
+        ai_show_result("Cannot Remove", "The app's description cannot be read. Restart NeolyxOS and try again.");
+        return AI_ERR_NOENT;
+    }
+    if (desktop_app_runs_under(bundle)) {
+        char msg[AI_TEXT_MAX];
+        ai_copy(msg, (int)sizeof(msg), g_ai.manifest.name);
+        ai_cat(msg, (int)sizeof(msg), " is open. Close it, then remove it.");
+        ai_show_result("Cannot Remove", msg);
+        return AI_ERR_BUSY;
+    }
+    ai_copy(g_ai.source, (int)sizeof(g_ai.source), bundle);
+    app_remove_title(g_ai.title, (int)sizeof(g_ai.title), &g_ai.manifest);
+    app_remove_describe(g_ai.message, (int)sizeof(g_ai.message), &g_ai.manifest,
+                        nxstore_withdrawn(store_state(), g_ai.manifest.bundle_id, g_ai.manifest.version));
+    g_ai.state = AI_REMOVE;
+    g_ai.hovered = -1;
+    g_ai.pressed = -1;
+    ai_log2("waiting for the user to confirm the removal of ", g_ai.manifest.bundle_id);
+    return 0;
+}
+
+static void ai_do_remove(void) {
+    char err[NXAPP_ERROR_MAX], msg[AI_TEXT_MAX];
+    if (desktop_app_runs_under(g_ai.source)) {
+        ai_show_result("Cannot Remove", "The app was opened again. Close it, then remove it.");
+        return;
+    }
+    int changed = 0;
+    nxinstall_status_t st = app_remove_run(APP_INSTALL_ROOT, g_ai.manifest.name, g_ai.manifest.bundle_id, &k_fs,
+                                           g_ai_scratch, &changed, err);
+    app_drawer_scan_apps();
+    if (st == NXINSTALL_OK) {
+        ai_copy(msg, (int)sizeof(msg), g_ai.manifest.name);
+        ai_cat(msg, (int)sizeof(msg), " was removed.");
+        ai_show_result("App Removed", msg);
+        return;
+    }
+    ai_copy(msg, (int)sizeof(msg), changed ? "The disk reported an error. Restart NeolyxOS to repair the app. "
+                                           : "The app is still installed. ");
+    ai_cat(msg, (int)sizeof(msg), err[0] ? err : nxinstall_strerror(st));
+    ai_show_result("Remove Failed", msg);
+}
+
+void app_install_warn_withdrawn(void) {
+    static nxmanifest_t m;
+    if (nxstore_status(store_state(), nx_rtc_unix()) <= NXSTORE_NO_KEYS) return;
+    for (uint32_t i = 0; i < AI_FIND_MAX; i++) {
+        char name[NXINSTALL_NAME_MAX + 8], path[NXRELAY_PATH_MAX], text[160];
+        if (fs_find(0, APP_INSTALL_ROOT, "", i, name, sizeof(name)) != 1) return;
+        if (name[0] == '.' || !ai_ends_with_ci(name, ".app")) continue;
+        ai_copy(path, (int)sizeof(path), APP_INSTALL_ROOT "/");
+        ai_cat(path, (int)sizeof(path), name);
+        if (ai_installed_manifest(path, &m) != 0 || !nxstore_withdrawn(store_state(), m.bundle_id, m.version)) continue;
+        ai_log2("installed, but withdrawn by the store: ", m.bundle_id);
+        ai_copy(text, (int)sizeof(text), "The store withdrew version ");
+        ai_cat(text, (int)sizeof(text), m.version);
+        ai_cat(text, (int)sizeof(text), ". To remove it, right-click it in the app drawer.");
+        notification_push(m.name, "App withdrawn", text, 0xFFFF9F0A);
+    }
+}
+
 static void ai_cancel(void) {
+    if (g_ai.state == AI_REMOVE) ai_log2("removal cancelled by the user: ", g_ai.manifest.bundle_id);
     if (g_ai.state == AI_CONFIRM) ai_log2("cancelled by the user: ", g_ai.manifest.bundle_id);
     ai_free();
     g_ai.state = AI_IDLE;
@@ -522,6 +618,9 @@ void app_install_render(nxc_canvas_t *c) {
     if (g_ai.state == AI_CONFIRM) {
         (void)nxglass_dialog(c, g_ai_rect, NXSYM_SHIELD, g_ai.title, g_ai.message, k_confirm_buttons, 2,
                              AI_BTN_CANCEL, g_ai.hovered, g_ai.pressed);
+    } else if (g_ai.state == AI_REMOVE) {
+        (void)nxglass_dialog(c, g_ai_rect, NXSYM_INFO, g_ai.title, g_ai.message, k_remove_buttons, 2,
+                             AI_BTN_CANCEL, g_ai.hovered, g_ai.pressed);
     } else {
         (void)nxglass_dialog(c, g_ai_rect, NXSYM_INFO, g_ai.title, g_ai.message, k_result_buttons, 1,
                              0, g_ai.hovered, g_ai.pressed);
@@ -531,8 +630,9 @@ void app_install_render(nxc_canvas_t *c) {
 int app_install_handle_mouse(int32_t x, int32_t y, uint8_t buttons, uint8_t prev_buttons) {
     if (g_ai.state == AI_IDLE) return 0;
     if (g_ai_screen_w == 0) return 1;          /* not drawn yet: nothing to click */
-    const char *const *b = g_ai.state == AI_CONFIRM ? k_confirm_buttons : k_result_buttons;
-    int count = g_ai.state == AI_CONFIRM ? 2 : 1;
+    const char *const *b = g_ai.state == AI_CONFIRM ? k_confirm_buttons
+                         : g_ai.state == AI_REMOVE ? k_remove_buttons : k_result_buttons;
+    int count = g_ai.state == AI_RESULT ? 1 : 2;
     int at = nxglass_dialog_button_at(g_ai_rect, b, count, x, y);
     g_ai.hovered = at;
     int down = (buttons & 1) != 0, was_down = (prev_buttons & 1) != 0;
@@ -545,7 +645,8 @@ int app_install_handle_mouse(int32_t x, int32_t y, uint8_t buttons, uint8_t prev
                 g_ai.state = AI_IDLE;
             } else if (clicked == AI_BTN_INSTALL) {
                 ai_log2("confirmed by the user: ", g_ai.manifest.bundle_id);
-                ai_do_install();
+                if (g_ai.state == AI_REMOVE) ai_do_remove();
+                else ai_do_install();
             } else {
                 ai_cancel();
             }
@@ -557,7 +658,7 @@ int app_install_handle_mouse(int32_t x, int32_t y, uint8_t buttons, uint8_t prev
 int app_install_handle_key(uint8_t scancode, uint8_t pressed) {
     if (g_ai.state == AI_IDLE) return 0;
     if (!pressed) return 1;
-    /* Esc (0x01) and Enter (0x1C) never install: Install needs a click */
+    /* Esc (0x01) and Enter (0x1C) never install or remove: that needs a click */
     if (scancode == 0x01 || scancode == 0x1C) {
         if (g_ai.state == AI_RESULT) g_ai.state = AI_IDLE;
         else ai_cancel();

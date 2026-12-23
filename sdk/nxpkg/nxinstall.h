@@ -77,7 +77,8 @@ typedef enum {
     NXINSTALL_ERR_CONFLICT,   /* another app (other bundle_id) has that name */
     NXINSTALL_ERR_IO,         /* a file system call failed */
     NXINSTALL_ERR_OLDER,      /* a newer version of the app is installed */
-    NXINSTALL_ERR_POLICY      /* the caller's policy refused the package */
+    NXINSTALL_ERR_POLICY,     /* the caller's policy refused the package */
+    NXINSTALL_ERR_MISSING     /* the app to remove is not installed */
 } nxinstall_status_t;
 
 /* What a path is, as fs->kind reports it */
@@ -196,9 +197,35 @@ nxinstall_status_t nxinstall_check_installed(const char *root, const nxmanifest_
                                              nxmanifest_t *installed, int *replacing, char *error);
 
 /**
+ * nxinstall_is_gone - Whether <root>/<folder> ("Name.app") is not installed
+ * and no interrupted update can bring it back.
+ * Returns 1 = gone, 0 = there or coming back, -1 = cannot tell.
+ */
+int nxinstall_is_gone(const char *root, const char *folder, const nxinstall_fs_t *fs);
+
+/**
+ * nxinstall_remove - Remove an installed app.
+ * @name:      its manifest name (the folder is <root>/<name>.app)
+ * @bundle_id: must match the installed manifest, so that what goes is what
+ *             the user was asked about
+ * @changed:   receives 1 when the app is no longer usable, also when the
+ *             function then failed
+ * The rest as for nxinstall_package. The folder is renamed to
+ * <root>/.removing-<name>.app and the volume flushed; from then on the app is
+ * gone. A power cut leaves the whole app or none; nxinstall_recover deletes
+ * what is left of the folder. A previous copy an install could not delete
+ * goes first, or the next start would bring it back.
+ * Returns NXINSTALL_OK (left files are a logged warning), NXINSTALL_ERR_ARG,
+ * NXINSTALL_ERR_NAME, NXINSTALL_ERR_MISSING, NXINSTALL_ERR_CONFLICT (another
+ * app, or no valid manifest) or NXINSTALL_ERR_IO.
+ */
+nxinstall_status_t nxinstall_remove(const char *root, const char *name, const char *bundle_id,
+                                    const nxinstall_fs_t *fs, uint8_t *scratch, int *changed, char *error);
+
+/**
  * nxinstall_recover - Repair what interrupted installs left in @root: the
  * previous copy is put back when the app itself is missing, and staging
- * folders and spare copies are removed. Call it once at start, before
+ * folders, spare copies and half removed apps are removed. Call it once at start, before
  * anything lists or runs the apps in @root. Every step is logged.
  * @root, @fs, @scratch: as for nxinstall_package
  * @repaired: optional, number of apps repaired

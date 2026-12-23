@@ -3675,6 +3675,18 @@ const char *desktop_app_id_for_pid(uint32_t pid) {
     return e ? e->path : 0;
 }
 
+int desktop_app_runs_under(const char *folder) {
+    uint64_t now = nx_gettime();
+    for (int k = 0; folder && k < STARTED_SLOTS; k++) {
+        const started_proc_t *e = &g_started[k];
+        if (!started_valid(e, now)) continue;
+        int n = 0;
+        while (folder[n] && e->path[n] == folder[n]) n++;
+        if (n > 0 && !folder[n] && e->path[n] == '/') return 1;
+    }
+    return 0;
+}
+
 /*
  * Tell the app policy store (nxpolicy.h) which apps exist, then load the
  * stored policy. Shell views are system views (they run inside the desktop
@@ -3707,6 +3719,7 @@ static void desktop_policy_init(void) {
         }
     }
     (void)nxpolicy_load();
+    app_install_tidy_permissions();
 
     /* Password rules (System Settings > Passwords), "passwords" section of
      * the user config. Out-of-range values keep the built-in defaults. */
@@ -4283,6 +4296,7 @@ int desktop_init(uint64_t fb_addr, uint32_t width, uint32_t height, uint32_t pit
     (void)nxbus_desktop_init();
     /* Settings asks the desktop to apply and save changes over that bus */
     (void)settings_service_init();
+    app_install_warn_withdrawn();
     
     nx_debug_print("[DESKTOP] All init done! Starting main loop...\n");
     

@@ -257,6 +257,11 @@ int desktop_app_started_pid(const char *name, uint32_t pid);
  * path ("/apps/Calculator"), or NULL when the shell did not start pid. The
  * window server uses it; a window title is never trusted for this. */
 const char *desktop_app_id_for_pid(uint32_t pid);
+
+/* 1 while a program under @folder (no trailing '/') that the shell started
+ * is known to run: it holds a window or a bus connection, or was started
+ * within the last 15 seconds. */
+int desktop_app_runs_under(const char *folder);
 /* A connection from pid opened / closed (window server, message bus). An
  * app's id is trusted only while it holds a connection, or for a short
  * time after the shell started it; see desktop_shell.c. */

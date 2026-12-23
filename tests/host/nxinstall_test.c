@@ -798,6 +798,77 @@ static void test_downgrade(void) {
     fs_reset();
 }
 
+static nxinstall_status_t removal(const char *name, const char *id, int *changed, char *err) {
+    fs_reset();
+    return nxinstall_remove(root, name, id, &FS, scratch, changed, err);
+}
+
+static void test_remove(void) {
+    nxinstall_result_t r;
+    char err[NXAPP_ERROR_MAX];
+    int changed = 9;
+    make_prog(prog, 2, 62, 0);
+    build_version("Goner", "1.0.0", "com.example.goner");
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_OK, "installs");
+    uint32_t before = 0, bad = 0;
+    (void)recover(NULL, &before);               /* test_recover leaves a damaged app here */
+    int others = folder_entries() - 1;
+
+    CHECK(removal("Goner", "com.example.other", &changed, err) == NXINSTALL_ERR_CONFLICT && !changed && fsc.ops == 0, "another bundle id is refused");
+    CHECK(removal("Nobody", "com.example.goner", &changed, err) == NXINSTALL_ERR_MISSING && !changed, "not installed");
+    CHECK(removal("../Library", "x", &changed, err) == NXINSTALL_ERR_NAME && removal("", "x", &changed, err) == NXINSTALL_ERR_NAME &&
+          removal(".staging-Goner", "x", &changed, err) == NXINSTALL_ERR_NAME && removal(NULL, "x", &changed, err) == NXINSTALL_ERR_NAME, "bad names");
+    CHECK(removal("Goner", NULL, &changed, err) == NXINSTALL_ERR_ARG && nxinstall_remove(root, "Goner", "x", &FS, scratch, NULL, err) == NXINSTALL_ERR_ARG &&
+          nxinstall_remove("relative", "Goner", "x", &FS, scratch, &changed, err) == NXINSTALL_ERR_ARG &&
+          nxinstall_remove(root, "Goner", "x", NULL, scratch, &changed, err) == NXINSTALL_ERR_ARG, "bad arguments");
+    make_folder("NoManifest.app");
+    CHECK(removal("NoManifest", "x", &changed, err) == NXINSTALL_ERR_CONFLICT && path_kind("NoManifest.app") == NXINSTALL_KIND_DIR, "not one of ours");
+
+    CHECK(removal("Goner", "com.example.goner", &changed, err) == NXINSTALL_OK && changed == 1 && !err[0], "removed");
+    CHECK(path_kind("Goner.app") == NXINSTALL_KIND_NONE && folder_entries() == others + 1, "nothing of it is left");
+    CHECK(strstr(fsc.last_log, "removed") && strstr(fsc.last_log, "1.0.0"), "logged");
+
+    /* A previous copy an update could not delete must not come back */
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_OK, "installs again");
+    make_folder(".previous-Goner.app");
+    put_text(".previous-Goner.app/manifest.npa", manifest_text);
+    CHECK(removal("Goner", "com.example.goner", &changed, err) == NXINSTALL_OK, "removed with a spare copy");
+    (void)recover(NULL, &bad);
+    CHECK(bad == before && path_kind("Goner.app") == NXINSTALL_KIND_NONE &&
+          path_kind(".previous-Goner.app") == NXINSTALL_KIND_NONE, "the next start does not bring it back");
+
+    /* Not saved is not removed: the app goes back under its name */
+    fs_reset();
+    CHECK(install(&r, err) == NXINSTALL_OK, "installs again");
+    fs_reset();
+    fsc.fail_flush_at = 1;
+    CHECK(nxinstall_remove(root, "Goner", "com.example.goner", &FS, scratch, &changed, err) == NXINSTALL_ERR_IO && !changed &&
+          strstr(err, "could not save") && path_kind("Goner.app") == NXINSTALL_KIND_DIR, "an unsaved removal is undone and reported");
+
+    /* Every step fails, once or for good */
+    for (int n = 1; n < 30; n++) {
+        for (int forever = 0; forever < 2; forever++) {
+            fs_reset();
+            CHECK(install(&r, err) == NXINSTALL_OK, "installs");
+            fs_reset();
+            fsc.fail_op_at = n;
+            fsc.fail_ops = forever ? 1000 : 1;
+            nxinstall_status_t s = nxinstall_remove(root, "Goner", "com.example.goner", &FS, scratch, &changed, err);
+            int k = path_kind("Goner.app");
+            CHECK(s == NXINSTALL_OK ? k == NXINSTALL_KIND_NONE && changed : err[0] && (changed || k == NXINSTALL_KIND_DIR), "a failing disk: says what is");
+            fs_reset();
+            (void)recover(NULL, &bad);
+            CHECK(bad == before && path_kind(".removing-Goner.app") == NXINSTALL_KIND_NONE, "a failing disk: the next start tidies up");
+            if (s == NXINSTALL_OK) CHECK(path_kind("Goner.app") == NXINSTALL_KIND_NONE, "a failing disk: stays removed");
+        }
+    }
+    fs_reset();
+    cb_remove_tree(NULL, (snprintf(err, sizeof(err), "%s/NoManifest.app", root), err));
+    (void)removal("Goner", "com.example.goner", &changed, err);
+}
+
 static void test_names_and_args(void) {
     CHECK(nxinstall_name_ok("Calculator"), "plain name ok");
     CHECK(nxinstall_name_ok("Archive Pie"), "space inside ok");
@@ -943,6 +1014,7 @@ int main(void) {
     test_recover();
     test_versions();
     test_downgrade();
+    test_remove();
     test_names_and_args();
     test_signatures();
 
