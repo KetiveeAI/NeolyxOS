@@ -152,11 +152,10 @@ def open_boot_menu(vm):
     return ok
 
 
-def pick_right(vm, entry, picture=None):
-    """Entry of the boot menu's right-hand list, counted from 0"""
-    vm.key("right", 0.4)
+def pick(vm, entry, picture=None):
+    """An icon of the boot menu: 0 NeolyxOS, 1 Rescue, 2 Zepra, 3 Options"""
     for _ in range(entry):
-        vm.key("down", 0.3)
+        vm.key("right", 0.2)
     if picture:
         vm.cmd("screendump " + picture, 0.3)
     vm.key("ret", 0.5)
@@ -166,12 +165,14 @@ def boot_menu(vm, out, check):
     if not check(open_boot_menu(vm), "F2 shows the boot menu"):
         return
     vm.cmd("screendump " + os.path.join(out, "menu.ppm"), 0.3)
-    pick_right(vm, 5)
-    check(b"Sidebar: About" in vm.text(), "it follows every arrow key")
-    vm.key("esc", 0.5)
-    vm.key("left", 0.4)
+    pick(vm, 3)
+    for key in ("down", "down", "ret"):
+        vm.key(key, 0.2)
+    check(b"[MENU] Options" in vm.text() and b"[MENU] Help" in vm.text(), "it follows every arrow key")
+    vm.key("esc", 0.3)
+    vm.key("esc", 0.3)
     vm.key("ret", 0.5)
-    check(vm.wait(q.READY, 60), "Boot NeolyxOS starts the desktop")
+    check(vm.wait(q.READY, 60), "NeolyxOS starts the desktop")
     search(vm, "browser")
     check(vm.wait(b"[DESKTOP] not available yet: Zepra", 5), "with a working keyboard")
 

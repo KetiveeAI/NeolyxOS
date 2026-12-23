@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qemu_install_powercut_test as q  # noqa: E402
 import qemu_browser_app_test as b  # noqa: E402
 
-RESCUE, BROWSER = 3, 4              # entries of the boot menu's right-hand list
+RESCUE, BROWSER = 1, 2              # icons of the boot menu
 WINDOW = b"[CXXHELLO] first frame on screen"
 ENDED = b"[RESCUE] the browser ended"
 UP = b"[RESCUE] network connection is up"
@@ -54,7 +54,7 @@ def count_is(vm, what, n, seconds=5):
 def enter(vm, entry, check, out, name):
     if not check(b.open_boot_menu(vm), "F2 shows the boot menu"):
         return False
-    b.pick_right(vm, entry, os.path.join(out, name + "-menu.ppm"))
+    b.pick(vm, entry, os.path.join(out, name + "-menu.ppm"))
     return check(vm.wait(b"[RESCUE] NeolyxOS Rescue", 30) and vm.wait(q.READY, 60), "the entry starts Rescue")
 
 

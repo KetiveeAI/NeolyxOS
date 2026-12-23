@@ -239,6 +239,7 @@ obj-y += nucleus_write.o
 obj-y += video.o
 obj-y += console.o
 obj-y += splash.o
+obj-y += boot_menu.o
 obj-y += bootlog.o
 obj-y += fbuffer.o
 obj-y += nxgfx_accel.o
@@ -263,7 +264,7 @@ kernel.bin: kernel.elf
 	objcopy -O binary kernel.elf kernel.bin
 
 # Boot Firmware (provides kernel_main entry point with boot menu UI)
-boot_firmware.o: boot_firmware.c include/core/boot_image.h include/ui/disk_icons.h include/video/splash.h
+boot_firmware.o: boot_firmware.c include/core/boot_image.h include/ui/disk_icons.h include/video/splash.h include/video/boot_menu.h
 	$(CC) $(CFLAGS) -c boot_firmware.c -o boot_firmware.o
 
 # Core kernel rules
@@ -541,6 +542,9 @@ video.o: src/video/video.c include/video/video.h
 
 console.o: src/video/console.c src/video/font.h include/video/console.h
 	$(CC) $(CFLAGS) -c src/video/console.c -o console.o
+
+boot_menu.o: src/video/boot_menu.c src/video/boot_menu_assets.h include/video/boot_menu.h
+	$(CC) $(CFLAGS) -c src/video/boot_menu.c -o boot_menu.o
 
 splash.o: src/video/splash.c src/video/splash_assets.h include/video/splash.h
 	$(CC) $(CFLAGS) -c src/video/splash.c -o splash.o
