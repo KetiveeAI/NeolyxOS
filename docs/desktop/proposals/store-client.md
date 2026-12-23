@@ -1,10 +1,11 @@
 # Proposal: store client
 
 Stream: S7 (signed packages and app store).
-Status: proposal, 2026-12-22. It needs the owner's approval because it adds
-file formats, a trust chain, two NXBus verbs and a public server. No client
-code exists, and no server was set up or contacted. The decisions are listed
-in section 11.
+Status: **approved by the owner on 2026-12-23**, with the recommendation on
+all 10 decisions in section 11. Being built in the order of section 12;
+progress is in the S7 row of `docs/beta/workstreams.md`. No server was set up
+or contacted; the public server and the real root and catalogue keys are the
+owner's to create.
 
 ## 1. Goal
 
@@ -32,7 +33,7 @@ payments, accounts, ratings and third-party developers, which are left out.
 | Installs survive a power cut | PR #98 |
 | `lib/nxhttp`: HTTPS over TLS 1.3, size and time limits, request headers | Works |
 | Root certificates on the image (D5) | PR #95 |
-| Version check: an older signed package cannot replace a newer one | **Missing.** The engine accepts any version |
+| Version check: an older signed package cannot replace a newer one | Step 1 of section 12 |
 | Key rotation and revocation | **Missing.** Trust is the `.pub` files on the image |
 | Uninstall | **Missing** |
 
@@ -331,7 +332,9 @@ the EU, India and the USA should be checked by someone qualified.
 
 ## 11. Decisions for the owner
 
-| # | Question | Recommendation |
+All 10 were decided on 2026-12-23 as recommended.
+
+| # | Question | Decision |
 | --- | --- | --- |
 | 1 | Accept the signed key list and catalogue formats (sections 3 and 5)? | Yes |
 | 2 | How long are lists valid? | Catalogue 14 days, signed weekly; key list 90 days. Someone or a job must sign every week, or the Store stops offering installs |

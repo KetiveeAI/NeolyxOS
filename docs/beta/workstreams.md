@@ -26,7 +26,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | S4 | nxlibc, the NeolyxOS C library | In progress | #61, #67, #86, #94 | | malloc serves blocks of 256 KB or more from mmap (#86), so programs are no longer capped at the 64 MB brk heap |
 | S5 | Shell, commands and Terminal | In progress | #88, #102 | | `/bin/nxsh` runs in each Terminal tab on a PTY, with file commands (`ls cat cp mv rm mkdir rmdir`), line editing and session history; files of 1 MB can be written and copied without freezing the desktop; next: tab completion and wildcards |
 | S6 | Crypto, TLS 1.3 and HTTP | In progress | #52, #54, #56, #57, #62, #64, #65, #66, #79, #93 (`lib/nxhttp`), #95 (root certificates on the image) | | Update channel for the shipped roots; revocation checks |
-| S7 | Signed packages and app store | In progress | #78, #89, #98 (installs survive a power cut), #99 (store proposal, not approved) | | Store client: 10 owner decisions in `docs/desktop/proposals/store-client.md`, then the code |
+| S7 | Signed packages and app store | In progress | #78, #89, #98 (installs survive a power cut), #99 (store proposal) | | Store client: the owner approved all 10 decisions in `docs/desktop/proposals/store-client.md` on 2026-12-23. Built in the order of its section 12, one pull request per step; step 1 (an older version is refused, the dialog shows what an update changes) is up for review |
 | S8 | USB input and storage | Paused | | | Owner decision was due around 2026-12-01; none is recorded in the repository (checked again 2026-12-22) |
 | S9 | Platform and boot | In progress | #50, #63, #87, #90, #106 | | Build D7 (RAM above 4 GB, Option A) and D8 (loader without gnu-efi), both approved by the owner 2026-12-22. Files no longer share disk space after a power cut (ops #608, #115). Also open: the committed `boot/BOOTX64.EFI` is older than `boot/main.c` (ops #30) |
 | S10 | Release, CI and integration | In progress | #51, #59, #60, #66, #85, #104 | | Low-end and normal regression both pass on c358312 (`report/2026-12-22-regression-c358312.md`); next: the freeze on 2027-01-31, then the RC1 image and release notes (`docs/beta/rc1-checklist.md`) |
@@ -40,7 +40,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | mmap, fstat, dup, pipe, spawn with argv/envp/fds | S3 | In progress: all calls are registered (#58, #86, #88, #100); `exec` environment and `obj.wait` on fds left |
 | Userspace shell in Terminal (PTY) | S3, S5 | Done (#88); file commands, line editing and history (#102) |
 | HTTPS (crypto, TLS 1.3, HTTP client) | S6 | In progress: TLS 1.3 client and HTTP/1.1 client `lib/nxhttp` merged (#93); the Mozilla root list ships on the image (#95, `config/root-store/`); no revocation checks |
-| Signed packages, real store client, Store app | S7 | In progress: signed packages, installing and Installer (#89), power-cut safety (#98) merged; no store client or Store app, the proposal (#99) waits for the owner |
+| Signed packages, real store client, Store app | S7 | In progress: signed packages, installing and Installer (#89), power-cut safety (#98) merged; the store client and Store app are being built (#99 approved 2026-12-23) |
 | Apps outside the desktop process (Files, Settings, Text Editor, Calculator, Task Manager) | S2 | In progress (Calculator, Files, Text Editor, Task Manager; Settings left) |
 | Only the window server may touch the screen and global input | S1 | Done (#96, #101): framebuffer mapped for the kernel only, `fb.*`, `cursor.*`, `input.*` and `nxgame.*` refused for apps; `sectest` passes in QEMU on c358312 with GOP; on virtio-gpu it was last run before the merge with #103 |
 | CI on every PR and a QEMU boot smoke test | S10 | Done (#60); flaky wintest crash check rewritten in #85 (ops #29) |
@@ -89,8 +89,8 @@ The beta waits for:
 USB (S8) is not in this beta. Cursor shapes and the text clipboard, approved
 for the beta on 2026-12-22, go in only if they are merged by the freeze.
 
-The owner approved the D7 and D8 designs later on 2026-12-22. The store's
-10 decisions (#99) still need the owner's answers before that work can start.
+The owner approved the D7 and D8 designs later on 2026-12-22, and all 10 store
+decisions (#99) on 2026-12-23.
 
 The freeze date is a planning target, not a forecast: nobody has estimated the
 remaining work. The steps after it keep the owner's own spacing: freeze to RC1

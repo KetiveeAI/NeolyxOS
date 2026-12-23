@@ -15,8 +15,11 @@
  *      against the trusted keys in /System/Library/Keys/packages
  *      (nxsign_verify); a package that fails is refused, logged and the
  *      user is told why;
- *   3. shows a dialog with the app, version, signer, source file, the app
- *      that asked and the permissions it declares. Only the user's own
+ *      an older version than the installed one is refused as well
+ *      (nxinstall_check_installed), without an override;
+ *   3. shows a dialog with the app, its version (for an update, the installed
+ *      one too), the signer, the permissions it declares, for an update the
+ *      added ones first, and the app that asked (app_install_text.h). Only the user's own
  *      click on Install (real input reaches the desktop, never an app)
  *      continues; Cancel, Esc and Enter cancel;
  *   4. installs with the shared engine (nxinstall_package) into
