@@ -17,6 +17,10 @@
 /* How long "--rescue=browser" waits for a network connection */
 #define RF_BROWSER_WAIT_MS 20000u
 
+/* Typed before anything is erased; there is no password to ask for */
+#define RF_ERASE_WORD "ERASE"
+#define RF_TYPED_MAX  8
+
 typedef enum { RF_OFF = 0, RF_SHELL, RF_BROWSER } rf_mode_t;
 
 typedef enum {
@@ -24,17 +28,20 @@ typedef enum {
     RF_ITEM_LOG,
     RF_ITEM_RESTART,
     RF_ITEM_SHUTDOWN,
+    RF_ITEM_ERASE,
     RF_ITEM_COUNT
 } rf_item_t;
 
-typedef enum { RF_PAGE_MENU = 0, RF_PAGE_LOG } rf_page_t;
+typedef enum { RF_PAGE_MENU = 0, RF_PAGE_LOG, RF_PAGE_ERASE, RF_PAGE_ERASING, RF_PAGE_ERASED } rf_page_t;
 
 typedef enum {
     RF_DO_NOTHING = 0,
     RF_DO_BROWSER,          /* start the browser, or bring its window up */
     RF_DO_LOG,              /* load the log, page is RF_PAGE_LOG now */
     RF_DO_RESTART,
-    RF_DO_SHUTDOWN
+    RF_DO_SHUTDOWN,
+    RF_DO_ERASE,            /* the word was typed: start, page is RF_PAGE_ERASING */
+    RF_DO_RESTART_NOW       /* after erasing: nothing to ask about */
 } rf_action_t;
 
 typedef struct {
@@ -46,6 +53,8 @@ typedef struct {
     int       running;      /* the browser runs */
     int       waiting;      /* 1: start the browser when it can be */
     uint64_t  wait_until;
+    char      typed[RF_TYPED_MAX + 1];  /* capital letters */
+    int       erase_ok;     /* on RF_PAGE_ERASED: it ended without an error */
 } rf_t;
 
 /* Mode from the desktop's arguments. Only argv[1] counts; anything unknown
@@ -67,7 +76,15 @@ const char *rf_detail(const rf_t *f, int item);
 void rf_move(rf_t *f, int by);
 /* The item was chosen (Enter, click). Ends the wait for the browser. */
 rf_action_t rf_choose(rf_t *f, int item);
-/* Esc or Back: 1 when a page was left for the menu. */
+/* Erase page: a typed character (letters count, 8 is Backspace). */
+void rf_type(rf_t *f, char c);
+int  rf_erase_ready(const rf_t *f);     /* the word is there */
+/* Its button, or Enter: RF_DO_ERASE only with the word and no browser open;
+ * on the last page RF_DO_RESTART_NOW, or back to the word after an error. */
+rf_action_t rf_go(rf_t *f);
+void rf_erase_ended(rf_t *f, int ok);
+/* Esc or Back: 1 when a page was left for the menu. Not while erasing, and
+ * not after it. */
 int  rf_back(rf_t *f);
 
 #endif /* RESCUE_FLOW_H */

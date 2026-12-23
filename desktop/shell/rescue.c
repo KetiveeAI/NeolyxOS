@@ -3,7 +3,8 @@
  *
  * What is offered, and why something is not, is rescue_flow.c. This file
  * looks at the system once a second (network, browser process), draws the
- * menu and the log page, and does what was chosen. docs/RECOVERY.md.
+ * menu, the log page and the pages of Erase and Start Over (erase.c), and
+ * does what was chosen. docs/RECOVERY.md.
  *
  * Copyright (c) 2025-2026 KetiveeAI
  */
@@ -11,6 +12,7 @@
 #include "../include/rescue.h"
 #include "../include/rescue_flow.h"
 #include "../include/desktop_shell.h"
+#include "../include/erase_fs.h"
 #include "../include/network_indicator.h"
 #include "../include/nxglass.h"
 #include "../include/nxicons.h"
@@ -28,16 +30,22 @@ extern void serial_puts(const char *s);
 #define LOOK_MS    1000u
 
 #define CARD_W 620.0f
-#define CARD_H 432.0f
+#define CARD_H 500.0f
 #define ITEM_H 62.0f
 
 static rf_t     g_f;
 static uint64_t g_next_look;
 static int      g_installed;
-static int      g_hover = -1;               /* item, or RF_ITEM_COUNT for Back */
+#define HIT_BACK RF_ITEM_COUNT
+#define HIT_GO   (RF_ITEM_COUNT + 1)
+#define ERASE_WORK_MS 12u                   /* of each turn; the rest is for the screen */
+static int      g_hover = -1;               /* item, or HIT_* for a page's buttons */
 static int      g_pressed = -1;
 static const char *g_problem;               /* shown under the menu, or NULL */
-static nxc_rect_t g_item[RF_ITEM_COUNT], g_back;
+static nxc_rect_t g_item[RF_ITEM_COUNT], g_back, g_go;
+static erase_t  g_erase;
+static const char *g_erase_what;            /* as last drawn */
+static int      g_erase_percent;
 
 static char     g_log[LOG_MAX + 1];
 static uint32_t g_line[LOG_LINES];          /* offsets into g_log */
@@ -65,7 +73,10 @@ static int online(void) {
 }
 
 void rescue_init(void) {
-    if (!rescue_active()) return;
+    if (!rescue_active()) {
+        if (erase_tidy(erase_fs()) > 0) serial_puts("[ERASE] removed the filler of an interrupted run\n");
+        return;
+    }
     rf_init(&g_f, g_f.mode, nx_gettime());
     int fd = nx_open(RESCUE_BROWSER_PATH, O_RDONLY);
     g_installed = fd >= 0;
@@ -156,6 +167,16 @@ static void act(rf_action_t a) {
         case RF_DO_LOG:      load_log(); break;
         case RF_DO_RESTART:  power_dialog_open(1); break;
         case RF_DO_SHUTDOWN: power_dialog_open(0); break;
+        case RF_DO_ERASE:
+            if (desktop_browser_running()) {        /* since the last look */
+                rf_erase_ended(&g_f, 0);
+                break;
+            }
+            serial_puts("[ERASE] started\n");
+            erase_init(&g_erase);
+            g_erase_what = 0;
+            break;
+        case RF_DO_RESTART_NOW: power_dialog_go(1); break;
         case RF_DO_NOTHING:  break;
     }
 }
@@ -168,9 +189,38 @@ static void choose(int item) {
     act(rf_choose(&g_f, item));
 }
 
+/* A turn of erasing. 1 when the page says something new. */
+static int erase_work(uint64_t now) {
+    if (!g_erase_what) {                    /* show the page before the first change */
+        g_erase_what = erase_what(&g_erase);
+        g_erase_percent = -1;
+        return 1;
+    }
+    erase_state_t s;
+    do s = erase_step(&g_erase, erase_fs(), erase_scratch());
+    while (s == ERASE_WORKING && nx_gettime() - now < ERASE_WORK_MS);
+    if (s != ERASE_WORKING) {
+        serial_puts(s == ERASE_DONE ? "[ERASE] done\n" : "[ERASE] ERROR: stopped at: ");
+        if (s != ERASE_DONE) { serial_puts(erase_what(&g_erase)); serial_puts("\n"); }
+        if (g_erase.fill_incomplete) serial_puts("[ERASE] WARNING: disk not fully overwritten\n");
+        rf_erase_ended(&g_f, s == ERASE_DONE);
+        g_hover = g_pressed = -1;
+        return 1;
+    }
+    float f = erase_progress(&g_erase);
+    int percent = f < 0.0f ? -1 : (int)(f * 100.0f);
+    const char *what = erase_what(&g_erase);
+    int news = what != g_erase_what || percent != g_erase_percent;
+    if (what != g_erase_what) { serial_puts("[ERASE] "); serial_puts(what); serial_puts("\n"); }
+    g_erase_what = what;
+    g_erase_percent = percent;
+    return news;
+}
+
 int rescue_poll(void) {
     if (!rescue_active()) return 0;
     uint64_t now = nx_gettime();
+    if (g_f.page == RF_PAGE_ERASING) return erase_work(now);
     if (now < g_next_look) return 0;
     g_next_look = now + LOOK_MS;
     rf_t was = g_f;
@@ -198,6 +248,7 @@ static nxsym_t item_symbol(int i) {
     switch (i) {
         case RF_ITEM_LOG:       return NXSYM_DOCUMENT;
         case RF_ITEM_RESTART:   return NXSYM_CHEVRON_RIGHT;
+        case RF_ITEM_ERASE:     return NXSYM_TRASH;
         default:                return NXSYM_POWER;
     }
 }
@@ -205,7 +256,7 @@ static nxsym_t item_symbol(int i) {
 static void draw_menu(nxc_canvas_t *c, nxc_rect_t card) {
     const nxui_theme_t *th = nxui_theme();
     nxui_text_in_rect(c, NXUI_TEXT_BODY, nxc_rect(card.x, card.y + 60.0f, card.w, 22.0f),
-                      "Find help, or read the start-up log.", th->text_secondary, NXC_ALIGN_CENTER);
+                      "Find help, read the start-up log, or start over.", th->text_secondary, NXC_ALIGN_CENTER);
     float y = card.y + 100.0f;
     for (int i = 0; i < RF_ITEM_COUNT; i++, y += ITEM_H + 6.0f) {
         nxc_rect_t r = nxc_rect(card.x + 24.0f, y, card.w - 48.0f, ITEM_H);
@@ -258,6 +309,59 @@ static void draw_log(nxc_canvas_t *c, nxc_rect_t card) {
     }
 }
 
+static void button(nxc_canvas_t *c, nxc_rect_t r, const char *label, nxglass_button_kind_t kind, int id, int on) {
+    nxglass_button(c, r, label, kind, (g_hover == id && on ? NXGLASS_HOVER : 0u) |
+                   (g_pressed == id && on ? NXGLASS_PRESSED : 0u) | (on ? 0u : NXGLASS_DISABLED));
+}
+
+static void line(nxc_canvas_t *c, nxc_rect_t card, float y, nxui_text_style_t style, const char *s, nxc_color_t color) {
+    nxui_text_in_rect(c, style, nxc_rect(card.x + 40.0f, card.y + y, card.w - 80.0f, 22.0f), s, color, NXC_ALIGN_CENTER);
+}
+
+/* Before, while and after erasing */
+static void draw_erase(nxc_canvas_t *c, nxc_rect_t card) {
+    const nxui_theme_t *th = nxui_theme();
+    float mid = card.x + card.w * 0.5f, by = card.y + card.h - 64.0f;
+    if (g_f.page == RF_PAGE_ERASE) {
+        nxsym_draw(c, NXSYM_TRASH, mid, card.y + 96.0f, 44.0f, th->destructive, 0.0f);
+        line(c, card, 144.0f, NXUI_TEXT_HEADLINE, "This deletes everything you added to this computer:", th->text_primary);
+        line(c, card, 172.0f, NXUI_TEXT_BODY, "all accounts and settings, all personal files, all installed apps.",
+             th->text_primary);
+        line(c, card, 206.0f, NXUI_TEXT_BODY, "NeolyxOS stays, and Setup starts again. This can't be undone.",
+             th->text_secondary);
+        line(c, card, 262.0f, NXUI_TEXT_BODY, "Type " RF_ERASE_WORD " to confirm.", th->text_primary);
+        nxglass_field(c, nxc_rect(mid - 110.0f, card.y + 292.0f, 220.0f, 36.0f), g_f.typed, "", 0, NXGLASS_FOCUSED);
+        g_back = nxc_rect(mid - 150.0f, by, 140.0f, 34.0f);
+        g_go = nxc_rect(mid + 10.0f, by, 140.0f, 34.0f);
+        button(c, g_back, "Cancel", NXGLASS_BUTTON_DEFAULT, HIT_BACK, 1);
+        button(c, g_go, "Erase", NXGLASS_BUTTON_DESTRUCTIVE, HIT_GO, rf_erase_ready(&g_f));
+        return;
+    }
+    if (g_f.page == RF_PAGE_ERASING) {
+        line(c, card, 180.0f, NXUI_TEXT_HEADLINE, g_erase_what ? g_erase_what : "", th->text_primary);
+        nxglass_progress(c, nxc_rect(mid - 180.0f, card.y + 222.0f, 360.0f, 8.0f), erase_progress(&g_erase));
+        line(c, card, 250.0f, NXUI_TEXT_BODY, "Don't turn off the computer. A large disk can take a while.",
+             th->text_secondary);
+        return;
+    }
+    if (g_f.erase_ok) {
+        line(c, card, 180.0f, NXUI_TEXT_HEADLINE, "Everything was deleted.", th->text_primary);
+        line(c, card, 212.0f, NXUI_TEXT_BODY, "Setup opens after the restart.", th->text_secondary);
+        if (g_erase.fill_incomplete) {
+            line(c, card, 256.0f, NXUI_TEXT_BODY, "The disk could not be overwritten completely.", th->destructive);
+            line(c, card, 280.0f, NXUI_TEXT_BODY, "Recovery tools may still find parts of old files.", th->text_secondary);
+        }
+    } else {
+        line(c, card, 180.0f, NXUI_TEXT_HEADLINE, "Not everything could be deleted.", th->destructive);
+        line(c, card, 212.0f, NXUI_TEXT_BODY, "The computer still asks for the password. Some files may be gone.",
+             th->text_primary);
+        line(c, card, 240.0f, NXUI_TEXT_BODY, "Try again. If it stops again, the disk may be damaged.", th->text_secondary);
+    }
+    g_go = nxc_rect(mid - 70.0f, by, 140.0f, 34.0f);
+    g_back = nxc_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    button(c, g_go, g_f.erase_ok ? "Restart" : "Try Again", NXGLASS_BUTTON_PRIMARY, HIT_GO, 1);
+}
+
 void rescue_render(nxc_canvas_t *c) {
     if (!c || !rescue_active()) return;
     const nxui_theme_t *th = nxui_theme();
@@ -266,23 +370,31 @@ void rescue_render(nxc_canvas_t *c) {
 
     nxc_rect_t card = card_rect();
     nxglass_panel(c, card, 22.0f, NXGLASS_THICK, 4, 0);
-    const char *title = g_f.page == RF_PAGE_LOG ? "Start-up Log" : "NeolyxOS Rescue";
+    const char *title = g_f.page == RF_PAGE_LOG ? "Start-up Log"
+                      : g_f.page == RF_PAGE_MENU ? "NeolyxOS Rescue" : rf_title(RF_ITEM_ERASE);
     nxui_text_in_rect(c, NXUI_TEXT_TITLE2, nxc_rect(card.x, card.y + 22.0f, card.w, 32.0f), title, th->text_primary,
                       NXC_ALIGN_CENTER);
     if (g_f.page == RF_PAGE_MENU) {
         draw_menu(c, card);
         return;
     }
+    if (g_f.page != RF_PAGE_LOG) {
+        draw_erase(c, card);
+        return;
+    }
     draw_log(c, card);
     g_back = nxc_rect(card.x + (card.w - 120.0f) * 0.5f, card.y + card.h - 48.0f, 120.0f, 32.0f);
-    nxglass_button(c, g_back, "Back", NXGLASS_BUTTON_PRIMARY,
-                   (g_hover == RF_ITEM_COUNT ? NXGLASS_HOVER : 0u) | (g_pressed == RF_ITEM_COUNT ? NXGLASS_PRESSED : 0u));
+    button(c, g_back, "Back", NXGLASS_BUTTON_PRIMARY, HIT_BACK, 1);
 }
 
 /* ============ Input ============ */
 
 static int hit(int32_t x, int32_t y) {
-    if (g_f.page != RF_PAGE_MENU) return nxglass_hit(g_back, x, y) ? RF_ITEM_COUNT : -1;
+    if (g_f.page == RF_PAGE_ERASING) return -1;
+    if (g_f.page != RF_PAGE_MENU) {
+        if (g_f.page != RF_PAGE_LOG && nxglass_hit(g_go, x, y)) return HIT_GO;
+        return nxglass_hit(g_back, x, y) ? HIT_BACK : -1;
+    }
     for (int i = 0; i < RF_ITEM_COUNT; i++)
         if (nxglass_hit(g_item[i], x, y)) return i;
     return -1;
@@ -300,7 +412,8 @@ void rescue_handle_mouse(int32_t x, int32_t y, uint8_t buttons, uint8_t prev_but
         int p = g_pressed;
         g_pressed = -1;
         if (p < 0 || p != g_hover) return;      /* released somewhere else */
-        if (p == RF_ITEM_COUNT) leave_page();
+        if (p == HIT_BACK) leave_page();
+        else if (p == HIT_GO) act(rf_go(&g_f));
         else choose(p);
     }
 }
@@ -322,13 +435,18 @@ void rescue_handle_key(uint8_t scancode, uint8_t pressed) {
             default: break;
         }
     }
+    if (g_f.page == RF_PAGE_ERASE) {
+        if (scancode == 0x0E) rf_type(&g_f, 8);
+        else if (scancode != 0x01 && scancode != 0x1C) rf_type(&g_f, desktop_key_ascii());
+    }
     switch (scancode) {
         case 0x48: rf_move(&g_f, -1); break;
         case 0x50: rf_move(&g_f, 1); break;
         case 0x01: leave_page(); break;                     /* Esc */
         case 0x1C:                                          /* Enter */
             if (g_f.page == RF_PAGE_MENU) choose(g_f.selected);
-            else leave_page();
+            else if (g_f.page == RF_PAGE_LOG) leave_page();
+            else act(rf_go(&g_f));
             break;
         default: break;
     }

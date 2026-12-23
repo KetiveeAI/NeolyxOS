@@ -175,6 +175,9 @@ STORE_BUILT="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date 
 
 echo "[IMG] Creating installation marker..."
 echo "NeolyxOS Installed" | mcopy -i neolyx_new.img - ::/INSTALLED.MRK
+# This one the kernel looks for: without it there is no F2 boot menu, and so
+# no way into NeolyxOS Rescue (docs/RECOVERY.md).
+echo "NeolyxOS Installed" | mcopy -i neolyx_new.img - ::/EFI/BOOT/instald.mrk
 
 echo "[IMG] Verifying image contents..."
 mdir -i neolyx_new.img ::/EFI/BOOT/ | grep -q "kernel.bin" && echo "  ✓ Kernel verified"

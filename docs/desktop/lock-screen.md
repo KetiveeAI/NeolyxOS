@@ -48,6 +48,8 @@ It does not help when both copies are bad, when the password is forgotten, or
 on a disk whose Setup marker names an account that was never stored (Setup
 before the account store of #91). Those stay Blocked or locked. A recovery key or a reset
 would cover them, but each is a second way in, so it needs its own decision.
+The way out that is no way in: Erase and Start Over in NeolyxOS Rescue deletes
+everything and runs Setup again (`docs/RECOVERY.md`).
 
 Changing a password (not built yet) must write both files: until then the old
 password would still work from the copy if the main file went bad.

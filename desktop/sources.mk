@@ -40,6 +40,8 @@ SHELL_SRC = shell/desktop_shell.c \
             shell/power_dialog.c \
             shell/rescue_flow.c \
             shell/rescue.c \
+            shell/erase.c \
+            shell/erase_fs.c \
             shell/battery_warning.c \
             shell/network_indicator.c \
             shell/yantra_grid.c \
