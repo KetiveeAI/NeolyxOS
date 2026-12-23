@@ -73,6 +73,7 @@ static wlog_t *recording;
 
 static uint32_t disk_ops;              /* writes and flushes since the last reset */
 static uint32_t fail_from, fail_count; /* these operations fail; 0 = none */
+static int fail_lands;                 /* a failed write is on the disk all the same */
 
 static void disk_put(uint32_t sector, const void *data) {
     if (!is_dirty[sector]) {
@@ -120,13 +121,14 @@ int ahci_read(int port, uint64_t sector, uint32_t count, void *buffer) {
 int ahci_write(int port, uint64_t sector, uint32_t count, const void *buffer) {
     (void)port;
     if (sector + count > SECTORS_MAX) return -1;
-    if (op_fails()) return -1;
+    int failed = op_fails();
+    if (failed && !fail_lands) return -1;
     for (uint32_t i = 0; i < count; i++) {
         const uint8_t *d = (const uint8_t *)buffer + (size_t)i * 512;
         record((uint32_t)sector + i, d);
         disk_put((uint32_t)sector + i, d);
     }
-    return 0;
+    return failed ? -1 : 0;
 }
 
 int ahci_flush(int port) {

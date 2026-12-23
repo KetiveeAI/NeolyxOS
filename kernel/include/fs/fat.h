@@ -150,6 +150,8 @@ typedef struct {
     uint32_t free_hint;         /* 0 = not known yet, start at cluster 2 */
     uint32_t free_count;        /* valid when free_known */
     int free_known;             /* the FAT has been counted once */
+    int keep_clusters;          /* free nothing more: two names may share a file and the
+                                 * disk refused to remove one (fat_settle_move) */
     uint32_t fsinfo_sector;     /* FAT32 sector holding the free count, 0 = none */
     
     char volume_label[12];

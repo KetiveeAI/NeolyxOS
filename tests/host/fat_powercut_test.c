@@ -11,8 +11,14 @@
  *   short    no file is longer than its clusters;
  *   damage   what the user does next harms nothing: files written before the
  *            cut keep their bytes when a new file is written, the new file
- *            keeps its bytes when the interrupted one is written again, and
- *            deleting one of two names leaves the other whole.
+ *            keeps its bytes when the interrupted one is written again;
+ *   moves    a moved file is there, whole, under exactly one name, whichever
+ *            name is used first, also when the power goes again while the
+ *            driver ends the interrupted move. "two names" counts the cuts
+ *            that left both on the disk.
+ * Then each case runs again with every single disk operation failing, and
+ * with all of them failing from there on, once with the failed writes missing
+ * and once with them on the disk after all: no file may be damaged either.
  *
  * Build and run from the repository root:
  *   gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
@@ -73,7 +79,7 @@ static int exists(const char *path) { return vfs_resolve(path) != NULL; }
 /* ============ The volume after a cut ============ */
 
 static uint32_t owner[70002];           /* first cluster of the file that owns it */
-static int found_shared, found_short;
+static int found_shared, found_short, found_two;
 
 static void look(uint32_t first, int depth) {
     for (uint32_t c = first; depth < 8 && c >= 2 && c < clusters + 2; c = fat_entry(c)) {
@@ -90,7 +96,7 @@ static void look(uint32_t first, int depth) {
                 x = fat_entry(x);
                 if (x >= FAT32_EOC) { n++; break; }
             }
-            if (twin) continue;
+            if (twin) { found_two = 1; continue; }
             if (de[i].attr & FAT_ATTR_DIRECTORY) look(start, depth + 1);
             else if (de[i].file_size > (uint64_t)n * bpc) found_short = 1;
         }
@@ -99,7 +105,7 @@ static void look(uint32_t first, int depth) {
 
 static void examine(void) {
     memset(owner, 0, sizeof(owner));
-    found_shared = found_short = 0;
+    found_shared = found_short = found_two = 0;
     look(2, 0);
 }
 
@@ -197,34 +203,118 @@ static int delete_name(const char *name, const char *file, int is_dir) {
     return vfs_unlink(name) == VFS_OK ? 0 : -1;
 }
 
+/* How often @name is listed in the folder of @path */
+static int listed(const char *path) {
+    static vfs_dirent_t list[64];
+    char dir[64];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *name = strrchr(dir, '/');
+    *name++ = 0;
+    uint32_t count = 0;
+    int n = 0;
+    if (vfs_readdir(dir, list, 64, &count) != VFS_OK) return -1;
+    for (uint32_t i = 0; i < count; i++) n += strcmp(list[i].name, name) == 0;
+    return n;
+}
+
+/* The moved file is there, whole, under one name only (@from: name to try first) */
+static int one_name(const move_t *m, int from) {
+    int there[2];
+    there[from] = exists(m->file[from]);
+    there[!from] = exists(m->file[!from]);
+    if (there[0] + there[1] != 1) return 0;
+    if (exists(m->name[0]) != there[0] || exists(m->name[1]) != there[1]) return 0;
+    return is_file(m->file[there[1]], F_ID, m->clusters * bpc);
+}
+
 /*
- * After a cut move the file is there, whole, under one name or both. Then
- * (@how) the user deletes the first or the second name, or empties the file
- * through one of them. A name that is already gone by then is fine; what is
- * reached through the other name must stay whole, or be the same emptied
- * file, and no file may take clusters another one still uses.
+ * What the user does after a cut move (@how): list both folders, look for the
+ * file by either name, or delete or empty it by either name without looking
+ * at the other one first. A name that is gone by then is fine; what is
+ * reached through the other name must be whole, and no file may take clusters
+ * another one still uses.
  */
-#define HOWS 4
+#define HOWS 7
 static int harmless_move(const move_t *m, int how) {
-    int a = exists(m->file[0]), b = exists(m->file[1]);
-    if (!a && !b) return 0;
-    if ((a && !is_file(m->file[0], F_ID, m->clusters * bpc)) ||
-        (b && !is_file(m->file[1], F_ID, m->clusters * bpc))) return 0;
-    if (how == 0 && exists(m->name[0]) && exists(m->name[1])) n_two++;
     int used = how & 1, other = !used;
-    /* Only one name left, which is the one used here: nothing to compare */
-    int had_other = exists(m->name[other]) && exists(m->name[used]);
-    int emptied = how >= 2;
-    if (exists(m->name[used]) && had_other) {
-        if (!emptied && delete_name(m->name[used], m->file[used], m->is_dir) != 0) return 0;
-        if (emptied && resize(m->file[used], 0) != 0) return 0;
+    if (how < 2) {
+        if (!one_name(m, used)) return 0;
+    } else if (how == 6) {
+        if (listed(m->name[0]) + listed(m->name[1]) != 1 || !one_name(m, 0)) return 0;
+    } else if (exists(m->name[used])) {
+        if (how < 4 && delete_name(m->name[used], m->file[used], m->is_dir) != 0) return 0;
+        if (how >= 4 && resize(m->file[used], 0) != 0) return 0;
+    } else if (!exists(m->file[other])) {
+        return 0;                       /* neither name: lost */
     }
     if (put("/next.bin", NEXT_ID, 0, 12 * bpc, bpc, 0) != 0 || !next_file_ok() || !keep_ok()) return 0;
-    if (!had_other) return 1;
-    if (exists(m->file[other])) {
-        return is_file(m->file[other], F_ID, m->clusters * bpc) || (emptied && is_file(m->file[other], F_ID, 0));
+    if (exists(m->file[other]) && !is_file(m->file[other], F_ID, m->clusters * bpc)) return 0;
+    examine();
+    return !found_shared && !found_short && !found_two;
+}
+
+/* The power goes again while the interrupted move of cut @k, @mode is ended */
+static int harmless_second_cut(const move_t *m, uint32_t k, int mode, uint32_t rng_cut) {
+    static wr_t again_w[64];
+    wlog_t again = { again_w, 0 };
+    for (int from = 0; from < 2; from++) {
+        rng = rng_cut;
+        cut(&op_log, k, mode);
+        boot();
+        again.n = 0;
+        recording = &again;
+        (void)exists(m->file[from]);
+        recording = NULL;
+        disk_revert();
+        for (uint32_t j = 1; j < again.n; j++) {
+            for (int second = 0; second < 6; second++) {
+                rng = rng_cut;
+                cut(&op_log, k, mode);
+                rng = rng_cut + j * 64 + (uint32_t)second;
+                cut(&again, j, second);
+                boot();
+                int ok = one_name(m, (int)(rnd() & 1)) && keep_ok();
+                examine();
+                disk_revert();
+                if (!ok || found_shared || found_short || found_two) return 0;
+            }
+        }
     }
-    return emptied && is_file(m->file[used], F_ID, 0);
+    return 1;
+}
+
+/* Run the operation of @t with disk operations failing: each one alone, then
+ * all from there on. It may report an error, never damage a file. */
+static void run_failures(const case_t *t) {
+    uint32_t bad = 0, unreported = 0, runs = 0;
+    for (int kind = 0; kind < 4; kind++) {
+        int lasting = kind & 1;
+        fail_lands = kind >> 1;
+        for (uint32_t from = 1; from <= op_log.n; from++) {
+            for (int fresh = 0; fresh < 2; fresh++) {   /* go on, or start again first */
+                boot();
+                disk_ops = 0;
+                fail_from = from;
+                fail_count = lasting ? 0x7FFFFFFF : 1;
+                int rc = t->op();
+                fail_from = 0;
+                runs++;
+                if (fresh) boot();
+                examine();
+                int ok = !found_shared && !found_short && keep_ok();
+                if (ok && !t->move && rc == 0 && !exists("/d1/f.bin")) unreported++;
+                if (ok) ok = t->move ? one_name(t->move, (int)(from & 1)) : harmless_write();
+                if (ok && t->move) ok = harmless_move(t->move, 2 + (int)(from & 3));
+                if (!ok) {
+                    if (details && bad < 3) printf("  damage: %s, operation %u fails, lasting %d, lands %d, fresh %d\n", t->name, from, lasting, fail_lands, fresh);
+                    bad++;
+                }
+                disk_revert();
+            }
+        }
+    }
+    fail_lands = 0;
+    CHECK(bad == 0 && unreported == 0, "%s: damage after %u of %u runs with disk errors", t->name, bad, runs);
 }
 
 static void run_case(const case_t *t) {
@@ -263,12 +353,17 @@ static void run_case(const case_t *t) {
                     n_cuts++;
                     n_shared += found_shared;
                     n_short += found_short;
+                    n_two += found_two;
                 }
                 if (!keep_ok() || !(t->move ? harmless_move(t->move, how) : harmless_write())) {
                     if (details && !damaged && n_damage < 3) printf("  damage: %s, cut %u mode %d how %d\n", t->name, k, mode, how);
                     damaged = 1;
                 }
                 disk_revert();
+            }
+            if (t->move && !harmless_second_cut(t->move, k, mode, rng_cut)) {
+                if (details && !damaged && n_damage < 3) printf("  damage: %s, cut %u mode %d, cut again\n", t->name, k, mode);
+                damaged = 1;
             }
             n_damage += (uint32_t)damaged;
         }
@@ -278,6 +373,7 @@ static void run_case(const case_t *t) {
     CHECK(n_shared == 0, "%s: %u cuts left a file on free or shared clusters", t->name, n_shared);
     CHECK(n_short == 0, "%s: %u cuts left a file longer than its clusters", t->name, n_short);
     CHECK(n_damage == 0, "%s: a file was damaged after %u cuts", t->name, n_damage);
+    run_failures(t);
 }
 
 int main(int argc, char **argv) {
