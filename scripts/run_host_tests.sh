@@ -277,5 +277,28 @@ fi
 # nxlibc: printf, scanf, strtod, math, malloc, stdio, time and ABI checks
 run_suite nxlibc_tests -C sdk/libc check-host
 
+# Desktop preview harness (desktop/tools/preview): the real shell compiled
+# for this machine (ASan, UBSan) must build and render a frame that is not
+# one flat colour. Built from scratch: its Makefile tracks no headers.
+preview_check() {
+    local dir="$OUT/preview" log="$OUT/desktop_preview.log"
+    rm -rf "$dir" && mkdir -p "$dir" && dir="$(cd "$dir" && pwd)" || return 1
+    make -j"$(nproc)" -C desktop/tools/preview OBJ="$dir" EXTRA_CFLAGS="${EXTRA[*]}" > "$log" 2>&1 || return 1
+    "$dir/preview" -v -n 90 -o "$dir/desktop.png" >> "$log" 2>&1 || return 1
+    if grep -q 'runtime error:' "$log"; then echo "UBSan reported an error" >> "$log"; return 1; fi
+    # The PNG is stored uncompressed, so its bytes are the pixels
+    local values
+    values=$(od -An -v -tu1 -w1 "$dir/desktop.png" | sort -u | wc -l)
+    if [ "$values" -lt 64 ]; then echo "the frame is blank ($values byte values)" >> "$log"; return 1; fi
+}
+if preview_check; then
+    echo "  PASS  desktop_preview"
+    PASSED=$((PASSED + 1))
+else
+    echo "  FAIL  desktop_preview (see $OUT/desktop_preview.log)"
+    grep -E ': error:|fatal error:|undefined reference|runtime error:|FAILED|^the frame|AddressSanitizer' "$OUT/desktop_preview.log" | head -15 | sed 's/^/        /'
+    FAILED=$((FAILED + 1)); FAILED_NAMES+=(desktop_preview)
+fi
+
 echo "[HOST-TESTS] $PASSED passed, $FAILED failed${FAILED_NAMES[*]:+: ${FAILED_NAMES[*]}}"
 [ $FAILED -eq 0 ]
