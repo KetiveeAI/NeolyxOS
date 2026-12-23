@@ -47,7 +47,7 @@ NXSTORE = os.path.join(q.ROOT, "sdk/tools/nxstore/nxstore")
 # Screen positions at 1280x800. The Store's window is 900x600; its content
 # starts at STORE. Rows are 68 high from 56 on; the button is 72 from the
 # right edge. INSTALLER: the button of the first package.
-STORE = (190, 114)
+STORE = (190, 100)
 ROW_BUTTON, CHECK_BUTTON = (828, 90), (98, 572)
 INSTALLER, DIALOG = q.INSTALLER_BUTTON, q.DIALOG_BUTTON
 check = s.check
