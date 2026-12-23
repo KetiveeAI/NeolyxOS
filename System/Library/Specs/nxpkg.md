@@ -244,9 +244,14 @@ processes only (`SIP_PROT_ADMIN`), and no app is a system process.
    other INVOKE.
 2. The desktop reads the file once (at most 32 MB) and checks that copy
    with `nxapp_check_package` and `nxsign_verify` against
-   `/System/Library/Keys/packages`. A refusal is shown and logged.
-3. It shows a dialog with the app, version, bundle id, signer, the app that
-   asked and the declared permissions. Only a click on Install continues;
+   `/System/Library/Keys/packages`. A version lower than the installed one is
+   refused too, wherever the package came from and also when the newer one is
+   installed under another name; there is no override. The same version may
+   be installed again. Versions compare as three numbers
+   (`nxmanifest_version_compare`). A refusal is shown and logged.
+3. It shows a dialog with the app, version (for an update both, "Update from
+   1.2.0 to 1.3.0"), signer, the declared permissions (for an update the added
+   ones first), the app that asked and the bundle id. Only a click on Install continues;
    Cancel, Esc and Enter cancel. Apps cannot send input to the desktop.
 4. `nxinstall_package` (`sdk/nxpkg/nxinstall.h`) checks everything again,
    writes the files into `/Applications/.staging-Name.app`, moves an older
