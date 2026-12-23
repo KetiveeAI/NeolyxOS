@@ -14,7 +14,9 @@
  *   2. checks it with sdk/nxpkg (nxapp_check_package) and its signature
  *      against the trusted keys in /System/Library/Keys/packages
  *      (nxsign_verify); a package that fails is refused, logged and the
- *      user is told why;
+ *      user is told why. The store's lists apply to every package, also
+ *      one from a file (nxstore_allow): a revoked key and a version the
+ *      store withdrew are refused;
  *      an older version than the installed one is refused as well
  *      (nxinstall_check_installed), without an override;
  *   3. shows a dialog with the app, its version (for an update, the installed
@@ -35,6 +37,7 @@
 
 #include <stdint.h>
 #include "nxcanvas.h"
+#include "nxinstall.h"
 
 #define APP_INSTALL_ROOT       "/Applications"
 #define APP_INSTALL_KEYS_DIR   "/System/Library/Keys/packages"
@@ -60,6 +63,10 @@ int app_install_request(const char *path, const char *requester);
  * disk still lists as free, and must be removed before those are given out.
  */
 void app_install_recover(void);
+
+/* The desktop's file system callbacks, for other code of sdk/nxpkg. Its log
+ * is the install log. */
+const nxinstall_fs_t *app_install_fs(void);
 
 /* Whether a dialog is showing (it owns pointer and keys while it is). */
 int app_install_active(void);

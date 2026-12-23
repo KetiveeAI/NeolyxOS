@@ -242,6 +242,17 @@ void _start(long argc, char **argv) {
     r = nxbus_invoke(&c, "view", 0, "/System");
     check(r == -NXB_ENOEXEC, "INVOKE with no handler (not \"open\") is -ENOEXEC", r);
 
+    /* The store's verbs. A normal image has no store root key; a test image
+     * (NEOLYX_TEST_STORE) has one, and then the file is looked for. */
+    nx_sleep(NXB_INVOKE_INTERVAL_MS + 100);
+    r = nxbus_invoke(&c, NXB_VERB_STORE_KEYS, 0, "/Users/Shared/no-such-file");
+    check(r == -NXB_ENOEXEC || r == -NXB_ENOENT, "store-keys: no store on this image, or no such file", r);
+    nx_sleep(NXB_INVOKE_INTERVAL_MS + 100);
+    r = nxbus_invoke(&c, NXB_VERB_STORE_KEYS, 0, "/Users/Shared/no-such-file");
+    check(r == -NXB_EAGAIN, "store-keys: at most once in 10 seconds", r);
+    r = nxbus_handle(&c, NXB_VERB_STORE_CATALOGUE, "*");
+    check(r == -NXB_EPERM, "no app may HANDLE store-catalogue", r);
+
     int full = 0;
     r = nxbus_register(&c, "user.bustest.echo", NXB_SVC_PUBLIC);
     if (r == -NXB_EPERM) {

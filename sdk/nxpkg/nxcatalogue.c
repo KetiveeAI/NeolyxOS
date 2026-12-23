@@ -136,7 +136,7 @@ static int put_field(uint8_t *p, size_t cap, const char *s) {
 
 /* Times both files share. @max: longest time from issued to expires */
 static int times_ok(uint64_t issued, uint64_t expires, uint64_t max) {
-    return issued > 0 && expires > issued && expires - issued <= max && expires <= (uint64_t)INT64_MAX;
+    return issued > 0 && expires > issued && expires - issued <= max && expires <= 0x7FFFFFFFFFFFFFFFull;
 }
 
 /* ============ Key list ============ */

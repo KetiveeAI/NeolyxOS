@@ -75,7 +75,8 @@ decision), **Unknown** (not verified).
 - **If the desktop crashes, the screen is gone until a restart** (same
   document, item 4; not checked again).
 - **One account**, and its password cannot be changed.
-- **No store**, no app removal, no signing key rotation or revocation.
+- **No store** and no app removal. Signing keys can be rotated and revoked only
+  once the owner has created a store root key and it is on the image.
 - **No sound for apps**, no IPv6, TLS 1.3 only.
 - **Setup says "Not connected" on wired networks**, because it only looks at
   Wi-Fi (`setup_pages.c:772`), and Files opens `/Users` instead of the user's
