@@ -20,7 +20,7 @@ lands (see CLAUDE.md).
 
 - [ ] Display security: only the window server may use `fb.map`, `fb.flip`, `cursor.set`, `input.poll` (S1, proposal `docs/desktop/proposals/display-security-and-protocol-1.1.md`)
 - [ ] RAM above 4 GB (S9, decision D7)
-- [ ] UEFI loader without gnu-efi (S9, decision D8)
+- [x] UEFI loader without gnu-efi (S9, decision D8)
 - [ ] Network stack design review (N, #80)
 - [ ] USB input and storage: resume or keep paused (S8)
 - [ ] License text matches file headers

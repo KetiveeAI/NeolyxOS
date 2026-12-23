@@ -85,10 +85,10 @@ typedef enum {
 } netind_action_t;
 
 /* Pointer in dropdown-local coordinates. Choosing "Network Settings..."
- * or a secured network opens Settings > Network (settings_view_show_pane). */
+ * or a secured network opens Settings > Network (settings_service.h). */
 netind_action_t network_indicator_menu_mouse(float lx, float ly, uint8_t buttons, uint8_t prev_buttons);
 
-/* Settings > Network pane: open the join sheet for ssid (shell/views/settings_network_pane.c).
+/* In the Settings process: open the join sheet for ssid (shell/views/settings_network_pane.c).
  * Returns 0 if the network is listed, -1 otherwise. */
 int network_pane_begin_join(const char *ssid);
 

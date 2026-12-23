@@ -45,6 +45,11 @@ typedef struct {
     /* The window server refused an asynchronous request (op: NXW_OP_*,
      * code: negative errno). Already logged by the host. May be NULL. */
     void (*server_error)(uint16_t op, int32_t code);
+    /* Called at least every poll_ms (1..1000) for work that does not come
+     * through the window, such as a message bus link. Must not block for
+     * long. Return 1 to be drawn again. May be NULL. */
+    int  (*poll)(void);
+    uint32_t poll_ms;
 } viewhost_app_t;
 
 /*

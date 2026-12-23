@@ -16,7 +16,8 @@
 #          only: its 40 x 64 MiB children cannot fill a 4 GiB VM),
 #        - takes a last memory snapshot.
 #   4. scripts/qemu_notes_log_test.sh: note text stays out of the serial log
-#   5. writes report.md and keeps every log.
+#   5. scripts/qemu_settings_test.sh: Settings changes, keeps and survives
+#   6. writes report.md and keeps every log.
 #
 # VM profiles (owner decision 2026-11-01: VMs first, low resources matter):
 #   low     1 vCPU, 1 GiB
@@ -251,6 +252,16 @@ log "note text not in the serial log: $notes"
     echo "## Note text stays out of the serial log: $notes"
     echo
     grep -a ' FAIL ' "$OUT/notes-log.log" | sed 's/^/- /'
+    echo
+} >> "$REPORT"
+
+# ---- 5. Settings as its own process ----
+if scripts/qemu_settings_test.sh --out "$OUT/settings" > "$OUT/settings.log" 2>&1; then sett=PASS; else sett=FAIL; STATUS=1; fi
+log "Settings as its own process: $sett"
+{
+    echo "## Settings as its own process: $sett"
+    echo
+    grep -a ' FAIL ' "$OUT/settings.log" | sed 's/^/- /'
     echo
 } >> "$REPORT"
 

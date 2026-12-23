@@ -7,7 +7,7 @@
 #ifndef NEOLYX_GRAPHICS_H
 #define NEOLYX_GRAPHICS_H
 
-#include <efi.h>
+#include <nxefi/nxefi.h>
 
 /* Colors (BGRA format) */
 #define COLOR_BLACK       0x00000000

@@ -317,6 +317,9 @@ void nxui_panel_stats(uint32_t *hits, uint32_t *misses);
 /* The wallpaper and its pre-blurred copy (same size as the screen). */
 const nxc_surface_t *nxui_wallpaper(void);
 const nxc_surface_t *nxui_wallpaper_blurred(void);
+/* The desktop's wallpaper for a picture of it: the real one in the desktop,
+ * a small copy made on first use in an app. NULL when it cannot be made. */
+const nxc_surface_t *nxui_wallpaper_preview(void);
 
 /* ============ Motion ============ */
 
