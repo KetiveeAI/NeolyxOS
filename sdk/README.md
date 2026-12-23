@@ -173,6 +173,54 @@ with a host test is `tests/userland/nxuirx`.
 The module is not kept next to `nxui.c`: the `%.c: %.rx` rule would write
 over `nxui.c`.
 
+#### Views: describing the window instead of building it
+
+The module can also keep the widgets in step with a description.  State
+lives in a `layer`; `body()` returns a `View`; `ui_mount` shows it:
+
+```reox
+import nxui;
+
+layer Counter {
+    @Bind let n: int = 0;
+
+    fn body() -> View {
+        return ui_vstack(8, [
+            ui_label(str(self.n)).font_size(32),
+            ui_button("+", action() { self.n = self.n + 1; })
+        ]);
+    }
+}
+
+fn main() -> int {
+    let win = Window.create("Counter", 240, 160);
+    let counter = Counter {};
+    ui_mount(win, action() -> View { return counter.body(); });
+    return win.run();
+}
+```
+
+- Views are made with `ui_label`, `ui_button`, `ui_vstack`, `ui_hstack` and
+  `ui_grid`, and adjusted with `font_size`, `color`, `colors`, `background`,
+  `aligned`, `cell_size` and `keyed`.
+- After an event handler has written a `@Bind` field, `body()` runs again
+  (once per turn, in NxUI's update handler).  The new description is
+  compared with the one on screen place by place: a view of the same kind
+  and key keeps its widget and only what differs is set; anything else is
+  removed, freed and made again.  A stack with a different gap, a grid with
+  different columns and a button with a different label need a new widget.
+- `body()` must only describe.  A `@Bind` write while it runs is logged as a
+  failure.
+- `ui_size_class()` is `UI_COMPACT` (under 600 pixels wide), `UI_REGULAR` or
+  `UI_WIDE` (from 1024).  When the window's class changes the view is built
+  again, so `body()` can return a different layout for each.
+- One window per application can be mounted.  `ui_view_failures()` counts
+  NxUI calls that failed while the widgets were brought in step.
+
+Needs a reoxc that counts `@Bind` writes inside actions (KetiveeAI/Reox#17,
+merged).
+Example with a host test: `tests/userland/nxuiview`.
+
 ### NxUI (`nxui/nxui.h`)
 
 `extern fn` parameters can be `int`, `float`, `bool` and `string` (passed

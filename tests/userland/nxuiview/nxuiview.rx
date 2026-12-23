@@ -1,0 +1,120 @@
+// nxuiview - a REOX app whose window is described with views
+//
+// The window is not built widget by widget.  `Board.body()` describes it
+// from the layer's state, and `ui_mount` keeps the widgets in step: after a
+// click has written a `@Bind` field, the description is built again and only
+// what differs becomes NxUI calls.  The window lays itself out as a column
+// when it is narrow and as a row when it is wide.
+//
+// Built for NeolyxOS with `make`; `make test` runs the same code on the
+// development host against the real NxUI (test/host_test.c).
+//
+// Copyright (c) 2025 KetiveeAI
+
+import nxui;
+
+const WINDOW_WIDTH: int = 320;
+const WINDOW_HEIGHT: int = 360;
+
+layer Board {
+    @Bind let count: int = 0;
+    @Bind let rows: int = 2;
+    // Not bound: a write to it does not build the view again.
+    let quiet_clicks: int;
+
+    fn body() -> View {
+        let mut items: [View] = [];
+        items.push(ui_label("Count: " + str(self.count)).font_size(24).color(0xFFFFFF));
+        items.push(ui_hstack(4, [
+            ui_button("+", action() {
+                self.count = self.count + 1;
+            }),
+            ui_button("-", action() {
+                self.count = self.count - 1;
+            }),
+            ui_button("row+", action() {
+                self.rows = self.rows + 1;
+            }),
+            ui_button("row-", action() {
+                if self.rows > 0 {
+                    self.rows = self.rows - 1;
+                }
+            }),
+            ui_button("quiet", action() {
+                self.quiet_clicks = self.quiet_clicks + 1;
+            }),
+        ]));
+        let mut i = 0;
+        while i < self.rows {
+            items.push(ui_label("row " + str(i)).keyed("row" + str(i)));
+            i = i + 1;
+        }
+        if ui_size_class() == UI_COMPACT {
+            return ui_vstack(6, items).background(0x1C1C1E);
+        }
+        return ui_hstack(6, items).background(0x1C1C1E);
+    }
+}
+
+let mut g_board: Board? = nil;
+let mut g_window: int = 0;
+
+// Make the window and mount the view.  False when NxUI refused something.
+pub fn nxuiview_build() -> bool {
+    let window = Window.create("Views", WINDOW_WIDTH, WINDOW_HEIGHT);
+    if !window.is_valid() {
+        return false;
+    }
+    g_window = window.raw_handle();
+    if !window.set_resizable(true) {
+        return false;
+    }
+    let board = Board {};
+    g_board = board;
+    return ui_mount(window, action() -> View {
+        return board.body();
+    });
+}
+
+pub fn nxuiview_window() -> int {
+    return g_window;
+}
+
+pub fn nxuiview_root() -> int {
+    return ui_root_handle();
+}
+
+pub fn nxuiview_count() -> int {
+    if let board = g_board {
+        return board.count;
+    }
+    return -1;
+}
+
+pub fn nxuiview_quiet_clicks() -> int {
+    if let board = g_board {
+        return board.quiet_clicks;
+    }
+    return -1;
+}
+
+pub fn nxuiview_rebuilds() -> int {
+    return ui_rebuild_count();
+}
+
+pub fn nxuiview_failures() -> int {
+    return ui_view_failures();
+}
+
+pub fn nxuiview_actions() -> int {
+    return ui_click_action_count();
+}
+
+fn main() -> int {
+    if !nxuiview_build() {
+        ui_log("[NXUIVIEW] could not build the window\n");
+        return 1;
+    }
+    let window = Window { handle: g_window };
+    return window.run();
+}
