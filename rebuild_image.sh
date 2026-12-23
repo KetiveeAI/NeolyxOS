@@ -138,6 +138,41 @@ if [ -n "${NEOLYX_TEST_PACKAGES:-}" ]; then
     done
 fi
 
+echo "[IMG] Preparing the store (S7)..."
+# What the image trusts for the store: root keys, address, a first key list
+# and minimum serials, from config/store (see its README). Without a root key
+# the store is not set up and every list is refused. NEOLYX_TEST_STORE=DIR
+# uses DIR instead (test images only: throwaway keys, a local server).
+STORE_DIR=config/store
+if [ -n "${NEOLYX_TEST_STORE:-}" ]; then
+    STORE_DIR="$NEOLYX_TEST_STORE"
+    [ -d "$STORE_DIR/roots" ] || { echo "[ERROR] NEOLYX_TEST_STORE=$STORE_DIR has no roots folder"; rm -f neolyx_new.img; exit 1; }
+    echo "  ! TEST IMAGE: trusting the store in $STORE_DIR"
+fi
+mmd -i neolyx_new.img ::/System/Library/Keys/store ::/System/Library/Store \
+    || { echo "[ERROR] cannot create the store folders in the image"; rm -f neolyx_new.img; exit 1; }
+STORE_ROOTS=0
+for key in "$STORE_DIR"/roots/*.pub; do
+    [ -f "$key" ] || continue
+    mcopy -i neolyx_new.img "$key" "::/System/Library/Keys/store/$(basename "$key")" \
+        || { echo "[ERROR] cannot copy $key"; rm -f neolyx_new.img; exit 1; }
+    echo "  ✓ store root key $(basename "$key")"
+    STORE_ROOTS=$((STORE_ROOTS + 1))
+done
+for name in source keys.nxk; do
+    [ -f "$STORE_DIR/$name" ] || continue
+    mcopy -i neolyx_new.img "$STORE_DIR/$name" "::/System/Library/Store/$name" \
+        || { echo "[ERROR] cannot copy $STORE_DIR/$name"; rm -f neolyx_new.img; exit 1; }
+    echo "  ✓ /System/Library/Store/$name"
+done
+# The build time is the time of the commit, so the same commit gives the same
+# image. The desktop never believes a clock that is behind it.
+STORE_BUILT="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}"
+{ echo "built $STORE_BUILT"; if [ -f "$STORE_DIR/minimums" ]; then cat "$STORE_DIR/minimums"; fi; } \
+    | mcopy -i neolyx_new.img - ::/System/Library/Store/minimums \
+    || { echo "[ERROR] cannot write the store minimums"; rm -f neolyx_new.img; exit 1; }
+[ "$STORE_ROOTS" -gt 0 ] || echo "  - no store root key: the store is not set up on this image"
+
 echo "[IMG] Creating installation marker..."
 echo "NeolyxOS Installed" | mcopy -i neolyx_new.img - ::/INSTALLED.MRK
 

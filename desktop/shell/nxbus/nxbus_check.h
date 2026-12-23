@@ -218,7 +218,8 @@ typedef int (*nxb_allow_fn)(const nxbus_peer_t *caller, int op, const char *targ
  *                             nxb_event_visible)
  *   PUBLISH                   "sys." system only; others allowed here (the
  *                             broker has already checked topic ownership)
- *   HANDLE                    allowed, except "install": system only
+ *   HANDLE                    allowed, except the system's own verbs
+ *                             (nxb_verb_is_system): system only
  *   INVOKE                    allowed
  * Anything else, a NULL argument or an unknown op: denied.
  */

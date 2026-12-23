@@ -13,7 +13,8 @@
  * A refusal is recorded by nxpolicy and listed in System Settings.
  *
  * "install": always the desktop's installer (app_install.c), which
- * verifies the package and asks the user; no app may HANDLE it.
+ * verifies the package and asks the user. "store-keys", "store-catalogue":
+ * always the desktop's store state (store_state.c). No app may HANDLE them.
  *
  * "open" with no handler: the same rules as the window protocol's
  * SHELL_OPEN: the caller must have the focused window and the
@@ -29,6 +30,7 @@
 #include "../../include/nxpolicy.h"
 #include "../nxserver/nxserver.h"
 #include "../../include/app_install.h"
+#include "../../include/store_state.h"
 
 extern void serial_puts(const char *s);
 
@@ -99,14 +101,26 @@ static int nd_open_path(const nxbus_peer_t *caller, const char *path, void *ctx)
 }
 
 /*
- * INVOKE "install": App Permissions ("Talk to other apps") were checked by
+ * The system's verbs. "store-keys" and "store-catalogue" hand over a file of
+ * the store (store_state.c); its codes are the broker's.
+ *
+ * "install": App Permissions ("Talk to other apps") were checked by
  * nd_allow like any INVOKE; the desktop then verifies the package and asks
  * the user (app_install.c). The broker's own error codes are errno values,
  * as app_install_request returns.
  */
-static int nd_install_path(const nxbus_peer_t *caller, const char *path, void *ctx) {
+static int nd_verb_is(const char *verb, const char *name) {
+    while (*verb && *verb == *name) { verb++; name++; }
+    return *verb == *name;
+}
+
+static int nd_system_verb(const nxbus_peer_t *caller, const char *verb, const char *path, void *ctx) {
     (void)ctx;
-    if (!caller || !path) return -NXB_EINVAL;
+    if (!caller || !verb || !path) return -NXB_EINVAL;
+    if (nd_verb_is(verb, NXB_VERB_STORE_KEYS)) return store_state_take(STORE_FILE_KEYS, path, nd_app_id(caller));
+    if (nd_verb_is(verb, NXB_VERB_STORE_CATALOGUE))
+        return store_state_take(STORE_FILE_CATALOGUE, path, nd_app_id(caller));
+    if (!nd_verb_is(verb, NXB_VERB_INSTALL)) return -NXB_ENOEXEC;
     int r = app_install_request(path, nd_app_id(caller));
     if (r == 0) return 0;
     if (r == -16) return -NXB_EAGAIN;
@@ -120,7 +134,7 @@ int nxbus_desktop_init(void) {
     hooks.resolve = nd_resolve;
     hooks.allow = nd_allow;
     hooks.open_path = nd_open_path;
-    hooks.install_path = nd_install_path;
+    hooks.system_verb = nd_system_verb;
     hooks.closed = nd_closed;
     hooks.ctx = 0;
     int r = nxbus_broker_init(&hooks);

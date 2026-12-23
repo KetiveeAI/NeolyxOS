@@ -11,6 +11,7 @@
 
 #include "../include/app_install.h"
 #include "../include/app_install_text.h"
+#include "../include/store_state.h"
 #include "../include/app_drawer.h"
 #include "../include/nxsyscall.h"
 #include "../include/nxglass.h"
@@ -51,7 +52,8 @@ static struct {
     char message[AI_TEXT_MAX];
     int hovered;
     int pressed;
-    nxsign_key_t keys[NXSIGN_MAX_KEYS];
+    nxsign_key_t image_keys[NXSIGN_MAX_KEYS];
+    nxsign_key_t keys[NXSTORE_PACKAGE_KEYS_MAX];   /* those and the store's, without revoked ones */
     uint32_t key_count;
 } g_ai;
 
@@ -287,6 +289,8 @@ static const nxinstall_fs_t k_fs = {
     0, fs_kind, fs_mkdir, fs_write, fs_read, fs_rename, fs_remove_tree, fs_flush, fs_find, fs_log
 };
 
+const nxinstall_fs_t *app_install_fs(void) { return &k_fs; }
+
 void app_install_recover(void) {
     uint32_t repaired = 0, failed = 0;
     nxinstall_status_t st = nxinstall_recover(APP_INSTALL_ROOT, &k_fs, g_ai_scratch, &repaired, &failed);
@@ -304,14 +308,15 @@ void app_install_recover(void) {
 /* Load /System/Library/Keys/packages/<name>.pub (read-only under SIP) */
 static void ai_load_keys(void) {
     static nx_dirent_t ents[NXSIGN_MAX_KEYS + 8];
+    uint32_t found = 0;
     g_ai.key_count = 0;
     uint32_t count = 0;
     if (nx_readdir(APP_INSTALL_KEYS_DIR, ents, NXSIGN_MAX_KEYS + 8, &count) != 0) {
         ai_log("no trusted package keys: " APP_INSTALL_KEYS_DIR " is missing");
-        return;
+        count = 0;                         /* the store's keys may still do */
     }
     if (count > NXSIGN_MAX_KEYS + 8) count = NXSIGN_MAX_KEYS + 8;
-    for (uint32_t i = 0; i < count && g_ai.key_count < NXSIGN_MAX_KEYS; i++) {
+    for (uint32_t i = 0; i < count && found < NXSIGN_MAX_KEYS; i++) {
         nx_dirent_t *e = &ents[i];
         e->name[NX_DIRENT_NAME_MAX] = '\0';
         if (e->type != NX_DIRENT_FILE || e->name[0] == '.' || !ai_ends_with_ci(e->name, ".pub")) continue;
@@ -329,13 +334,22 @@ static void ai_load_keys(void) {
         int nl = ai_len(name);
         if (nl > 4 && ai_ends_with_ci(name, ".pub")) name[nl - 4] = '\0';
         if (n <= 0 || nxsign_parse_public(text, (size_t)n, pub) != NXSIGN_OK ||
-            nxsign_key_init(&g_ai.keys[g_ai.key_count], pub, name) != NXSIGN_OK) {
+            nxsign_key_init(&g_ai.image_keys[found], pub, name) != NXSIGN_OK) {
             ai_log2("ignored a malformed key file: ", path);
             continue;
         }
-        g_ai.key_count++;
+        found++;
     }
+    g_ai.key_count = (uint32_t)nxstore_package_keys(store_state(), g_ai.image_keys, found, g_ai.keys);
 }
+
+/* The store's rules about the key that signed a package. Asked at the
+ * request and again at the install, when a list may have come in between */
+static int ai_allow(void *ctx, const nxmanifest_t *m, const uint8_t key_id[NXSIGN_ID_LEN], const uint8_t sha[32], char *why) {
+    (void)ctx;
+    return nxstore_allow(store_state(), m, key_id, sha, nx_rtc_unix(), why);
+}
+static const nxinstall_policy_t k_policy = { 0, ai_allow };
 
 /* ============ Dialog state ============ */
 
@@ -420,6 +434,18 @@ int app_install_request(const char *path, const char *requester) {
         return AI_ERR_PERM;
     }
     ai_copy(g_ai.signer, (int)sizeof(g_ai.signer), g_ai.keys[which].name);
+    uint8_t sha[NXCAT_HASH_LEN];
+    why[0] = '\0';
+    if (nxstore_hash(g_ai.buf, g_ai.len, sha) != 0 || !ai_allow(0, &g_ai.manifest, g_ai.keys[which].id, sha, why)) {
+        ai_log2("refused: ", why);
+        char msg[AI_TEXT_MAX];
+        ai_copy(msg, (int)sizeof(msg), g_ai.manifest.name);
+        ai_cat(msg, (int)sizeof(msg), " was not installed: ");
+        ai_cat(msg, (int)sizeof(msg), why[0] ? why : "it could not be checked");
+        ai_cat(msg, (int)sizeof(msg), ".");
+        ai_show_result("Cannot Install", msg);
+        return AI_ERR_PERM;
+    }
 
     /* What is installed: refuse an older version now, with a reason the user
      * can act on. nxinstall_package applies the same rules again. */
@@ -440,7 +466,11 @@ int app_install_request(const char *path, const char *requester) {
     /* Ask the user */
     const nxmanifest_t *old = replacing ? &installed : 0;
     app_install_title(g_ai.title, (int)sizeof(g_ai.title), &g_ai.manifest, old);
-    app_install_describe(g_ai.message, (int)sizeof(g_ai.message), &g_ai.manifest, old, g_ai.signer, g_ai.requester);
+    g_ai.message[0] = '\0';
+    if (nxstore_withdrawn(store_state(), g_ai.manifest.bundle_id, g_ai.manifest.version))
+        ai_copy(g_ai.message, (int)sizeof(g_ai.message), "Warning: the store no longer offers this app. ");
+    int lead = ai_len(g_ai.message);
+    app_install_describe(g_ai.message + lead, (int)sizeof(g_ai.message) - lead, &g_ai.manifest, old, g_ai.signer, g_ai.requester);
     g_ai.state = AI_CONFIRM;
     g_ai.hovered = -1;
     g_ai.pressed = -1;
@@ -451,8 +481,8 @@ int app_install_request(const char *path, const char *requester) {
 static void ai_do_install(void) {
     nxinstall_result_t res;
     char err[NXAPP_ERROR_MAX];
-    nxinstall_status_t st = nxinstall_package(g_ai.buf, g_ai.len, APP_INSTALL_ROOT, g_ai.keys,
-                                              g_ai.key_count, &k_fs, g_ai_scratch, &res, err);
+    nxinstall_status_t st = nxinstall_package_with(g_ai.buf, g_ai.len, APP_INSTALL_ROOT, g_ai.keys,
+                                                   g_ai.key_count, &k_policy, &k_fs, g_ai_scratch, &res, err);
     char msg[AI_TEXT_MAX];
     if (st == NXINSTALL_OK) {
         ai_copy(msg, (int)sizeof(msg), res.manifest.name);

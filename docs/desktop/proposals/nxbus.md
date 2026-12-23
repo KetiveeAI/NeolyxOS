@@ -30,7 +30,7 @@ structs with size asserts, every message at most 1024 bytes, the kernel's
 | Client library (freestanding, no libc, no allocation) | `sdk/nxbus/nxbus.c`, `make -C sdk/nxbus` |
 | Pure checks, tables, built-in policy | `desktop/shell/nxbus/nxbus_check.c` |
 | Broker (accept, requests, queues, delivery) | `desktop/shell/nxbus/nxbus_broker.c` |
-| Desktop hooks (identity, App Permissions, "open" fallback, "install") | `desktop/shell/nxbus/nxbus_desktop.c` |
+| Desktop hooks (identity, App Permissions, "open" fallback, "install", the store verbs) | `desktop/shell/nxbus/nxbus_desktop.c` |
 
 The desktop starts the broker right after the window server and polls it once
 per frame loop iteration, so a request waits at most one frame tick (16 ms).
@@ -91,6 +91,10 @@ longest name it lies under, and only that service's owner may publish on it.
   the package is refused (the desktop shows and logs why), `-NXB_ENOENT`
   for a missing file. See `System/Library/Specs/nxpkg.md`, "Installing on
   NeolyxOS".
+- **Invoke "store-keys" and "store-catalogue"** (reserved in the same way) hand
+  the desktop a file of the store. It keeps the file when it is correctly
+  signed and newer, at most once per 10 seconds for each verb and program.
+  Codes: `System/Library/Specs/nxstore.md`, "What the desktop keeps".
 - **Events of private services** reach only system processes and the same
   identified app (`nxb_event_visible`).
 - **Links** are plain channels between two apps; each side must check what it

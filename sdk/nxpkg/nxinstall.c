@@ -6,6 +6,8 @@
  */
 
 #include "nxinstall.h"
+#include <nxcrypto/sha2.h>
+#include <nxcrypto/common.h>
 
 /* ============ Small string helpers (freestanding) ============ */
 
@@ -462,6 +464,14 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
                                      const nxsign_key_t *keys, size_t key_count,
                                      const nxinstall_fs_t *fs, uint8_t *scratch,
                                      nxinstall_result_t *out, char *error) {
+    return nxinstall_package_with(buf, len, root, keys, key_count, 0, fs, scratch, out, error);
+}
+
+nxinstall_status_t nxinstall_package_with(const uint8_t *buf, size_t len, const char *root,
+                                          const nxsign_key_t *keys, size_t key_count,
+                                          const nxinstall_policy_t *policy,
+                                          const nxinstall_fs_t *fs, uint8_t *scratch,
+                                          nxinstall_result_t *out, char *error) {
     if (error) error[0] = '\0';
     if (!fs_ok(fs) || !out || !scratch) return NXINSTALL_ERR_ARG;
     ctx_t c = { fs, error };
@@ -491,6 +501,15 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
         return NXINSTALL_ERR_SIGNATURE;
     }
     s_join3(out->signer, sizeof(out->signer), keys[signer].name, "", "");
+    if (policy) {
+        uint8_t sha[32];
+        why[0] = '\0';
+        if (!policy->allow || nxc_sha256(buf, len, sha) != NXC_OK ||
+            policy->allow(policy->ctx, m, keys[signer].id, sha, why) != 1) {
+            report(&c, 1, "refused: ", m->bundle_id, ": ", why[0] ? why : "not allowed");
+            return NXINSTALL_ERR_POLICY;
+        }
+    }
 
     /* 2. Folder names */
     paths_t p;
@@ -603,6 +622,7 @@ const char *nxinstall_strerror(nxinstall_status_t status) {
     case NXINSTALL_ERR_CONFLICT: return "another app is installed under that name";
     case NXINSTALL_ERR_IO:       return "a file could not be written";
     case NXINSTALL_ERR_OLDER:    return "a newer version is installed";
+    case NXINSTALL_ERR_POLICY:   return "the package may not be installed on this system";
     }
     return "unknown error";
 }

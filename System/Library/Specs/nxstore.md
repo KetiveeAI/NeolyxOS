@@ -107,6 +107,59 @@ before. That is the desktop's job, because it needs a state and a clock.
 A catalogue that names a newer key list than the reader has is answered with
 `NXCAT_ERR_NEEDS_KEYS`: fetch `keys.nxk` first.
 
+## What the desktop keeps
+
+Only the desktop decides (`sdk/nxpkg/nxstore.h`; `desktop/shell/store_state.c`
+connects it). Apps can read these files, not write them.
+
+| Path | What | Written by |
+| --- | --- | --- |
+| `/System/Library/Keys/store/*.pub` | root keys, at most 4 | the image |
+| `/System/Library/Store/source` | the server's address, one `https://` line | the image |
+| `/System/Library/Store/keys.nxk` | optional first key list | the image |
+| `/System/Library/Store/minimums` | lines `built <unix time>`, `keys-serial <n>`, `catalogue-serial <n>` | the image |
+| `/Library/Store/keys.nxk`, `catalogue.nxc` | the newest accepted files | the desktop |
+| `/Library/Store/state` | what may never go back | the desktop |
+
+An app hands over a downloaded file with NXBus INVOKE `store-keys` or
+`store-catalogue` and its path under `/Users`. The answer is
+`NXB_INVOKED_SYSTEM` when the file is in use now (or was already), or:
+
+| Code | Meaning |
+| --- | --- |
+| `-NXB_EPERM` | not signed as it must be, older than the accepted one, or it needs a newer key list |
+| `-NXB_EAGAIN` | the same program used this verb less than 10 seconds ago |
+| `-NXB_ENOENT`, `-NXB_EINVAL`, `-NXB_EMSGSIZE` | no such file, a path outside `/Users`, or empty or too large |
+| `-NXB_ENOMEM` | out of memory, or the disk could not save it |
+| `-NXB_ENOEXEC` | this system has no store root key |
+
+The reason is in `/Library/Logs/install.log`.
+
+**State file.** Little-endian: `NXSS`, u16 version 1, u16 0, u64 key list
+serial, SHA-256 of that file, u64 catalogue serial, SHA-256 of that file, u64
+newest `issued` accepted, u32 number of revoked keys (at most 256), 12 bytes 0,
+then 32 bytes per revoked key id, then the SHA-256 of everything before. A
+damaged state is dropped, logged and made again from the saved lists and the
+image's minimums. A key list that would revoke more than 256 keys in all is
+refused, so that none is forgotten.
+
+**Saving.** `X.new` is written and flushed, `X` becomes `X.old`, `X.new`
+becomes `X`, flushed, `X.old` is removed. The list is saved before the state.
+At start the desktop ends whatever a power cut interrupted, before anything
+else writes.
+
+**Time** is the latest of the hardware clock, the image's build time and the
+newest `issued` accepted. A newer list that has already expired is still
+accepted, because its revocations count, but nothing is offered from it.
+
+**Packages.** The keys of `/System/Library/Keys/packages` and the list's
+package keys are trusted, except revoked ones and any key the list names for
+the catalogue. A package of a retired key, or of one past its not_after, is
+accepted only when the current catalogue lists exactly that file. If the
+catalogue lists the app, the package must be signed by the key it names and
+must not be below min_version. These rules hold for every caller and every
+file, also after the lists have expired.
+
 ## Making the files
 
 ```

@@ -53,11 +53,12 @@ typedef struct {
     int (*open_path)(const nxbus_peer_t *caller, const char *path, void *ctx);
 
     /*
-     * INVOKE "install" (NXB_VERB_INSTALL): never routed to an app handler;
-     * the checked path goes here. 0 when the system took the request (it
-     * asks the user), or a negative NXB_E* code. NULL: -NXB_ENOEXEC.
+     * INVOKE of a system verb (nxb_verb_is_system: "install", "store-keys",
+     * "store-catalogue"): never routed to an app handler; the verb and the
+     * checked path go here. 0 when the system took the request, or a
+     * negative NXB_E* code. NULL: -NXB_ENOEXEC.
      */
-    int (*install_path)(const nxbus_peer_t *caller, const char *path, void *ctx);
+    int (*system_verb)(const nxbus_peer_t *caller, const char *verb, const char *path, void *ctx);
 
     /*
      * A connection resolve was called for has closed (any reason). The

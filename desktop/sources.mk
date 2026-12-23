@@ -115,8 +115,8 @@ AREA_NXBUS_SRC    = shell/nxbus/nxbus_broker.c shell/nxbus/nxbus_check.c shell/n
 # App packages: install service (verify, confirm, install) and the shared
 # SDK code it uses (sdk/nxpkg: format, manifest, signatures, install
 # engine; lib/nxcrypto: Ed25519 and SHA-2)
-AREA_INSTALL_SRC  = shell/app_install.c shell/app_install_text.c ../sdk/nxpkg/nxpkg.c ../sdk/nxpkg/nxmanifest.c ../sdk/nxpkg/nxapp.c \
-                    ../sdk/nxpkg/nxsign.c ../sdk/nxpkg/nxinstall.c \
+AREA_INSTALL_SRC  = shell/app_install.c shell/app_install_text.c shell/store_state.c ../sdk/nxpkg/nxpkg.c ../sdk/nxpkg/nxmanifest.c ../sdk/nxpkg/nxapp.c \
+                    ../sdk/nxpkg/nxsign.c ../sdk/nxpkg/nxinstall.c ../sdk/nxpkg/nxcatalogue.c ../sdk/nxpkg/nxstore.c \
                     ../lib/nxcrypto/src/ed25519.c ../lib/nxcrypto/src/fe25519.c ../lib/nxcrypto/src/sha256.c \
                     ../lib/nxcrypto/src/sha512.c ../lib/nxcrypto/src/util.c
 # lib/nxcrypto and NXCanvas both define nxc_status_str; the desktop uses

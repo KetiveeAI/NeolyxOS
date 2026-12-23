@@ -76,7 +76,8 @@ typedef enum {
     NXINSTALL_ERR_NAME,       /* the app name cannot be a folder name */
     NXINSTALL_ERR_CONFLICT,   /* another app (other bundle_id) has that name */
     NXINSTALL_ERR_IO,         /* a file system call failed */
-    NXINSTALL_ERR_OLDER       /* a newer version of the app is installed */
+    NXINSTALL_ERR_OLDER,      /* a newer version of the app is installed */
+    NXINSTALL_ERR_POLICY      /* the caller's policy refused the package */
 } nxinstall_status_t;
 
 /* What a path is, as fs->kind reports it */
@@ -152,6 +153,30 @@ nxinstall_status_t nxinstall_package(const uint8_t *buf, size_t len, const char 
                                      const nxsign_key_t *keys, size_t key_count,
                                      const nxinstall_fs_t *fs, uint8_t *scratch,
                                      nxinstall_result_t *out, char *error);
+
+/*
+ * A rule of the caller about who may sign what (the desktop: the store's key
+ * states, nxstore_allow). Asked once, after the signature was verified and
+ * before anything is written.
+ */
+typedef struct {
+    void *ctx;
+    /* @key_id:      id of the key whose signature was verified
+     * @file_sha256: SHA-256 of the whole package file
+     * @why:         NXAPP_ERROR_MAX bytes; the reason when refused
+     * Returns 1 to go on, anything else refuses the package. */
+    int (*allow)(void *ctx, const nxmanifest_t *m, const uint8_t key_id[NXSIGN_ID_LEN],
+                 const uint8_t file_sha256[32], char *why);
+} nxinstall_policy_t;
+
+/**
+ * nxinstall_package_with - nxinstall_package with a policy. NULL: none.
+ */
+nxinstall_status_t nxinstall_package_with(const uint8_t *buf, size_t len, const char *root,
+                                          const nxsign_key_t *keys, size_t key_count,
+                                          const nxinstall_policy_t *policy,
+                                          const nxinstall_fs_t *fs, uint8_t *scratch,
+                                          nxinstall_result_t *out, char *error);
 
 /**
  * nxinstall_check_installed - The rules of step 5 on their own: may the app

@@ -248,7 +248,10 @@ processes only (`SIP_PROT_ADMIN`), and no app is a system process.
    refused too, wherever the package came from and also when the newer one is
    installed under another name; there is no override. The same version may
    be installed again. Versions compare as three numbers
-   (`nxmanifest_version_compare`). A refusal is shown and logged.
+   (`nxmanifest_version_compare`). The store's key list and catalogue apply
+   to every package as well: a revoked key or a version the store withdrew is
+   refused (`nxstore.md`, "What the desktop keeps"). A refusal is shown and
+   logged.
 3. It shows a dialog with the app, version (for an update both, "Update from
    1.2.0 to 1.3.0"), signer, the declared permissions (for an update the added
    ones first), the app that asked and the bundle id. Only a click on Install continues;
@@ -294,8 +297,9 @@ started again).
 ## Not done yet
 
 - Permissions are declared but not enforced.
-- One release key is trusted (`config/package-keys/neolyx-release.pub`); no
-  key rotation or revocation yet.
+- Keys can be rotated and revoked with the store's key list, but no image has
+  a store root key yet; until then only the image's keys count
+  (`config/package-keys/neolyx-release.pub`).
 - No uninstall, and the dock does not show installed bundles.
 - Double-clicking a package in Files does not start an install yet.
 
