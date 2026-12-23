@@ -44,8 +44,8 @@
 #   --virtio-gpu        add a virtio-gpu-pci device next to the default VGA
 #                       (the VGA stays the boot display)
 #   --flag NAME         write \EFI\BOOT\NAME into the image copy, for the
-#                       loader's opt-in switches (NAME ends in .flg, e.g.
-#                       virtiogpu.flg). Repeatable.
+#                       loader's switches (NAME ends in .flg, e.g.
+#                       novirtiogpu.flg). Repeatable.
 #
 # Output in --out: serial.log, summary.txt (key=value lines), screen.ppm
 # (and screen-virtio.ppm with --virtio-gpu --screenshot).
