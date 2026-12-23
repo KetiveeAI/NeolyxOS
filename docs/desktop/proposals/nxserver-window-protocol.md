@@ -92,7 +92,9 @@ cost described above. Not recommended for the Preview.
   gesture, window animation or Stage; not the menu bar strip, the title bar
   (window controls) or a resize edge; not where the dock or taskbar could
   react (its edge band at full magnification plus 64 px, and a 4 px strip at
-  every screen edge for autohide); no sidebar window. The client draws its
+  every screen edge for autohide); no sidebar or picture-in-picture window;
+  no window's controls under the pointer; no captured pointer (a button held
+  in the content). The client draws its
   own hover from the pointer events it gets and commits that damage; the
   shell damages only the cursor's old and new rectangles (nothing with the
   hardware cursor). Any other move, including one that enters or leaves such

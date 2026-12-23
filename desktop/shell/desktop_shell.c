@@ -2807,25 +2807,29 @@ static int shell_overlay_open(void) {
  * Errs towards 0 (0 means: redraw as for any input). Checked: no overlay,
  * menu, dialog, OSD, gesture, animation or Stage; not the menu bar strip;
  * nowhere the dock could react (magnification, tooltips, autohide edges);
- * no sidebar window (its tab sits outside its frame); the topmost window
- * there is a client window, the point is in its content (not the title bar
- * with its window controls), not on a resize edge, and no other window has
- * the pointer captured.
+ * no sidebar window (its tab sits outside its frame) and no picture-in-
+ * picture window (drawn above all others whatever its z order); no window's
+ * controls under the point (they draw hover, and can show through a
+ * translucent window); the topmost window there is a client window, the
+ * point is in its content (not its title bar), not on a resize edge, and no
+ * window has the pointer captured.
  */
 static uint32_t pointer_quiet_window(int32_t x, int32_t y) {
     if (shell_overlay_open() || shell_busy() || stage_active() || g_mouse_capture_id != 0) return 0;
     if (y < (int32_t)WM_MENUBAR_H + 2) return 0;
     if (dock_pointer_may_react(x, y)) return 0;
     for (int i = 0; i < MAX_WINDOWS; i++) {
-        if (!g_windows[i].id) continue;
-        wm_window_state_t *st = wm_get_window_state(g_windows[i].id);
-        if (st && st->mode == WIN_MODE_SIDEBAR) return 0;
+        desktop_window_t *o = &g_windows[i];
+        if (!o->id) continue;
+        wm_window_state_t *st = wm_get_window_state(o->id);
+        if (st && (st->mode == WIN_MODE_SIDEBAR || st->mode == WIN_MODE_PIP)) return 0;
+        if (o->visible && !o->minimized && traffic_light_at(o, x, y) >= 0) return 0;
     }
     desktop_window_t *w = window_at_point(x, y);
     if (!w || !nxserver_owns_window(w->id)) return 0;
     if (y < w->y + WIN_TITLE_H) return 0;
     uint32_t edges = 0;
-    if (resize_target_at(x, y, &edges) != NULL || edges != 0) return 0;
+    if (resize_target_at(x, y, &edges) != NULL) return 0;
     return w->id;
 }
 
@@ -4484,7 +4488,8 @@ void desktop_run(void) {
             if (event.type == INPUT_TYPE_MOUSE_MOVE || event.type == INPUT_TYPE_MOUSE_BUTTON) {
                 /* Mouse event. A quiet move (pointer_move_quiet) is not
                  * shell activity: no full redraw for it. */
-                uint32_t quiet_before = pointer_quiet_window(g_desktop.mouse_x, g_desktop.mouse_y);
+                uint32_t quiet_before = event.type == INPUT_TYPE_MOUSE_MOVE
+                                        ? pointer_quiet_window(g_desktop.mouse_x, g_desktop.mouse_y) : 0;
                 uint8_t buttons_before = g_desktop.mouse_buttons;
                 desktop_handle_mouse(event.mouse.dx, event.mouse.dy, event.mouse.buttons);
                 if (event.mouse.wheel != 0) desktop_handle_scroll(event.mouse.wheel);

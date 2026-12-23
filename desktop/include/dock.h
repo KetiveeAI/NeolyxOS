@@ -129,12 +129,13 @@ int dock_handle_key(uint8_t scancode, uint8_t pressed);
 
 /* 1 while the context menu is open. */
 int dock_menu_is_open(void);
+void dock_menu_close(void);
 
 /* 1 when the dock or taskbar could draw differently with the pointer at
  * (x, y) (magnification, tooltips, autohide reveal, menu, drag). Errs
- * towards 1; the shell redraws everything for pointer moves where it is 1. */
+ * towards 1; the shell redraws everything for pointer moves where it is 1.
+ * 0 before dock_init (nothing of the dock is drawn yet). */
 int dock_pointer_may_react(int x, int y);
-void dock_menu_close(void);
 
 /* ============ Pinned apps ============ */
 
