@@ -425,7 +425,7 @@ static void expect_file(nxf_result_t r, int requests) {
 static void expect_error(nxf_result_t r, nxf_result_t want, int requests, int kept) {
     CHECK(r == want, "%s, not %s", nxf_word(r), nxf_word(want));
     CHECK(size_of(final_path) == -1 && work.path[0] == '\0', "a file has the name");
-    CHECK((size_of(part) > 0) == kept, "part of %lld bytes", (long long)size_of(part));
+    CHECK(kept ? size_of(part) > 0 : size_of(part) == -1, "part of %lld bytes", (long long)size_of(part));
     CHECK(requests < 0 || served == requests, "%d requests, not %d", served, requests);
     CHECK(biggest_write_total <= SIZE, "more was written than the file has");
 }
