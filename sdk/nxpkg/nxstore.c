@@ -11,11 +11,13 @@
 
 /* The state file: header, revoked key ids, then SHA-256 of all before it.
  * The hash finds damage; that only the system writes here is SIP's job.
- *   0 "NXSS"  4 u16 version 1  6 u16 0  8 u64 key list serial  16 32 hash
- *   48 u64 catalogue serial  56 32 hash  88 u64 newest issued
- *   96 u32 revoked count  100 12 reserved 0 */
-#define STATE_HEADER 112
-#define STATE_VERSION 1
+ *   0 "NXSS"  4 u16 version 2  6 u16 0  8 u64 key list serial  16 32 hash
+ *   48 u64 catalogue serial  56 32 hash  88 u64 key list serial it names
+ *   96 u64 newest issued of a key list  104 u64 newest issued of a catalogue
+ *   112 32 id of the key that signed that catalogue
+ *   144 u32 revoked count  148 12 reserved 0 */
+#define STATE_HEADER 160
+#define STATE_VERSION 2
 
 /* nxstore_t.unsaved: what the disk does not hold yet */
 #define DIRTY_KEYS      1
@@ -43,6 +45,7 @@ static int same(const uint8_t *a, const uint8_t *b, size_t n) {
     return 1;
 }
 static uint64_t max64(uint64_t a, uint64_t b) { return a > b ? a : b; }
+static uint64_t min64(uint64_t a, uint64_t b) { return a < b ? a : b; }
 
 /* Append to @dst; cuts, always ends it */
 static void cat(char *dst, size_t cap, const char *s) {
@@ -139,8 +142,11 @@ static size_t build_state(const nxstore_t *st, uint8_t *out) {
     copy(out + 16, st->seen_keys.sha256, 32);
     wr64(out + 48, st->seen_catalogue.serial);
     copy(out + 56, st->seen_catalogue.sha256, 32);
-    wr64(out + 88, st->newest);
-    wr32(out + 96, st->revoked_count);
+    wr64(out + 88, st->seen_catalogue_keys);
+    wr64(out + 96, st->newest_keys);
+    wr64(out + 104, st->newest_catalogue);
+    copy(out + 112, st->newest_signer, NXSIGN_ID_LEN);
+    wr32(out + 144, st->revoked_count);
     copy(out + STATE_HEADER, st->revoked, (size_t)st->revoked_count * NXSIGN_ID_LEN);
     return nxc_sha256(out, n, out + n) == NXC_OK ? n + 32 : 0;
 }
@@ -195,23 +201,42 @@ static void apply_revoked(nxstore_t *st) {
     }
 }
 
+/* Catalogues are ordered by the key list they name, then by serial. So one
+ * that names a newer key list always counts as newer: whoever had a catalogue
+ * key cannot block the store beyond the key list that replaces the key, not
+ * even with the highest serial there is. <0, 0 or >0 against what was seen */
+static int catalogue_order(const nxstore_t *st, uint64_t keys_serial, uint64_t serial) {
+    if (keys_serial != st->seen_catalogue_keys) return keys_serial < st->seen_catalogue_keys ? -1 : 1;
+    return serial == st->seen_catalogue.serial ? 0 : serial < st->seen_catalogue.serial ? -1 : 1;
+}
+
+/* A catalogue's part of the time. 1 when it moved */
+static int catalogue_time(nxstore_t *st, uint64_t issued, const uint8_t signer[NXSIGN_ID_LEN]) {
+    if (issued <= st->newest_catalogue) return 0;
+    st->newest_catalogue = issued;
+    copy(st->newest_signer, signer, NXSIGN_ID_LEN);
+    return 1;
+}
+
 /* Take what a state file remembers; several copies add up. 0 or -1 */
 static int merge_state(nxstore_t *st, const uint8_t *b, size_t len) {
     uint8_t hash[32];
     if (len < STATE_HEADER + 32 || !same(b, (const uint8_t *)"NXSS", 4) || b[4] != STATE_VERSION || b[5] || b[6] || b[7])
         return -1;
-    uint32_t count = rd32(b + 96);
+    uint32_t count = rd32(b + 144);
     if (count > NXSTORE_REVOKED_MAX || len != STATE_HEADER + (size_t)count * NXSIGN_ID_LEN + 32) return -1;
     if (nxc_sha256(b, len - 32, hash) != NXC_OK || !same(hash, b + len - 32, 32)) return -1;
     if (rd64(b + 8) > st->seen_keys.serial) {
         st->seen_keys.serial = rd64(b + 8);
         copy(st->seen_keys.sha256, b + 16, 32);
     }
-    if (rd64(b + 48) > st->seen_catalogue.serial) {
+    if (catalogue_order(st, rd64(b + 88), rd64(b + 48)) > 0) {
+        st->seen_catalogue_keys = rd64(b + 88);
         st->seen_catalogue.serial = rd64(b + 48);
         copy(st->seen_catalogue.sha256, b + 56, 32);
     }
-    st->newest = max64(st->newest, rd64(b + 88));
+    st->newest_keys = max64(st->newest_keys, rd64(b + 96));
+    (void)catalogue_time(st, rd64(b + 104), b + 112);
     for (uint32_t i = 0; i < count; i++) {
         if (remember_revoked(st, b + STATE_HEADER + (size_t)i * NXSIGN_ID_LEN) != 0) return -1;
     }
@@ -230,7 +255,15 @@ static nxstore_result_t check_serial(const nxstore_seen_t *seen, uint64_t min, u
 uint64_t nxstore_now(const nxstore_t *st, uint64_t rtc) {
     if (!st) return rtc;
     if (rtc > 0x7FFFFFFFFFFFFFFFull) rtc = 0;            /* the clock call failed */
-    return max64(rtc, max64(st->built, st->newest));
+    return max64(max64(rtc, st->built), max64(st->newest_keys, st->newest_catalogue));
+}
+
+/* Whether the key that signed the catalogue may still sign one. If not, the
+ * catalogue only serves to refuse packages. */
+static int catalogue_current(const nxstore_t *st, uint64_t now) {
+    if (!st->catalogue_file) return 0;
+    const nxkeys_entry_t *e = nxkeys_find(&st->keys, st->catalogue.signer);
+    return e && e->role == NXKEYS_ROLE_CATALOGUE && e->state == NXKEYS_ACTIVE && (!e->not_after || now <= e->not_after);
 }
 
 nxstore_status_t nxstore_status(const nxstore_t *st, uint64_t rtc) {
@@ -238,7 +271,7 @@ nxstore_status_t nxstore_status(const nxstore_t *st, uint64_t rtc) {
     uint64_t now = nxstore_now(st, rtc);
     if (st->keys_len == 0) return NXSTORE_NO_KEYS;
     if (now > st->keys.expires) return NXSTORE_KEYS_EXPIRED;
-    if (!st->catalogue_file) return NXSTORE_NO_CATALOGUE;
+    if (!catalogue_current(st, now)) return NXSTORE_NO_CATALOGUE;
     return now > st->catalogue.expires ? NXSTORE_CATALOGUE_EXPIRED : NXSTORE_READY;
 }
 
@@ -249,6 +282,23 @@ static void drop_catalogue(nxstore_t *st) {
     st->catalogue_file = 0;
     st->catalogue_len = 0;
     clear(&st->catalogue, sizeof(st->catalogue));
+}
+
+/*
+ * Check a catalogue that was accepted before. Its key may have been retired
+ * since, or be past its not_after: it still says which packages to refuse.
+ * One signed by a revoked key, or by one that is not listed, says nothing.
+ */
+static nxcat_status_t open_accepted(const nxstore_t *st, const uint8_t *buf, size_t len, nxcat_t *out, char *error) {
+    static nxkeys_t keys;
+    keys = st->keys;
+    for (uint32_t i = 0; i < keys.count; i++) {
+        nxkeys_entry_t *e = &keys.keys[i];
+        if (e->role != NXKEYS_ROLE_CATALOGUE || e->state == NXKEYS_REVOKED) continue;
+        e->state = NXKEYS_ACTIVE;
+        e->not_after = 0;
+    }
+    return nxcat_open(buf, len, &keys, 0, out, error);
 }
 
 /* Check a key list and use it. Does not save. */
@@ -266,7 +316,7 @@ static nxstore_result_t use_keys(nxstore_t *st, const uint8_t *buf, size_t len, 
     if (r != NXSTORE_OK) return r;
     if (st->keys_len && list.serial == st->seen_keys.serial && list.serial == st->keys.serial) return NXSTORE_SAME;
 
-    int known = list.serial == st->seen_keys.serial && list.issued <= st->newest;
+    int known = list.serial == st->seen_keys.serial && list.issued <= st->newest_keys;
     uint32_t more = 0;
     for (uint32_t i = 0; i < list.count; i++)
         more += list.keys[i].state == NXKEYS_REVOKED && !nxstore_is_revoked(st, list.keys[i].key.id);
@@ -282,33 +332,52 @@ static nxstore_result_t use_keys(nxstore_t *st, const uint8_t *buf, size_t len, 
     st->keys = list;
     st->seen_keys.serial = list.serial;
     copy(st->seen_keys.sha256, sha, 32);
-    st->newest = max64(st->newest, list.issued);
+    st->newest_keys = max64(st->newest_keys, list.issued);
     st->unsaved |= DIRTY_KEYS | (known ? 0 : DIRTY_STATE);
     apply_revoked(st);
 
-    /* The catalogue in use must still be signed by an active key */
     if (st->catalogue_file) {
         nxcat_t again;
         char why[NXCAT_ERROR_MAX];
-        if (nxcat_open(st->catalogue_file, st->catalogue_len, &st->keys, nxstore_now(st, rtc), &again, why) != NXCAT_OK) {
+        if (open_accepted(st, st->catalogue_file, st->catalogue_len, &again, why) != NXCAT_OK) {
             say(st, "the saved catalogue is no longer valid: ", why, 0);
             drop_catalogue(st);
+        } else if (!catalogue_current(st, nxstore_now(st, rtc))) {
+            say(st, "the key of the saved catalogue was replaced; it only serves to refuse packages now", 0, 0);
         }
+    }
+    /* Nor does a revoked key keep its word about the time */
+    if (st->newest_catalogue && nxstore_is_revoked(st, st->newest_signer)) {
+        st->newest_catalogue = 0;
+        clear(st->newest_signer, sizeof(st->newest_signer));
+        if (st->catalogue_file)
+            (void)catalogue_time(st, min64(st->catalogue.issued, st->keys.expires), st->catalogue.signer);
+        st->unsaved |= DIRTY_STATE;
     }
     return NXSTORE_OK;
 }
 
-static nxstore_result_t use_catalogue(nxstore_t *st, const uint8_t *buf, size_t len, uint64_t rtc, char *error) {
+/* @saved: it comes from the library, so it was accepted before */
+static nxstore_result_t take_catalogue(nxstore_t *st, const uint8_t *buf, size_t len, uint64_t rtc, char *error, int saved) {
     uint8_t sha[32];
     nxcat_t c;
     if (st->root_count == 0) return NXSTORE_ERR_NOT_SET_UP;
     if (st->keys_len == 0) return NXSTORE_ERR_NEEDS_KEYS;
-    nxcat_status_t cs = nxcat_open(buf, len, &st->keys, nxstore_now(st, rtc), &c, error);
+    uint64_t now = nxstore_now(st, rtc);
+    nxcat_status_t cs = saved ? open_accepted(st, buf, len, &c, error) : nxcat_open(buf, len, &st->keys, now, &c, error);
     if (cs != NXCAT_OK) return cs == NXCAT_ERR_NEEDS_KEYS ? NXSTORE_ERR_NEEDS_KEYS : NXSTORE_ERR_INVALID;
     if (nxc_sha256(buf, len, sha) != NXC_OK) return NXSTORE_ERR_INVALID;
-    nxstore_result_t r = check_serial(&st->seen_catalogue, st->min_catalogue, c.serial, sha);
-    if (r != NXSTORE_OK) return r;
-    if (st->catalogue_file && c.serial == st->catalogue.serial) return NXSTORE_SAME;
+    int order = catalogue_order(st, c.keys_serial, c.serial);
+    if (c.serial < st->min_catalogue || order < 0) return NXSTORE_ERR_OLD;
+    if (order == 0 && !same(st->seen_catalogue.sha256, sha, 32)) return NXSTORE_ERR_FORKED;
+    if (order == 0 && st->catalogue_file) return NXSTORE_SAME;
+    /* A key list vouches for its catalogue keys until it expires, no longer:
+     * that is what ends the use of a stolen key where new lists are blocked.
+     * It also keeps a catalogue from moving the time past that day. */
+    if (!saved && max64(now, c.issued) > st->keys.expires) {
+        set_error(error, "the key list has expired; a newer one is needed first");
+        return NXSTORE_ERR_NEEDS_KEYS;
+    }
     uint8_t *mine = st->alloc(len);
     if (!mine) {
         set_error(error, "not enough memory for the catalogue");
@@ -320,12 +389,19 @@ static nxstore_result_t use_catalogue(nxstore_t *st, const uint8_t *buf, size_t 
     st->catalogue_len = (uint32_t)len;
     st->catalogue = c;
     st->catalogue.base = mine;
-    int known = c.serial == st->seen_catalogue.serial && c.issued <= st->newest;
+    st->seen_catalogue_keys = c.keys_serial;
     st->seen_catalogue.serial = c.serial;
     copy(st->seen_catalogue.sha256, sha, 32);
-    st->newest = max64(st->newest, c.issued);
-    st->unsaved |= DIRTY_CATALOGUE | (known ? 0 : DIRTY_STATE);
+    int moved = catalogue_time(st, min64(c.issued, st->keys.expires), c.signer);
+    st->unsaved |= DIRTY_CATALOGUE | (order == 0 && !moved ? 0 : DIRTY_STATE);
     return NXSTORE_OK;
+}
+
+static nxstore_result_t use_catalogue(nxstore_t *st, const uint8_t *buf, size_t len, uint64_t rtc, char *error) {
+    return take_catalogue(st, buf, len, rtc, error, 0);
+}
+static nxstore_result_t use_saved_catalogue(nxstore_t *st, const uint8_t *buf, size_t len, uint64_t rtc, char *error) {
+    return take_catalogue(st, buf, len, rtc, error, 1);
 }
 
 typedef nxstore_result_t (*use_fn)(nxstore_t *, const uint8_t *, size_t, uint64_t, char *);
@@ -506,7 +582,7 @@ int nxstore_load(nxstore_t *st, const nxinstall_fs_t *fs, void *(*alloc)(size_t)
             if (r != NXSTORE_OK && r != NXSTORE_SAME && r != NXSTORE_ERR_OLD) say(st, "the image's key list is not usable: ", nxstore_strerror(r), 0);
         }
         if (st->keys_len == 0 && remembered) say(st, "the accepted key list is gone; a new one is needed", 0, 0);
-        load_saved(st, NXSTORE_CATALOGUE_NAME, buf, NXCAT_FILE_MAX, rtc, use_catalogue, DIRTY_CATALOGUE);
+        load_saved(st, NXSTORE_CATALOGUE_NAME, buf, NXCAT_FILE_MAX, rtc, use_saved_catalogue, DIRTY_CATALOGUE);
     }
     release(buf);
     if (st->unsaved && writable) (void)save_all(st);

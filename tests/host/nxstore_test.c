@@ -7,6 +7,10 @@
  *   - key states: active, retired, past not_after, revoked; a revoked key
  *     stays revoked when a later list omits or re-lists it, and overrides
  *     the image's keys;
+ *   - a stolen catalogue key: whatever it signed, a new key list that revokes
+ *     it restores the store; without one it works at most until the key list
+ *     expires;
+ *   - the catalogue of a replaced key still refuses withdrawn versions;
  *   - damaged saved files are dropped, a disk that fails is reported;
  *   - the rules reach the install engine (nxinstall_package_with).
  * Power cuts: store_powercut_test.c.
@@ -265,11 +269,10 @@ static void test_key_states(void) {
     CHECK(!allow("org.neolyx.paint", "2.0.0", PKG, 8, T0) && !allow("not.listed", "1.0.0", PKG, 7, T0), "nothing else");
     CHECK(!allow("org.neolyx.paint", "2.0.0", PKG, 7, T0 + 15 * DAY), "nor when the catalogue has expired");
 
-    /* Retiring or revoking the catalogue's key drops the catalogue */
-    CHECK(keys(make_keys(3, T0, RT, A, A, A), T0) == NXSTORE_OK && st.catalogue_file == NULL && nxstore_status(&st, T0) == NXSTORE_NO_CATALOGUE,
-          "catalogue key retired");
+    /* Without the catalogue's key nothing is offered (test_replaced_key) */
+    CHECK(keys(make_keys(3, T0, RT, A, A, A), T0) == NXSTORE_OK && nxstore_status(&st, T0) == NXSTORE_NO_CATALOGUE, "catalogue key retired");
     CHECK(cata(make_cat(2, T0, 3, CAT, "0.0.0", PKG, 0, 7), T0) == NXSTORE_ERR_INVALID, "it signs nothing new");
-    CHECK(cata(make_cat(1, T0, 3, CAT2, "0.0.0", PKG, 0, 7), T0) == NXSTORE_ERR_FORKED, "the serial is still remembered");
+    CHECK(cata(make_cat(1, T0, 1, CAT2, "0.0.0", PKG, 0, 7), T0) == NXSTORE_ERR_FORKED, "the serial is still remembered");
     CHECK(cata(make_cat(2, T0, 3, CAT2, "0.0.0", PKG, 0, 7), T0) == NXSTORE_OK, "the next key does");
     boot(T0);
     CHECK(st.catalogue.serial == 2 && nxstore_status(&st, T0) == NXSTORE_READY, "saved");
@@ -307,6 +310,96 @@ static void test_key_states(void) {
           !nxstore_withdrawn(&st, "a.b", "1.0.0"), "by version");
     CHECK(cata(make_cat(2, T0, 1, CAT, "0.0.0", PKG, NXCAT_FLAG_WITHDRAWN, 7), T0) == NXSTORE_OK &&
           nxstore_withdrawn(&st, "org.neolyx.paint", "9.0.0") && allow("org.neolyx.paint", "9.0.0", PKG, 7, T0), "by flag: a warning, not a block");
+}
+
+/* A stolen catalogue key, used as badly as it can be */
+static void test_stolen_key(void) {
+    const uint64_t top = ~0ull;
+    for (int restart = 0; restart < 2; restart++) {
+        for (int late = 0; late < 2; late++) {
+            /* late: issued on the last day the key list allows */
+            new_machine(T0);
+            CHECK(keys(make_keys(1, T0, A, A, A, A), T0) == NXSTORE_OK && cata(plain_cat(5, T0), T0) == NXSTORE_OK, "start");
+            CHECK(cata(make_cat(top, T0 + (late ? 90 : 1) * DAY, 1, CAT, "9.0.0", PKG2, 0, 1), T0) == NXSTORE_OK, "the thief's catalogue: %s", err);
+            if (restart) boot(T0);
+            CHECK(cata(make_cat(6, T0 + 2 * DAY, 1, CAT2, "0.0.0", PKG, 0, 1), T0) == NXSTORE_ERR_OLD, "it blocks the store, for now");
+            CHECK(nxstore_now(&st, T0) <= st.keys.expires && nxstore_status(&st, T0) != NXSTORE_KEYS_EXPIRED, "it cannot make the key list expire");
+
+            /* The remedy of the design: a new key list */
+            CHECK(keys(make_keys(2, T0 + 2 * DAY, RV, A, A, A), T0 + 2 * DAY) == NXSTORE_OK, "new key list: %s", err);
+            if (restart) boot(T0 + 2 * DAY);
+            CHECK(!st.catalogue_file && allow("org.neolyx.paint", "1.0.0", PKG, 1, T0 + 2 * DAY), "nothing of the thief's catalogue is left");
+            CHECK(nxstore_now(&st, T0 + 2 * DAY) == T0 + 2 * DAY, "nor its time");
+            CHECK(cata(make_cat(6, T0 + 2 * DAY, 2, CAT2, "2.0.0", PKG, 0, 1), T0 + 2 * DAY) == NXSTORE_OK &&
+                  nxstore_status(&st, T0 + 2 * DAY) == NXSTORE_READY, "an honest catalogue is accepted: %s", err);
+            CHECK(!allow("org.neolyx.paint", "1.0.0", PKG, 1, T0 + 2 * DAY) && allow("org.neolyx.paint", "2.0.0", PKG, 1, T0 + 2 * DAY), "and counts");
+            if (restart) boot(T0 + 2 * DAY);
+            CHECK(nxstore_status(&st, T0 + 2 * DAY) == NXSTORE_READY && st.catalogue.serial == 6, "saved");
+            CHECK(cata(make_cat(7, T0 + 3 * DAY, 1, CAT2, "0.0.0", PKG, 0, 1), T0 + 3 * DAY) == NXSTORE_ERR_OLD, "one for the older key list is a rollback");
+            CHECK(cata(make_cat(5, T0 + 3 * DAY, 2, CAT2, "0.0.0", PKG, 0, 1), T0 + 3 * DAY) == NXSTORE_ERR_OLD, "and so is a lower serial");
+            int w = writes;
+            boot(T0 + 2 * DAY);
+            CHECK(writes == w, "a normal start writes nothing");
+        }
+    }
+
+    /* A catalogue key of its own stays trusted: only the thief's time goes */
+    new_machine(T0);
+    CHECK(keys(make_keys(1, T0, A, A, A, A), T0) == NXSTORE_OK && cata(make_cat(1, T0 + 80 * DAY, 1, CAT, "0.0.0", PKG, 0, 1), T0) == NXSTORE_OK &&
+          cata(make_cat(2, T0 + 3 * DAY, 1, CAT2, "0.0.0", PKG, 0, 1), T0) == NXSTORE_OK && nxstore_now(&st, T0) == T0 + 80 * DAY, "two keys");
+    CHECK(keys(make_keys(2, T0 + 2 * DAY, RV, A, A, A), T0) == NXSTORE_OK && nxstore_now(&st, T0) == T0 + 3 * DAY &&
+          nxstore_status(&st, T0) == NXSTORE_READY, "back to the honest catalogue's time");
+
+    /* New lists are blocked: no new catalogue once the key list expired */
+    new_machine(T0);
+    CHECK(keys(make_keys(1, T0, A, A, A, A), T0) == NXSTORE_OK && cata(make_cat(1, T0, 1, CAT, "2.0.0", PKG, 0, 1), T0) == NXSTORE_OK, "start");
+    CHECK(cata(plain_cat(2, T0 + 90 * DAY), T0 + 90 * DAY + 1) == NXSTORE_ERR_NEEDS_KEYS && strstr(err, "expired"), "after 90 days: %s", err);
+    CHECK(cata(plain_cat(2, T0 + 90 * DAY + 1), T0) == NXSTORE_ERR_NEEDS_KEYS && nxstore_now(&st, T0) == T0, "issued after that, with a clock that is behind");
+    boot(T0 + 100 * DAY);
+    CHECK(st.catalogue.serial == 1 && !allow("org.neolyx.paint", "1.0.0", PKG, 1, T0 + 100 * DAY), "the last one still refuses withdrawn versions");
+    CHECK(keys(make_keys(2, T0 + 99 * DAY, A, A, A, A), T0 + 100 * DAY) == NXSTORE_OK &&
+          cata(make_cat(2, T0 + 99 * DAY, 2, CAT, "0.0.0", PKG, 0, 1), T0 + 100 * DAY) == NXSTORE_OK, "a new key list, then a catalogue");
+}
+
+/* The key of the catalogue is retired, or its not_after has passed: the
+ * catalogue offers nothing, and goes on refusing */
+static void test_replaced_key(void) {
+    for (int how = 0; how < 2; how++) {
+        const char *what = how ? "not_after" : "retired";
+        uint64_t t = how ? T0 + 11 : T0;
+        new_machine(T0);
+        blob_t f = make_keys(1, T0, A, A, RT, A);
+        if (how) {
+            nxkeys_t l;
+            nxsign_key_t root = key_of(ROOT, "r");
+            CHECK(nxkeys_open(f.b, f.len, &root, 1, &l, err) == NXCAT_OK, "reopen");
+            l.keys[0].not_after = T0 + 10;
+            CHECK(nxkeys_write(&l, ROOT, f.b, sizeof(f.b), &f.len, err) == NXCAT_OK, "write");
+        }
+        CHECK(keys(f, T0) == NXSTORE_OK && cata(make_cat(1, T0, 1, CAT, "2.0.0", PKG, 0, 7), T0) == NXSTORE_OK, "start");
+        CHECK(allow("org.neolyx.paint", "2.0.0", PKG, 7, T0), "%s: before, the listed file of an old package key", what);
+        if (!how) CHECK(keys(make_keys(2, T0, RT, A, RT, A), T0) == NXSTORE_OK, "retired");
+        for (int restarted = 0; restarted < 2; restarted++) {
+            CHECK(st.catalogue_file && nxstore_status(&st, t) == NXSTORE_NO_CATALOGUE, "%s: offers nothing", what);
+            CHECK(!allow("org.neolyx.paint", "1.0.0", PKG2, 7, t) && strstr(why, "key the store names"), "%s: another signer: %s", what, why);
+            CHECK(!allow("org.neolyx.paint", "2.0.0", PKG, 7, t) && strstr(why, "old key"), "%s: vouches for no file: %s", what, why);
+            CHECK(nxstore_withdrawn(&st, "org.neolyx.paint", "1.0.0"), "%s: still warns", what);
+            CHECK(cata(make_cat(2, T0, 1, CAT, "0.0.0", PKG, 0, 7), t) == NXSTORE_ERR_INVALID, "%s: signs nothing new", what);
+            int w = writes;
+            boot(t);
+            CHECK(writes == w && !strstr(all_log, "dropped"), "%s: kept over a restart", what);
+        }
+        /* Revoked is another matter */
+        CHECK(keys(make_keys(3, T0, RV, A, A, A), t) == NXSTORE_OK && !st.catalogue_file, "%s, then revoked", what);
+    }
+
+    /* The version rule, with an active package key */
+    new_machine(T0);
+    CHECK(keys(make_keys(1, T0, A, A, A, A), T0) == NXSTORE_OK && cata(make_cat(1, T0, 1, CAT, "2.0.0", PKG, 0, 7), T0) == NXSTORE_OK &&
+          keys(make_keys(2, T0, RT, A, A, A), T0) == NXSTORE_OK, "start");
+    CHECK(!allow("org.neolyx.paint", "1.9.0", PKG, 9, T0) && strstr(why, "2.0.0") && allow("org.neolyx.paint", "2.0.0", PKG, 9, T0), "min_version still counts");
+    CHECK(cata(make_cat(2, T0, 2, CAT2, "1.0.0", PKG, 0, 7), T0) == NXSTORE_OK && nxstore_status(&st, T0) == NXSTORE_READY &&
+          allow("org.neolyx.paint", "1.9.0", PKG, 9, T0), "until the next catalogue");
 }
 
 static void test_revoked_room(void) {
@@ -441,6 +534,8 @@ int main(void) {
     test_rollback();
     test_clock();
     test_key_states();
+    test_stolen_key();
+    test_replaced_key();
     test_revoked_room();
     test_damage();
     test_engine();
