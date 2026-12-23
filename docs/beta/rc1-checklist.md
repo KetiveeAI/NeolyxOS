@@ -43,7 +43,7 @@ decision), **Unknown** (not verified).
 | 21 | The store client and Store app work | Open | Not on `main`; proposal in #99, waiting for decision 11 | S7 |
 | 22 | Settings runs as its own process | Open | Still inside the desktop process on `main` | S2 |
 | 23 | RAM above 4 GB is safe to use | Open | Not started; D7 approved 2026-12-22, Option A | S9 |
-| 24 | The loader builds without gnu-efi | Met in QEMU once the D8 pull requests are merged | Own headers, library and `tools/elf2pe`; `make -C boot check` finds no third-party code and two builds are identical. Boots to the desktop on q35 and pc, with and without `diagnose.flg`, with the same text as the gnu-efi build. Not tried on real hardware | S9 |
+| 24 | The loader builds without gnu-efi | Met in QEMU once the D8 pull requests are merged | Own headers, library and `tools/elf2pe`; `make -C boot check` finds no third-party code and two builds are identical. Boots to the desktop on q35 and pc, with and without `diagnose.flg`, with the same text as the gnu-efi build except two memory addresses the firmware chooses. Not tried on real hardware | S9 |
 
 ## 2. Owner decisions still open
 
