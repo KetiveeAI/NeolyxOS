@@ -127,6 +127,21 @@ static inline int ahci_transfer_valid(uint64_t lba, uint32_t count) {
     return 1;
 }
 
+/* Host capability CAP.S64A: the controller takes 64-bit addresses */
+#define AHCI_CAP_S64A       (1u << 31)
+
+/*
+ * ahci_dma_needs_bounce - 1 when a controller cannot reach [@addr, @addr +
+ * @bytes) itself and the data must go through a buffer below 4 GB.
+ *
+ * @cap: the HBA's CAP register. Without S64A the upper 32 address bits are
+ * ignored, so a transfer would silently hit the wrong memory.
+ */
+static inline int ahci_dma_needs_bounce(uint32_t cap, uint64_t addr, uint64_t bytes) {
+    if (cap & AHCI_CAP_S64A) return 0;
+    return addr + bytes < addr || addr + bytes > (1ull << 32);
+}
+
 /*
  * ahci_err_name - Short text for a result code (for logs).
  */

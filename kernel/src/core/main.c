@@ -405,7 +405,8 @@ void nx_kernel_start(void) {
         serial_puts("[KERNEL] Desktop service registered (STARTING)\n");
         
         /*
-         * Kernel-owned page tables: identity map 0-4GB (supervisor only).
+         * Kernel-owned page tables: identity map 0-4GB and the RAM above
+         * it (supervisor only).
          * The framebuffer is supervisor only too: the desktop presents
          * through fb.flip_rects, and nothing else may draw on the screen.
          * Everything a process owns lives in its private window.
@@ -430,6 +431,11 @@ void nx_kernel_start(void) {
         if (addrspace_init() != 0) {
             serial_puts("[KERNEL] ERROR: per-process address spaces unavailable\n");
         } else {
+#ifdef PMM_STRESS_TEST
+            /* Test builds only: use every free page once (src/mm/pmm_stress.c) */
+            extern int pmm_stress_run(void);
+            (void)pmm_stress_run();
+#endif
             /* FPU/SSE + per-process FXSAVE areas (userspace uses SSE) */
             process_fpu_init();
             

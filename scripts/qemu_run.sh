@@ -11,7 +11,11 @@
 #   --image FILE        image to boot (default: neolyx.img)
 #   --cpus N            virtual CPUs (default: 2)
 #   --mem SIZE          memory, QEMU syntax such as 1G or 4G (default: 4G)
-#   --machine TYPE      QEMU machine: pc (default) or q35
+#   --machine TYPE      QEMU machine: pc (default) or q35. q35 puts about 2 GB
+#                       of RAM below 4 GB, pc about 3 GB; the rest is above
+#   --low-ram SIZE      put at most SIZE of the memory below 4 GB and the rest
+#                       above, so a 2 GB guest can test RAM above 4 GB
+#                       (QEMU max-ram-below-4g), such as --mem 2G --low-ram 1G
 #   --boot-timeout SEC  seconds to wait for the desktop (default: 360)
 #   --run NAME[:SEC[:TEXT]]
 #                       after the desktop is ready, launch /apps/NAME from the
@@ -69,6 +73,7 @@ IMAGE="$ROOT/neolyx.img"
 CPUS=2
 MEM=4G
 MACHINE=pc
+LOW_RAM=""
 BOOT_TIMEOUT=360
 OUT="$ROOT/build/qemu-run"
 IDLE=0
@@ -92,6 +97,7 @@ while [ $# -gt 0 ]; do
         --cpus)         [ $# -ge 2 ] || fail "--cpus needs a number"; CPUS="$2"; shift 2 ;;
         --mem)          [ $# -ge 2 ] || fail "--mem needs a size"; MEM="$2"; shift 2 ;;
         --machine)      [ $# -ge 2 ] || fail "--machine needs a type"; MACHINE="$2"; shift 2 ;;
+        --low-ram)      [ $# -ge 2 ] || fail "--low-ram needs a size"; LOW_RAM="$2"; shift 2 ;;
         --boot-timeout) [ $# -ge 2 ] || fail "--boot-timeout needs seconds"; BOOT_TIMEOUT="$2"; shift 2 ;;
         --run)          [ $# -ge 2 ] || fail "--run needs a program name"; RUNS+=("$2"); shift 2 ;;
         --idle)         [ $# -ge 2 ] || fail "--idle needs seconds"; IDLE="$2"; shift 2 ;;
@@ -115,6 +121,7 @@ is_uint "$IDLE" || fail "--idle must be a whole number of seconds"
 is_uint "$WAIT_VM" || fail "--wait-vm must be a whole number of seconds"
 case "$MACHINE" in pc|q35) ;; *) fail "--machine must be pc or q35" ;; esac
 case "$MEM" in *[!0-9MG]*|'') fail "--mem must look like 1024M or 4G" ;; esac
+case "$LOW_RAM" in *[!0-9MG]*) fail "--low-ram must look like 1024M or 1G" ;; esac
 [ -f "$IMAGE" ] || fail "image not found: $IMAGE (run ./build_all.sh and ./rebuild_image.sh)"
 for r in "${RUNS[@]}"; do
     name="${r%%:*}"
@@ -200,11 +207,12 @@ NET_ARGS=()
 GPU_ARGS=()
 [ "$VGPU" -eq 1 ] && GPU_ARGS=(-device virtio-gpu-pci,id=vgpu0)
 
-log "booting $(basename "$IMAGE"): ${CPUS} CPU, ${MEM} RAM, accel ${ACCEL_NAME}"
+log "booting $(basename "$IMAGE"): ${MACHINE}, ${CPUS} CPU, ${MEM} RAM, accel ${ACCEL_NAME}"
 summary accel "$ACCEL_NAME"
 summary cpus "$CPUS"
 summary mem "$MEM"
 summary machine "$MACHINE"
+[ -n "$LOW_RAM" ] && summary low_ram "$LOW_RAM"
 summary virtio_gpu "$VGPU"
 summary flags "\"${FLAGS[*]:-}\""
 
@@ -220,7 +228,7 @@ summary other_vms_at_start "$OTHER_VMS"
 
 START_NS=$(date +%s%N)
 qemu-system-x86_64 "${ACCEL[@]}" -bios "$OVMF" \
-    -machine "$MACHINE",usb=off \
+    -machine "$MACHINE,usb=off${LOW_RAM:+,max-ram-below-4g=$LOW_RAM}" \
     -device ahci,id=ahci0 \
     -drive file="$WORK/boot.img",format=raw,if=none,id=boot \
     -device ide-hd,drive=boot,bus=ahci0.0 \

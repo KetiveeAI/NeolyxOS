@@ -42,7 +42,7 @@ decision), **Unknown** (not verified).
 | 20 | The known limits (section 3) are in the release notes | Open | Release notes not written | S10 |
 | 21 | The store client and Store app work | PR open | Design approved 2026-12-23 (decision 11). Built in six stacked pull requests, all up for review (#122, #123, #125, #127, #128 and the one after it); tested with throwaway keys and a local server. Then the owner opens the store: `docs/beta/store-setup.md` | S7 |
 | 22 | Settings runs as its own process | PR open | `/apps/Settings`, asks the desktop for each change (`docs/desktop/proposals/settings-process.md`); `scripts/qemu_settings_test.sh`, `settings_check_test` | S2 |
-| 23 | RAM above 4 GB is safe to use | Open | Not started; D7 approved 2026-12-22, Option A | S9 |
+| 23 | RAM above 4 GB is safe to use | Met in QEMU once the D7 pull request is merged | The kernel maps all RAM up to 64 GB and the allocator uses the same limit. With 8 GB on q35 and pc, a test kernel wrote and checked every free page, and the desktop runs with no free RAM left below 4 GB (q35). Guests larger than 8 GB and real hardware were not tried (`docs/kernel/proposals/beta-memory-layout.md`, section 4) | S9 |
 | 24 | The loader builds without gnu-efi | Met in QEMU on c1956c7 | #117, #118 and #119. Own headers, library and `tools/elf2pe`; `make -C boot check` finds no third-party code and two builds are identical. Boots to the desktop on q35 and pc, with and without `diagnose.flg`, with the same text as the gnu-efi build except two memory addresses the firmware chooses. That comparison, `scripts/qemu_power_test.sh` and `scripts/qemu_setup_test.sh` (all checks passed) ran on the #119 branch; CI booted c1956c7 itself to the desktop on pc. Not tried on real hardware | S9 |
 
 ## 2. Owner decisions still open
@@ -51,7 +51,7 @@ decision), **Unknown** (not verified).
 |---|----------|----------------|-------------------------------------|
 | 1 | Milestone dates and scope: **decided 2026-12-22**, option B in `docs/beta/workstreams.md` (freeze 2027-01-31, RC1 2027-02-14, RC2 2027-02-21, beta 2027-02-25) | Nothing now | Answered |
 | 2 | Display security: **decided 2026-12-22** for Part A, cursor shapes and text clipboard; translucent windows wait until after the beta. #96 and #101 are merged | Nothing now | Answered |
-| 3 | D7: RAM above 4 GB: **decided 2026-12-22**, Option A (`docs/kernel/proposals/beta-memory-layout.md`) | Nothing now; the work is item 23. Until then the page allocator can hand out memory the kernel has not mapped, and the kernel then stops | Answered |
+| 3 | D7: RAM above 4 GB: **decided 2026-12-22**, Option A (`docs/kernel/proposals/beta-memory-layout.md`) | Nothing now; the work is item 23 | Answered |
 | 4 | D8: loader without gnu-efi: **decided 2026-12-22**, as proposed (`docs/kernel/proposals/beta-loader-without-gnu-efi.md`) | Nothing now; built, see item 24 | Answered |
 | 5 | USB keyboard, mouse and boot stick (S8, paused; due about 2026-12-01) | Use on PCs without PS/2 input, and starting from a stick with a working disk | The beta is for VMs only |
 | 6 | Who may read files under `/System` (SIP read policy, ops #184) | Today any app can read them, except `/System/Security` | The beta ships that way and must say so |
@@ -68,7 +68,8 @@ decision), **Unknown** (not verified).
   OVMF. NeolyxOS has not been verified on real hardware.
 - **Input is PS/2 only.** There is no USB keyboard, mouse or storage driver.
 - **One CPU is used**, whatever the machine has. `info` always reports 1.
-- **Memory above 4 GB** is not safe to use until D7 is done.
+- **At most 64 GB of memory is used.** More is ignored. Tested in VMs with up
+  to 8 GB only.
 - **No memory protection hardening**: no NX, SMEP, SMAP or ASLR on
   2026-11-30 (`docs/security/weak-points-2026-11-30.md`, item 1; not checked
   again).
