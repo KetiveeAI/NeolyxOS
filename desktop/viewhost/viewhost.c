@@ -363,10 +363,17 @@ int viewhost_run(const viewhost_app_t *app, int argc, char **argv) {
     }
     vh_log("window open", 0);
 
+    uint64_t poll_at = 0;
+    uint32_t poll_ms = app->poll_ms >= 1u && app->poll_ms <= 1000u ? app->poll_ms : 1000u;
     g_host.running = 1;
     g_host.dirty = 1;
     while (g_host.running) {
         uint64_t now = nx_gettime();
+        if (app->poll && now >= poll_at) {
+            if (app->poll()) g_host.dirty = 1;
+            now = nx_gettime();
+            poll_at = now + poll_ms;
+        }
         if (g_host.redraw_at && now >= g_host.redraw_at) { g_host.redraw_at = 0; g_host.dirty = 1; }
         if (now - g_host.last_draw_ms >= VH_IDLE_REDRAW_MS) g_host.dirty = 1;
         if (g_host.dirty && !g_host.busy && now - g_host.last_draw_ms >= VH_MIN_FRAME_MS) vh_draw();
@@ -378,6 +385,10 @@ int viewhost_run(const viewhost_app_t *app, int argc, char **argv) {
         if (g_host.dirty && !g_host.busy) wait = VH_MIN_FRAME_MS;
         if (g_host.redraw_at) {
             uint64_t until = g_host.redraw_at > now ? g_host.redraw_at - now : 0;
+            if (until < wait) wait = until;
+        }
+        if (app->poll) {
+            uint64_t until = poll_at > now ? poll_at - now : 0;
             if (until < wait) wait = until;
         }
         nxw_event_t ev;

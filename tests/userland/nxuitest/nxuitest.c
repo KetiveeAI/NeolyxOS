@@ -9,9 +9,13 @@
  *   - builds a window with a title label, a status label, a 3x2 grid of
  *     buttons and a "keys" label, and makes it resizable;
  *   - checks NxUI's handle validation (bad handles are refused);
+ *   - checks that a handler registration with a bad handle, no handler or
+ *     a negative token is refused;
  *   - runs it with nxui_run: the window server draws the title bar and the
- *     close button, clicks on the buttons call rx_ui_on_action and update
- *     the status label, typed keys call rx_ui_on_key and show in the keys
+ *     close button; the first five buttons use the older action ids and
+ *     call rx_ui_on_action, the sixth has its own handler
+ *     (nxui_button_on_click); both update the status label. Typed keys go
+ *     to the window's handler (nxui_window_on_key) and show in the keys
  *     label;
  *   - nxui_run returns when the window is closed; the test then checks
  *     that no bridge error happened during the run.
@@ -70,8 +74,29 @@ void rx_ui_on_action(int64_t action) {
     nxui_label_set_text(g_status, s);
 }
 
-/* Called by NxUI for every typed character */
+/* The sixth button's own handler; the token must come back unchanged */
+#define SIX_TOKEN 600
+static int64_t g_six_clicks, g_bad_tokens;
+static void on_six(int64_t token) {
+    g_clicks++;
+    g_six_clicks++;
+    if (token != SIX_TOKEN) g_bad_tokens++;
+    say("handler, token ", token, "");
+    nxui_label_set_text(g_status, nxui_concat("Six (own handler), clicks ",
+                                              nxui_format_number((double)g_clicks, 0)));
+}
+
+/* The window has its own key handler, so NxUI must not call this hook */
+static int64_t g_hook_keys;
 void rx_ui_on_key(int64_t key) {
+    (void)key;
+    g_hook_keys++;
+}
+
+/* The window's key handler: called by NxUI for every typed character */
+#define KEY_TOKEN 7
+static void on_key(int64_t token, int64_t key) {
+    if (token != KEY_TOKEN) g_bad_tokens++;
     g_keycount++;
     say("key ", key, "");
     if (key >= 32 && key < 127) {
@@ -109,7 +134,17 @@ int main(void) {
     static const char *names[6] = { "One", "Two", "Three", "Four", "Five", "Six" };
     for (int i = 0; i < 6; i++) {
         nxui_handle_t b = nxui_button_create(names[i]);
-        nxui_button_set_action(b, i + 1);
+        if (i < 5) {
+            nxui_button_set_action(b, i + 1);
+        } else {
+            int64_t before = nxui_error_count();
+            check(nxui_button_on_click(0, on_six, SIX_TOKEN) == -1, "on_click: a zero handle is refused", 0);
+            check(nxui_button_on_click(win, on_six, SIX_TOKEN) == -1, "on_click: a window is not a button", 0);
+            check(nxui_button_on_click(b, 0, SIX_TOKEN) == -1, "on_click: no handler is refused", 0);
+            check(nxui_button_on_click(b, on_six, -1) == -1, "on_click: a negative token is refused", 0);
+            check(nxui_error_count() == before + 4, "each refusal is counted", nxui_error_count() - before);
+            check(nxui_button_on_click(b, on_six, SIX_TOKEN) == 0, "nxui_button_on_click", 0);
+        }
         nxui_button_set_colors(b, i % 2 ? 0x3A4A6A : 0x5A3A6A, 0xFFFFFF);
         nxui_add(grid, b);
     }
@@ -121,6 +156,15 @@ int main(void) {
     nxui_add(root, g_keys);
     nxui_window_set_root(win, root);
     nxui_window_set_background(win, 0x1C2230);
+    {
+        int64_t before = nxui_error_count();
+        check(nxui_window_on_key(lbl, on_key, KEY_TOKEN) == -1, "on_key: a label is not a window", 0);
+        check(nxui_window_on_key(win, 0, KEY_TOKEN) == -1, "on_key: no handler is refused", 0);
+        check(nxui_window_on_key(win, on_key, -1) == -1, "on_key: a negative token is refused", 0);
+        check(nxui_error_count() == before + 3, "each refusal is counted", nxui_error_count() - before);
+        check(nxui_window_on_key(win, on_key, KEY_TOKEN) == 0, "nxui_window_on_key", 0);
+        baseline += 7;   /* the refusals above and at the sixth button */
+    }
     check(nxui_error_count() == baseline, "the UI builds without errors", nxui_error_count() - baseline);
 
     say("window open: click the buttons, type, resize it, then close it", INT64_MIN, "");
@@ -128,6 +172,9 @@ int main(void) {
     check(run_errors == 0, "nxui_run: no bridge errors during the run", run_errors);
     say("clicks seen ", g_clicks, "");
     say("keys seen ", g_keycount, "");
+    say("clicks on the sixth button ", g_six_clicks, "");
+    check(g_bad_tokens == 0, "every handler got its own token back", g_bad_tokens);
+    check(g_hook_keys == 0, "rx_ui_on_key is not called for a window with a key handler", g_hook_keys);
 
     say(g_failed ? "RESULT: FAIL" : "RESULT: PASS", INT64_MIN, "");
     return g_failed ? 1 : 0;
