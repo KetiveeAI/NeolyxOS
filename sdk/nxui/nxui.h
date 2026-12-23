@@ -44,6 +44,8 @@ typedef int64_t nxui_handle_t;
 /* Event handlers. `token` is the value given at registration, unchanged. */
 typedef void (*nxui_click_handler_t)(int64_t token);
 typedef void (*nxui_key_handler_t)(int64_t token, int64_t key);
+typedef void (*nxui_resize_handler_t)(int64_t token, int64_t width, int64_t height);
+typedef void (*nxui_update_handler_t)(int64_t token);
 
 /* Diagnostics */
 void nxui_log(const char* message);
@@ -51,7 +53,20 @@ int64_t nxui_error_count(void);
 
 /* Window */
 nxui_handle_t nxui_window_create(const char* title, int64_t width, int64_t height);
+/* Make `widget` the content of the window. The widget must not be in a
+ * container or be the root of another window. A root the window had before
+ * is destroyed with everything in it (see nxui_widget_destroy). Not allowed
+ * inside a click handler. 0, or -1 (logged). */
 int64_t nxui_window_set_root(nxui_handle_t window, nxui_handle_t widget);
+/* Size of the window's content in pixels, or -1 (logged) for a bad handle.
+ * Before nxui_run this is the size asked for at creation. */
+int64_t nxui_window_width(nxui_handle_t window);
+int64_t nxui_window_height(nxui_handle_t window);
+/* Call handler(token, width, height) when nxui_run first shows the window
+ * and after every change of its size. It runs outside event dispatch, like
+ * the update handler, and is followed by it. 0, or -1 (logged) for a bad
+ * handle, a NULL handler or a negative token. */
+int64_t nxui_window_on_resize(nxui_handle_t window, nxui_resize_handler_t handler, int64_t token);
 int64_t nxui_window_set_background(nxui_handle_t window, int64_t rgb);
 /* Let the user resize (and tile) the window; windows are not resizable by
  * default. Call before nxui_run. 0, or -1 for a bad handle. */
@@ -89,6 +104,32 @@ int64_t nxui_button_set_action(nxui_handle_t button, int64_t action_id);
 int64_t nxui_button_on_click(nxui_handle_t button, nxui_click_handler_t handler, int64_t token);
 int64_t nxui_button_set_colors(nxui_handle_t button, int64_t bg_rgb, int64_t fg_rgb);
 int64_t nxui_button_set_font_size(nxui_handle_t button, int64_t size);
+
+/* Changing the widget tree while the application runs
+ *
+ * A click handler runs while the renderer walks the widget tree, so the
+ * tree must keep its shape there: nxui_insert, nxui_remove,
+ * nxui_widget_destroy and nxui_window_set_root are refused (logged, -1)
+ * inside a click handler. Do them in the update handler:
+ *
+ * nxui_on_update(handler, token): handler(token) is called after the events
+ * of a turn have been handled (clicks, keys, a resize) and before the window
+ * is drawn again. No other handler is running then. One handler for the
+ * application; a second call replaces it. 0, or -1 (logged) for a NULL
+ * handler or a negative token.
+ */
+int64_t nxui_on_update(nxui_update_handler_t handler, int64_t token);
+/* Put `child` at position `index` (0..number of children) of `container`.
+ * The child must not be in a container or be a window's root. */
+int64_t nxui_insert(nxui_handle_t container, nxui_handle_t child, int64_t index);
+/* Take `child` out of `container`. The child stays alive with everything in
+ * it, and may be inserted again or destroyed. */
+int64_t nxui_remove(nxui_handle_t container, nxui_handle_t child);
+/* Free a widget and everything in it. It must not be in a container
+ * (remove it first) or be a window's root. Its handle and the handles of
+ * all widgets in it stop being valid: using one afterwards is refused as a
+ * stale handle. Their slots are free for new widgets. */
+int64_t nxui_widget_destroy(nxui_handle_t widget);
 
 /* Application
  *

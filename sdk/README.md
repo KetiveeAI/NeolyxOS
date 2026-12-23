@@ -209,6 +209,34 @@ lets the user tile and resize the window (before `nxui_run`; default off).
 On a resize the layout is redone at the new size; the app needs no code
 for it.  Titles longer than 63 bytes are cut at a UTF-8 boundary (logged).
 
+#### Changing the widget tree while the app runs
+
+```c
+int64_t nxui_insert(nxui_handle_t container, nxui_handle_t child, int64_t index);
+int64_t nxui_remove(nxui_handle_t container, nxui_handle_t child);
+int64_t nxui_widget_destroy(nxui_handle_t widget);
+int64_t nxui_on_update(nxui_update_handler_t handler, int64_t token);
+int64_t nxui_window_on_resize(nxui_handle_t window, nxui_resize_handler_t handler, int64_t token);
+int64_t nxui_window_width(nxui_handle_t window);
+int64_t nxui_window_height(nxui_handle_t window);
+```
+
+- `nxui_remove` takes a widget out of its container; it stays alive and can
+  be inserted again. `nxui_widget_destroy` frees a widget that is in no
+  container, with everything in it. All handles into the freed tree are
+  refused afterwards as stale, and their slots are used again.
+- A click handler runs while the renderer walks the tree, so `nxui_insert`,
+  `nxui_remove`, `nxui_widget_destroy` and `nxui_window_set_root` are
+  refused there. Do them in the update handler: `nxui_on_update` registers
+  one function that NxUI calls after the events of a turn are handled and
+  before the window is drawn.
+- The resize handler is called when the window is first shown and after
+  every change of its size, and is followed by the update handler.
+- `nxui_window_set_root` on a window that already has a root destroys the
+  old root and releases its handles.
+
+Host test: `tests/userland/nxuitree` (`make test`, no reoxc needed).
+
 Formatting helpers (`nxui_format_number`, `nxui_format_input`,
 `nxui_concat`) predate REOX string operations; new code can use string
 interpolation and `+` instead.  Their results live in a ring of 8 static

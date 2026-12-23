@@ -80,12 +80,42 @@ typedef struct {
     nxui_click_handler_t on_click;
     nxui_key_handler_t on_key;
     int64_t token;
+    /* windows: resize handler and its token (nxui_window_on_resize) */
+    nxui_resize_handler_t on_resize;
+    int64_t resize_token;
+    /* widgets: slot number (index + 1) of the container this widget is in,
+     * and of the window it is the root of; 0 = none.
+     * windows: slot number of the root widget; 0 = none. */
+    uint32_t parent;
+    uint32_t root_of;
+    uint32_t root;
 } nxui_slot_t;
 
 static nxui_slot_t g_slots[NXUI_MAX_HANDLES];
 static uint32_t g_slot_count = 0;
 /* The window nxui_run is showing; NULL outside nxui_run */
 static const nxui_slot_t* g_run_window = NULL;
+/* Click handlers running right now. The widget tree is being walked then,
+ * so it must not change shape (nxui_tree_locked). */
+static uint32_t g_dispatch_depth = 0;
+/* The widget tree changed shape since the last layout */
+static bool g_tree_changed = false;
+/* nxui_on_update */
+static nxui_update_handler_t g_on_update = NULL;
+static int64_t g_update_token = -1;
+
+static void slot_reset(nxui_slot_t* s) {
+    s->action = -1;
+    s->resizable = false;
+    s->on_click = NULL;
+    s->on_key = NULL;
+    s->token = -1;
+    s->on_resize = NULL;
+    s->resize_token = -1;
+    s->parent = 0;
+    s->root_of = 0;
+    s->root = 0;
+}
 
 static nxui_handle_t make_handle(uint32_t index, uint16_t gen) {
     return ((int64_t)gen << 32) | (int64_t)(index + 1);
@@ -98,11 +128,7 @@ static nxui_handle_t register_handle(void* ptr, nxui_kind_t kind, const char* fn
             g_slots[i].ptr = ptr;
             g_slots[i].kind = kind;
             g_slots[i].generation++;
-            g_slots[i].action = -1;
-            g_slots[i].resizable = false;
-            g_slots[i].on_click = NULL;
-            g_slots[i].on_key = NULL;
-            g_slots[i].token = -1;
+            slot_reset(&g_slots[i]);
             return make_handle(i, g_slots[i].generation);
         }
     }
@@ -114,11 +140,7 @@ static nxui_handle_t register_handle(void* ptr, nxui_kind_t kind, const char* fn
     g_slots[i].ptr = ptr;
     g_slots[i].kind = kind;
     g_slots[i].generation = 1;
-    g_slots[i].action = -1;
-    g_slots[i].resizable = false;
-    g_slots[i].on_click = NULL;
-    g_slots[i].on_key = NULL;
-    g_slots[i].token = -1;
+    slot_reset(&g_slots[i]);
     return make_handle(i, 1);
 }
 
@@ -161,13 +183,118 @@ nxui_handle_t nxui_window_create(const char* title, int64_t width, int64_t heigh
     return register_handle(reox_window_create(title, (int)width, (int)height), NXUI_KIND_WINDOW, "nxui_window_create");
 }
 
+/* Slot number (index + 1) of a slot in the table */
+static uint32_t slot_number(const nxui_slot_t* s) {
+    return (uint32_t)(s - g_slots) + 1;
+}
+
+/* The widget tree may not change shape while a click handler runs: the
+ * renderer is walking the tree to deliver that click. Logs and returns true
+ * when `fn` is called then. */
+static bool nxui_tree_locked(const char* fn) {
+    if (g_dispatch_depth == 0) return false;
+    nxui_fail(fn, "not allowed inside a click handler; do it in the update handler (nxui_on_update)");
+    return true;
+}
+
+/* reox_widget_destroy reports every widget it is about to free: its handle
+ * stops being valid here, so a later use is refused as stale. */
+static void nxui_release_widget(reox_widget_t widget, void* ctx) {
+    uint32_t* released = (uint32_t*)ctx;
+    for (uint32_t i = 0; i < g_slot_count; i++) {
+        nxui_slot_t* s = &g_slots[i];
+        if (s->kind == NXUI_KIND_NONE || s->kind == NXUI_KIND_WINDOW || s->ptr != widget) continue;
+        s->kind = NXUI_KIND_NONE;
+        s->ptr = NULL;
+        slot_reset(s);
+        if (released) (*released)++;
+        return;
+    }
+    /* A widget without a handle: nothing to release (cannot happen for
+     * trees built through NxUI). */
+}
+
+/* Free the detached tree at `s` and release its handles. 0, or -1 (logged)
+ * with nothing freed. */
+static int nxui_destroy_tree(nxui_slot_t* s) {
+    uint32_t released = 0;
+    if (reox_widget_destroy(s->ptr, nxui_release_widget, &released) != 0) return -1;
+    g_tree_changed = true;
+    return 0;
+}
+
 int64_t nxui_window_set_root(nxui_handle_t window, nxui_handle_t widget) {
     nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_window_set_root");
     nxui_slot_t* r = resolve(widget, NXUI_KIND_NONE, "nxui_window_set_root");
     if (!w || !r) return -1;
     if (r->kind == NXUI_KIND_WINDOW) { nxui_fail("nxui_window_set_root", "root must be a widget, not a window"); return -1; }
+    if (nxui_tree_locked("nxui_window_set_root")) return -1;
+    if (w->root == slot_number(r)) return 0;        /* already the root */
+    if (r->parent) { nxui_fail("nxui_window_set_root", "widget is in a container; remove it first"); return -1; }
+    if (r->root_of) { nxui_fail("nxui_window_set_root", "widget is the root of another window"); return -1; }
+    if (w->root) {
+        /* The window owned its old root: free it and release its handles.
+         * (The renderer would free it too, but only one level deep and
+         * without telling the handle table.) */
+        nxui_slot_t* old = &g_slots[w->root - 1];
+        if (reox_window_take_root(w->ptr) != old->ptr) {
+            nxui_fail("nxui_window_set_root", "the window's root is not the widget NxUI recorded");
+            return -1;
+        }
+        old->root_of = 0;
+        w->root = 0;
+        if (nxui_destroy_tree(old) != 0) return -1;
+    }
     reox_window_set_root(w->ptr, r->ptr);
+    w->root = slot_number(r);
+    r->root_of = slot_number(w);
+    g_tree_changed = true;
     return 0;
+}
+
+int64_t nxui_window_width(nxui_handle_t window) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_window_width");
+    if (!w) return -1;
+    return (int64_t)reox_window_get_width(w->ptr);
+}
+
+int64_t nxui_window_height(nxui_handle_t window) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_window_height");
+    if (!w) return -1;
+    return (int64_t)reox_window_get_height(w->ptr);
+}
+
+int64_t nxui_window_on_resize(nxui_handle_t window, nxui_resize_handler_t handler, int64_t token) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_window_on_resize");
+    if (!w) return -1;
+    if (!handler) { nxui_fail("nxui_window_on_resize", "handler is NULL"); return -1; }
+    if (token < 0) { nxui_fail("nxui_window_on_resize", "token must be >= 0"); return -1; }
+    w->on_resize = handler;
+    w->resize_token = token;
+    return 0;
+}
+
+int64_t nxui_on_update(nxui_update_handler_t handler, int64_t token) {
+    if (!handler) { nxui_fail("nxui_on_update", "handler is NULL"); return -1; }
+    if (token < 0) { nxui_fail("nxui_on_update", "token must be >= 0"); return -1; }
+    g_on_update = handler;
+    g_update_token = token;
+    return 0;
+}
+
+/* Events have been handled and no handler is running: let the application
+ * update its widgets, then lay the tree of `w` (may be NULL) out again if
+ * its shape changed. */
+static void nxui_after_events(const nxui_slot_t* w) {
+    if (g_dispatch_depth != 0) {
+        nxui_fail("nxui_after_events", "called while a click handler is running");
+        return;
+    }
+    if (g_on_update) g_on_update(g_update_token);
+    if (g_tree_changed) {
+        g_tree_changed = false;
+        if (w && w->kind == NXUI_KIND_WINDOW) reox_window_relayout(w->ptr);
+    }
 }
 
 int64_t nxui_window_set_resizable(nxui_handle_t window, bool resizable) {
@@ -238,9 +365,49 @@ int64_t nxui_add(nxui_handle_t container, nxui_handle_t child) {
     nxui_slot_t* k = resolve(child, NXUI_KIND_NONE, "nxui_add");
     if (!c || !k) return -1;
     if (k->kind == NXUI_KIND_WINDOW) { nxui_fail("nxui_add", "a window cannot be a child"); return -1; }
+    if (k->root_of) { nxui_fail("nxui_add", "widget is the root of a window"); return -1; }
     uint32_t before = reox_ffi_error_count();
     reox_container_add(c->ptr, k->ptr);
-    return reox_ffi_error_count() == before ? 0 : -1;
+    if (reox_ffi_error_count() != before) return -1;
+    k->parent = slot_number(c);
+    g_tree_changed = true;
+    return 0;
+}
+
+int64_t nxui_insert(nxui_handle_t container, nxui_handle_t child, int64_t index) {
+    nxui_slot_t* c = resolve(container, NXUI_KIND_CONTAINER, "nxui_insert");
+    nxui_slot_t* k = resolve(child, NXUI_KIND_NONE, "nxui_insert");
+    if (!c || !k) return -1;
+    if (k->kind == NXUI_KIND_WINDOW) { nxui_fail("nxui_insert", "a window cannot be a child"); return -1; }
+    if (k->root_of) { nxui_fail("nxui_insert", "widget is the root of a window"); return -1; }
+    if (nxui_tree_locked("nxui_insert")) return -1;
+    if (!check_int_range(index, 0, NXUI_MAX_HANDLES, "nxui_insert", "index out of range")) return -1;
+    if (reox_container_insert(c->ptr, k->ptr, (int)index) != 0) return -1;
+    k->parent = slot_number(c);
+    g_tree_changed = true;
+    return 0;
+}
+
+int64_t nxui_remove(nxui_handle_t container, nxui_handle_t child) {
+    nxui_slot_t* c = resolve(container, NXUI_KIND_CONTAINER, "nxui_remove");
+    nxui_slot_t* k = resolve(child, NXUI_KIND_NONE, "nxui_remove");
+    if (!c || !k) return -1;
+    if (nxui_tree_locked("nxui_remove")) return -1;
+    if (k->parent != slot_number(c)) { nxui_fail("nxui_remove", "widget is not a child of this container"); return -1; }
+    if (reox_container_remove(c->ptr, k->ptr) != 0) return -1;
+    k->parent = 0;
+    g_tree_changed = true;
+    return 0;
+}
+
+int64_t nxui_widget_destroy(nxui_handle_t widget) {
+    nxui_slot_t* k = resolve(widget, NXUI_KIND_NONE, "nxui_widget_destroy");
+    if (!k) return -1;
+    if (k->kind == NXUI_KIND_WINDOW) { nxui_fail("nxui_widget_destroy", "a window cannot be destroyed"); return -1; }
+    if (nxui_tree_locked("nxui_widget_destroy")) return -1;
+    if (k->parent) { nxui_fail("nxui_widget_destroy", "widget is in a container; remove it first"); return -1; }
+    if (k->root_of) { nxui_fail("nxui_widget_destroy", "widget is the root of a window; set another root first"); return -1; }
+    return nxui_destroy_tree(k) == 0 ? 0 : -1;
 }
 
 int64_t nxui_widget_set_background(nxui_handle_t widget, int64_t rgb) {
@@ -303,7 +470,9 @@ static void nxui_button_trampoline(void* data) {
         return;
     }
     if (s->on_click) {
+        g_dispatch_depth++;
         s->on_click(s->token);
+        g_dispatch_depth--;
         return;
     }
     if (!rx_ui_on_action) {
@@ -313,7 +482,9 @@ static void nxui_button_trampoline(void* data) {
         }
         return;
     }
+    g_dispatch_depth++;
     rx_ui_on_action(s->action);
+    g_dispatch_depth--;
 }
 
 nxui_handle_t nxui_button_create(const char* label) {
@@ -349,6 +520,7 @@ int64_t nxui_button_on_click(nxui_handle_t button, nxui_click_handler_t handler,
 #endif
 
 #ifdef NXUI_HOST_TEST
+#include "widgets/widget.h"
 /* Host tests only (built with -DNXUI_HOST_TEST, never on NeolyxOS): do what a
  * click on the button, or a key in the window, does, without a window server.
  * 0, or -1 (logged) for a bad handle or a button nothing was registered on. */
@@ -367,6 +539,44 @@ int64_t nxui_host_test_key(nxui_handle_t window, int64_t key) {
     nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_host_test_key");
     if (!w) return -1;
     nxui_deliver_key(w, key);
+    return 0;
+}
+
+/* Handle of the child at `index` of a container, 0 past the end, -1
+ * (logged) for a bad handle or a child without a handle. */
+nxui_handle_t nxui_host_test_child_at(nxui_handle_t container, int64_t index) {
+    nxui_slot_t* c = resolve(container, NXUI_KIND_CONTAINER, "nxui_host_test_child_at");
+    if (!c) return -1;
+    /* Children in order: the renderer keeps the order, the table the owner */
+    const nx_widget_t* p = (const nx_widget_t*)c->ptr;
+    if (index < 0 || (size_t)index >= p->child_count) return 0;
+    for (uint32_t i = 0; i < g_slot_count; i++) {
+        if (g_slots[i].kind != NXUI_KIND_NONE && g_slots[i].ptr == (void*)p->children[index]) {
+            return make_handle(i, g_slots[i].generation);
+        }
+    }
+    nxui_fail("nxui_host_test_child_at", "child has no handle");
+    return -1;
+}
+
+/* What NxUI does once the events of a turn are handled: the update handler
+ * runs, and the window's tree is laid out again when its shape changed. */
+int64_t nxui_host_test_update(nxui_handle_t window) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_host_test_update");
+    if (!w) return -1;
+    nxui_after_events(w);
+    return 0;
+}
+
+/* The user gave the window a new size: the renderer's window takes it and
+ * the resize handler runs. */
+int64_t nxui_host_test_resize(nxui_handle_t window, int64_t width, int64_t height) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_host_test_resize");
+    if (!w) return -1;
+    if (!check_int_range(width, 1, 16384, "nxui_host_test_resize", "width out of range")) return -1;
+    if (!check_int_range(height, 1, 16384, "nxui_host_test_resize", "height out of range")) return -1;
+    reox_window_set_size(w->ptr, (int)width, (int)height);
+    if (w->on_resize) w->on_resize(w->resize_token, width, height);
     return 0;
 }
 #endif
@@ -406,6 +616,26 @@ static bool g_resize_queued = false;    /* a REOX_INPUT_RESIZE is in g_evq */
 static reox_ffi_input_event_t g_evq[NXUI_EVQ];
 static uint32_t g_evq_head = 0, g_evq_count = 0;
 static uint64_t g_evq_drops = 0;
+/* An event went to the bridge since the application last updated */
+static bool g_update_due = false;
+/* The window has a size the resize handler has not seen yet */
+static bool g_resize_due = false;
+
+/* Called when the bridge asks for the next event: everything it took before
+ * has been handled, and no handler is running. */
+static void nxui_turn_done(void) {
+    if (g_resize_due) {
+        g_resize_due = false;
+        if (g_run_window && g_run_window->on_resize) {
+            g_run_window->on_resize(g_run_window->resize_token, (int64_t)g_frame.width, (int64_t)g_frame.height);
+        }
+        g_update_due = true;
+    }
+    if (g_update_due) {
+        g_update_due = false;
+        nxui_after_events(g_run_window);
+    }
+}
 
 static void nxui_fail_code(const char* fn, const char* reason, int code) {
     char msg[96];
@@ -446,6 +676,8 @@ static void evq_push(const reox_ffi_input_event_t* ev) {
 static void evq_clear(void) {
     g_evq_head = g_evq_count = 0;
     g_resize_queued = false;
+    g_update_due = false;
+    g_resize_due = false;
 }
 
 /* Turn one libnxwindow event into bridge events (queued). Returns 1 when
@@ -522,9 +754,11 @@ static int evq_deliver(reox_ffi_input_event_t* out) {
             out->width = f.width;
             out->height = f.height;
             out->pitch = f.stride;
+            g_resize_due = true;
         } else if (out->type == REOX_INPUT_KEY && out->pressed && out->keycode != 0) {
             nxui_deliver_key(g_run_window, (int64_t)out->keycode);
         }
+        g_update_due = true;
         return 1;
     }
     return 0;
@@ -563,6 +797,11 @@ static void* host_map_framebuffer(uint32_t* w, uint32_t* h, uint32_t* pitch) {
     *w = g_frame.width;
     *h = g_frame.height;
     *pitch = g_frame.stride;
+    /* The window has its first size (the server may have made it smaller
+     * than asked): tell the application before the first frame is drawn.
+     * The bridge lays the tree out for this size right after. */
+    g_resize_due = true;
+    nxui_turn_done();
     return g_frame.pixels;
 }
 
@@ -681,6 +920,7 @@ static int nxui_wait(nxw_event_t* e, uint64_t ms) {
 
 static int host_poll_input(reox_ffi_input_event_t* ev) {
     if (!ev) return -1;
+    nxui_turn_done();
     if (evq_deliver(ev)) return 1;
     nxw_event_t e;
     int r;
@@ -693,6 +933,7 @@ static int host_poll_input(reox_ffi_input_event_t* ev) {
 
 static int host_wait_event(reox_ffi_input_event_t* ev, uint32_t timeout_ms) {
     if (!ev) return -1;
+    nxui_turn_done();
     if (evq_deliver(ev)) return 1;
     uint64_t limit = timeout_ms == REOX_WAIT_FOREVER ? NX_WAIT_FOREVER : (uint64_t)timeout_ms;
     uint64_t start = nx_gettime();
