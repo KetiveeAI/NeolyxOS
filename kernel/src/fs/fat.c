@@ -331,34 +331,36 @@ int fat_free_chain(fat_mount_t *fat, uint32_t start) {
 
 /* ============ Cluster I/O ============ */
 
+/*
+ * One cluster in one drive command. A command per sector made a 4 KB cluster
+ * cost eight, which is most of the time a large file takes. At most 128
+ * sectors (64 KB, the largest FAT32 cluster), well within one AHCI command.
+ */
+static int fat_cluster_io(fat_mount_t *fat, uint32_t first_sector, void *buffer, int write) {
+    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)fat->device;
+    uint32_t n = fat->sectors_per_cluster;
+    if (!dev || !buffer || n == 0 || n > 128 || fat->bytes_per_sector != FAT_SECTOR_SIZE) return -1;
+    uint64_t lba = dev->partition_offset + first_sector;
+    int rc = write ? ahci_write(dev->port, lba, n, buffer) : ahci_read(dev->port, lba, n, buffer);
+    if (rc != 0) {
+        serial_puts(write ? "[FAT] ERROR: cluster write failed\n" : "[FAT] ERROR: cluster read failed\n");
+        return -1;
+    }
+    return 0;
+}
+
 int fat_read_cluster(fat_mount_t *fat, uint32_t cluster, void *buffer) {
     if (cluster < 2) return -1;
     
     uint32_t first_sector = fat->data_start + (cluster - 2) * fat->sectors_per_cluster;
-    uint8_t *dst = (uint8_t *)buffer;
-    
-    for (uint32_t i = 0; i < fat->sectors_per_cluster; i++) {
-        if (fat_read_sector(fat->device, first_sector + i, dst + i * fat->bytes_per_sector) != 0) {
-            return -1;
-        }
-    }
-    
-    return 0;
+    return fat_cluster_io(fat, first_sector, buffer, 0);
 }
 
 int fat_write_cluster(fat_mount_t *fat, uint32_t cluster, const void *buffer) {
     if (cluster < 2) return -1;
     
     uint32_t first_sector = fat->data_start + (cluster - 2) * fat->sectors_per_cluster;
-    const uint8_t *src = (const uint8_t *)buffer;
-    
-    for (uint32_t i = 0; i < fat->sectors_per_cluster; i++) {
-        if (fat_write_sector(fat->device, first_sector + i, src + i * fat->bytes_per_sector) != 0) {
-            return -1;
-        }
-    }
-    
-    return 0;
+    return fat_cluster_io(fat, first_sector, (void *)(uintptr_t)buffer, 1);
 }
 
 /* ============ Name Conversion ============ */

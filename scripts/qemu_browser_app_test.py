@@ -190,10 +190,13 @@ def run_all(source, out, scenarios):
             if not ok:
                 bad.append(what)
             return ok
+        # Disks next to the results: /tmp may be memory with a quota, and a full
+        # one looks like a broken drive. The monitor socket needs a short path.
         work = tempfile.mkdtemp(prefix="nx-browser-")
+        disks = tempfile.mkdtemp(prefix="disk-", dir=out)
         vm = None
         try:
-            image = make_image(source, work, name + ".img", standin)
+            image = make_image(source, disks, name + ".img", standin)
             prepare = getattr(scenario, "prepare", None)
             extra = prepare(image, work) if prepare else ()
             vm = q.Vm(image, os.path.join(out, name + ".log"), work, extra)
@@ -207,6 +210,7 @@ def run_all(source, out, scenarios):
             if vm:
                 vm.kill()
             shutil.rmtree(work, ignore_errors=True)
+            shutil.rmtree(disks, ignore_errors=True)
 
     jobs = [threading.Thread(target=run, args=j) for j in scenarios]
     for j in jobs:

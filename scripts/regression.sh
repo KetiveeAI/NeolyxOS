@@ -22,7 +22,9 @@
 #   7. scripts/qemu_rescue_test.py: NeolyxOS Rescue from the boot menu
 #   8. scripts/qemu_boot_menu_test.py: nothing behind the boot menu shows or
 #      changes personal files without the password
-#   9. writes report.md and keeps every log.
+#   9. scripts/qemu_erase_test.py: Erase and Start Over leaves nothing
+#      personal on the disk, also when the power is cut
+#  10. writes report.md and keeps every log.
 #
 # VM profiles (owner decision 2026-11-01: VMs first, low resources matter):
 #   low     1 vCPU, 1 GiB
@@ -287,6 +289,16 @@ log "boot menu without a password: $bmenu"
     echo "## Boot menu without a password: $bmenu"
     echo
     grep -a ' FAIL ' "$OUT/boot-menu.log" | sed 's/^/- /'
+    echo
+} >> "$REPORT"
+
+# ---- 9. Erase and Start Over ----
+if scripts/qemu_erase_test.py --out "$OUT/erase" > "$OUT/erase.log" 2>&1; then erase=PASS; else erase=FAIL; STATUS=1; fi
+log "Erase and Start Over: $erase"
+{
+    echo "## Erase and Start Over: $erase"
+    echo
+    grep -a ' FAIL ' "$OUT/erase.log" | sed 's/^/- /'
     echo
 } >> "$REPORT"
 

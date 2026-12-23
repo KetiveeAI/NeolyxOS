@@ -72,6 +72,46 @@ static void reasons(void) {
     CHECK(rf_enabled(&f, RF_ITEM_LOG) && rf_enabled(&f, RF_ITEM_RESTART));
 }
 
+static void word(rf_t *f, const char *w) { while (*w) rf_type(f, *w++); }
+
+static void erasing(void) {
+    rf_t f;
+    rf_init(&f, RF_SHELL, 0);
+    rf_update(&f, 1, 1, 1, 1);                                      /* the browser is open */
+    CHECK(!rf_enabled(&f, RF_ITEM_ERASE) && strstr(rf_detail(&f, RF_ITEM_ERASE), "browser"));
+    CHECK(rf_choose(&f, RF_ITEM_ERASE) == RF_DO_NOTHING && f.page == RF_PAGE_MENU);
+    CHECK(rf_go(&f) == RF_DO_NOTHING);
+    rf_update(&f, 1, 1, 0, 2);
+    CHECK(rf_choose(&f, RF_ITEM_ERASE) == RF_DO_NOTHING && f.page == RF_PAGE_ERASE);
+    CHECK(rf_go(&f) == RF_DO_NOTHING && f.page == RF_PAGE_ERASE);   /* Enter alone */
+    word(&f, "yes");
+    CHECK(!rf_erase_ready(&f) && rf_go(&f) == RF_DO_NOTHING);
+    for (int i = 0; i < 12; i++) rf_type(&f, 8);
+    word(&f, "erases");
+    CHECK(!rf_erase_ready(&f));
+    rf_type(&f, 8);
+    CHECK(rf_erase_ready(&f));
+    f.running = 1;
+    CHECK(rf_go(&f) == RF_DO_NOTHING);
+    f.running = 0;
+    CHECK(rf_back(&f) == 1 && f.page == RF_PAGE_MENU && !f.typed[0]);  /* the word is not kept */
+    rf_choose(&f, RF_ITEM_ERASE);
+    CHECK(!rf_erase_ready(&f));
+    word(&f, "1 e-R a.sEverylongword");
+    CHECK(strlen(f.typed) == RF_TYPED_MAX && !rf_erase_ready(&f));
+    for (int i = 0; i < 12; i++) rf_type(&f, 8);
+    word(&f, "Erase");
+    CHECK(rf_go(&f) == RF_DO_ERASE && f.page == RF_PAGE_ERASING);
+    CHECK(rf_go(&f) == RF_DO_NOTHING && rf_back(&f) == 0 && rf_choose(&f, RF_ITEM_SHUTDOWN) == RF_DO_NOTHING);
+    rf_erase_ended(&f, 0);
+    CHECK(f.page == RF_PAGE_ERASED && rf_back(&f) == 0);
+    CHECK(rf_go(&f) == RF_DO_NOTHING && f.page == RF_PAGE_ERASE);   /* try again: the word again */
+    word(&f, "ERASE");
+    CHECK(rf_go(&f) == RF_DO_ERASE);
+    rf_erase_ended(&f, 1);
+    CHECK(rf_go(&f) == RF_DO_RESTART_NOW);
+}
+
 static void browser_start(void) {
     rf_t f;
     rf_init(&f, RF_BROWSER, 1000);
@@ -102,6 +142,7 @@ int main(void) {
     menu();
     reasons();
     browser_start();
+    erasing();
     printf("[rescue_flow_test] %d checks, %d failed: %s\n", checks, failed, failed ? "FAIL" : "PASS");
     return failed ? 1 : 0;
 }

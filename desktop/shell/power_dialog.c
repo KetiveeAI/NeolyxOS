@@ -65,6 +65,11 @@ void power_dialog_open(int restart) {
     serial_puts(restart ? "[POWER] Restart dialog opened\n" : "[POWER] Shut Down dialog opened\n");
 }
 
+void power_dialog_go(int restart) {
+    power_dialog_open(restart);
+    pf_choose(&g_pf, PF_BTN_GO);
+}
+
 int power_dialog_visible(void) {
     ensure_init();
     return pf_visible(&g_pf);

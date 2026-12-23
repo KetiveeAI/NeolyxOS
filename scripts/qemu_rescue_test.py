@@ -37,7 +37,7 @@ RESCUE, BROWSER = 3, 4              # entries of the boot menu's right-hand list
 WINDOW = b"[CXXHELLO] first frame on screen"
 ENDED = b"[RESCUE] the browser ended"
 UP = b"[RESCUE] network connection is up"
-ITEM_X, ITEM_Y = 640, 315       # Rescue's first item on a 1280x800 screen
+ITEM_X, ITEM_Y = 640, 281       # Rescue's first item on a 1280x800 screen
 
 
 def shot(vm, out, name):
@@ -95,7 +95,7 @@ def shell(vm, out, check):
     check(count_is(vm, b.SPAWN, 2) and count_is(vm, WINDOW, 2, 20), "a click starts it again")
     close_browser(vm, check, 2)
 
-    for _ in range(5):
+    for _ in range(3):                  # Shut Down; Erase and Start Over comes after it
         vm.key("down", 0.15)
     vm.key("ret", 1)
     shot(vm, out, "shutdown")

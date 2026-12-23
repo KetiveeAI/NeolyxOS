@@ -16,6 +16,8 @@
 
 /* Ask for confirmation to shut down (restart = 0) or restart. */
 void power_dialog_open(int restart);
+/* The same without asking: "Saving files..." and then the kernel call. */
+void power_dialog_go(int restart);
 int  power_dialog_visible(void);
 
 /* Draw over everything (w, h: screen size). */

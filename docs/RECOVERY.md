@@ -18,8 +18,8 @@ for boot options". The boot menu has two entries for it:
 | NeolyxOS Rescue | the Rescue screen |
 | Zepra Browser - Get Help Online | Rescue, and the browser as soon as there is a network connection |
 
-The menu appears only on an installed system (the `instald.mrk` marker). An
-installer or build image starts without it, so there is no Rescue there yet.
+The menu appears when the disk has the `instald.mrk` marker: on an installed
+system, and on the images `rebuild_image.sh` makes.
 
 ## How it works
 
@@ -58,6 +58,7 @@ next normal start does that).
 | Zepra Browser | starts `/apps/Zepra --recovery`. Shown disabled, with the reason, when it is not on this system or there is no network connection. |
 | Start-up Log | the saved kernel log of the last normal start (`\EFI\NEOLYX\boot.log`). A Rescue start does not overwrite it. The kernel saves it when the desktop starts, so a start that failed before that is not in it. |
 | Restart, Shut Down | the desktop's own dialog (files are flushed first) |
+| Erase and Start Over | deletes everything people added to this computer, after the word ERASE is typed. NeolyxOS stays and first-run Setup starts again. See below. |
 
 Arrow keys and Enter, or the pointer. When the browser's window closes, the
 Rescue screen is back. While it is minimised the screen is back too, and the
@@ -65,6 +66,33 @@ Zepra item brings the window up again.
 
 With `--rescue=browser` the browser starts by itself once the network is up.
 After 20 s without a connection Rescue stops waiting and says so.
+
+### Erase and Start Over
+
+For a forgotten password, or before giving the computer away. Decided by the
+owner on 2026-12-23. `desktop/shell/erase.c` holds the steps (no drawing, no
+system calls), `erase_fs.c` the file calls:
+
+1. Everything in `/Users`, `/home`, `/tmp`, `/var/tmp`, `/Applications`,
+   `/Library` and `/System/Config` (but Setup's marker): each file is
+   overwritten with zeros where it is, then deleted.
+2. The free space is filled with zeros, for files deleted earlier.
+3. The account files are overwritten and deleted, and Setup's marker last.
+
+The order makes a power cut at any point safe: while a personal file is left
+the accounts lock the computer; when they are gone the marker keeps the lock
+screen shut, and without it there is nothing left to see. Erasing again
+finishes the job. A filler left in `/tmp` is removed at the next normal start.
+
+- It asks for no password. That is its purpose, and it shows nobody any file.
+  Somebody with the computer in their hands can delete everything on it, as
+  they could with a USB stick.
+- File names may stay in unused folder entries, and an SSD keeps old blocks
+  where no program can reach them. Only disk encryption solves the second.
+- If some place cannot be overwritten, the rest is erased and the last page
+  says so.
+- Speed is limited by the FAT driver, which allocates one cluster at a time.
+  In QEMU: 64 MB on a disk with 4 KB clusters took about 12 s.
 
 ### What Zepra has to do
 
@@ -80,8 +108,8 @@ The app drawer starts it with no arguments: normal mode.
   behind the account password: `docs/kernel/proposals/boot-menu-password.md`.
   The disk is not encrypted, so this does not stop somebody who takes the disk
   out or starts from another one.
-- There is no way to reinstall from here: the installer does not work yet (same
-  document).
+- There is no way to reinstall NeolyxOS from here: the installer does not work
+  yet. Erase and Start Over keeps the installed system files as they are.
 - Rescue runs from the installed disk. If that cannot be read, Rescue cannot
   start.
 
@@ -97,3 +125,8 @@ image), a signed image and a server for it. Not started.
 from the boot menu with the keyboard and checks the behaviour above, with
 `cxxhello` standing in for Zepra. `tests/host/rescue_flow_test.c` checks the
 decisions.
+
+`scripts/qemu_erase_test.py` erases a disk with accounts, files, settings and
+an app, searches the raw disk for the old text, and cuts the power during the
+files, the free space and the accounts. `tests/host/erase_test.c` does the
+same after every single change, and with every change failing once.
