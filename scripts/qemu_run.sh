@@ -119,9 +119,9 @@ is_uint "$CPUS" && [ "$CPUS" -ge 1 ] && [ "$CPUS" -le 16 ] || fail "--cpus must 
 is_uint "$BOOT_TIMEOUT" && [ "$BOOT_TIMEOUT" -ge 10 ] || fail "--boot-timeout must be >= 10"
 is_uint "$IDLE" || fail "--idle must be a whole number of seconds"
 is_uint "$WAIT_VM" || fail "--wait-vm must be a whole number of seconds"
+case "$MACHINE" in pc|q35) ;; *) fail "--machine must be pc or q35" ;; esac
 case "$MEM" in *[!0-9MG]*|'') fail "--mem must look like 1024M or 4G" ;; esac
 case "$LOW_RAM" in *[!0-9MG]*) fail "--low-ram must look like 1024M or 1G" ;; esac
-case "$MACHINE" in pc|q35) ;; *) fail "--machine must be pc or q35" ;; esac
 [ -f "$IMAGE" ] || fail "image not found: $IMAGE (run ./build_all.sh and ./rebuild_image.sh)"
 for r in "${RUNS[@]}"; do
     name="${r%%:*}"

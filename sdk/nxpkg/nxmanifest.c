@@ -444,3 +444,35 @@ nxmanifest_status_t nxmanifest_parse(const char *json, size_t len,
     }
     return p.status;
 }
+
+/* One part of a version: skip leading zeros, then measure the digits */
+static const char *version_part(const char **s, size_t *len) {
+    while (**s == '0') (*s)++;
+    const char *start = *s;
+    while (**s >= '0' && **s <= '9') (*s)++;
+    *len = (size_t)(*s - start);
+    if (**s == '.') (*s)++;
+    return start;
+}
+
+int nxmanifest_version_compare(const char *a, const char *b, int *order) {
+    if (!order) return -1;
+    *order = 0;
+    if (!a || !b || !valid_version(a) || !valid_version(b)) return -1;
+    for (int part = 0; part < 3; part++) {
+        size_t la, lb;
+        const char *pa = version_part(&a, &la);
+        const char *pb = version_part(&b, &lb);
+        if (la != lb) {
+            *order = la < lb ? -1 : 1;
+            return 0;
+        }
+        for (size_t i = 0; i < la; i++) {
+            if (pa[i] != pb[i]) {
+                *order = pa[i] < pb[i] ? -1 : 1;
+                return 0;
+            }
+        }
+    }
+    return 0;
+}
