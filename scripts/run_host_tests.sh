@@ -69,13 +69,13 @@ run_test() {
 }
 
 KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_remove_test bootlog_test cursor_image_test elf2pe_test fat_alloc_test
-       fat_powercut_test fat_truncate_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test mmap_area_test nx_display_test
-       nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test nxaudio_mixer_test
-       nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxcatalogue_test nxconfig_test nxefi_headers_test nxefi_lib_test nxfiles_test
-       nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_clip_test nxs_damage_test
-       nxsec_test nxsh_edit_test nxsh_parse_test nxstore_test nxterm_test nxui_cursor_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test
-       nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test
-       settings_check_test sip_test store_powercut_test virtio_proto_test)
+       fat_powercut_test fat_truncate_test fetch_client_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test mmap_area_test
+       nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test
+       nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxcatalogue_test nxconfig_test nxefi_headers_test nxefi_lib_test
+       nxfetch_test nxfiles_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
+       nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test nxsh_parse_test nxstore_test nxterm_test nxui_cursor_test nxvideo_avi_test
+       nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_test
+       power_flow_test sched_queue_test settings_check_test sip_test store_powercut_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -171,6 +171,14 @@ run_test nxstore_test -- -std=c11 -O2 -Wall -Wextra -fsanitize=address,undefined
     tests/host/nxstore_test.c sdk/nxpkg/nxstore.c sdk/nxpkg/nxcatalogue.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxapp.c \
     sdk/nxpkg/nxsign.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c \
     lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
+# How the Store runs its download program: nothing may be left behind
+run_test fetch_client_test -- -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DNX_HOST_PREVIEW \
+    -Idesktop/include -Ikernel/include/core -Idesktop/apps/Store.app/fetch tests/host/fetch_client_test.c desktop/apps/Store.app/fetch/fetch_client.c
+# The Store's download code against a server that misbehaves, over real TCP
+run_test nxfetch_test -- -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DFETCH_CLIENT_HOST_TEST \
+    -Idesktop/apps/Store.app/fetch -Ilib/nxhttp/include -Ilib/nxtls/include -Ilib/nxcrypto/include tests/host/nxfetch_test.c \
+    desktop/apps/Store.app/fetch/nxfetch.c desktop/apps/Store.app/fetch/fetch_client.c \
+    lib/nxhttp/src/http.c lib/nxhttp/src/url.c lib/nxtls/src/*.c lib/nxcrypto/src/*.c -lpthread
 # The store's lists, then the install engine, on the real VFS and FAT driver,
 # power cut at every write.
 run_test store_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
