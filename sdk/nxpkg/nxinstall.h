@@ -197,6 +197,13 @@ nxinstall_status_t nxinstall_check_installed(const char *root, const nxmanifest_
                                              nxmanifest_t *installed, int *replacing, char *error);
 
 /**
+ * nxinstall_is_gone - Whether <root>/<folder> ("Name.app") is not installed
+ * and no interrupted update can bring it back.
+ * Returns 1 = gone, 0 = there or coming back, -1 = cannot tell.
+ */
+int nxinstall_is_gone(const char *root, const char *folder, const nxinstall_fs_t *fs);
+
+/**
  * nxinstall_remove - Remove an installed app.
  * @name:      its manifest name (the folder is <root>/<name>.app)
  * @bundle_id: must match the installed manifest, so that what goes is what

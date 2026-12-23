@@ -3668,6 +3668,7 @@ static void desktop_policy_init(void) {
         }
     }
     (void)nxpolicy_load();
+    app_install_tidy_permissions();
 
     /* Password rules (System Settings > Passwords), "passwords" section of
      * the user config. Out-of-range values keep the built-in defaults. */

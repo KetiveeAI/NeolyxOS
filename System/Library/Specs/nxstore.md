@@ -135,10 +135,11 @@ An app hands over a downloaded file with NXBus INVOKE `store-keys` or
 
 The reason is in `/Library/Logs/install.log`.
 
-**State file.** Little-endian: `NXSS`, u16 version 1, u16 0, u64 key list
+**State file.** Little-endian: `NXSS`, u16 version 2, u16 0, u64 key list
 serial, SHA-256 of that file, u64 catalogue serial, SHA-256 of that file, u64
-newest `issued` accepted, u32 number of revoked keys (at most 256), 12 bytes 0,
-then 32 bytes per revoked key id, then the SHA-256 of everything before. A
+key list serial which that catalogue names, u64 newest `issued` of a key list,
+u64 newest `issued` of a catalogue and the id of the key that signed it, u32
+number of revoked keys (at most 256), 12 bytes 0, then 32 bytes per revoked key id, then the SHA-256 of everything before. A
 damaged state is dropped, logged and made again from the saved lists and the
 image's minimums. A key list that would revoke more than 256 keys in all is
 refused, so that none is forgotten.
@@ -148,9 +149,27 @@ becomes `X`, flushed, `X.old` is removed. The list is saved before the state.
 At start the desktop ends whatever a power cut interrupted, before anything
 else writes.
 
+**Order.** A key list is newer when its serial is higher. A catalogue is newer
+when the key list it names (`keys_serial`) is newer, or that is the same and
+its own serial is higher. Something older is refused, and so are other bytes
+with the same serials.
+
 **Time** is the latest of the hardware clock, the image's build time and the
-newest `issued` accepted. A newer list that has already expired is still
-accepted, because its revocations count, but nothing is offered from it.
+newest `issued` accepted. A newer key list that has already expired is still
+accepted, because its revocations count, but nothing is offered from it. A new
+catalogue is refused when the key list has expired, or would have on the
+catalogue's `issued`; so a catalogue never moves the time past that day.
+
+**A stolen catalogue key** ends with a key list that revokes it: its catalogue
+and its part of the time are dropped, and a catalogue that names the new key
+list is accepted whatever serial the thief used. That catalogue has to be made
+after the new key list; `nxstore build` names the key list in its folder.
+
+**A replaced catalogue key** (retired, or past its not_after): nothing is
+offered from its last catalogue, which goes on refusing packages and warning
+about withdrawn apps until a newer one is there. Keep the key in the list as
+retired until then: a catalogue whose key is not listed cannot be checked and
+is dropped.
 
 **Packages.** The keys of `/System/Library/Keys/packages` and the list's
 package keys are trusted, except revoked ones and any key the list names for
@@ -158,7 +177,7 @@ the catalogue. A package of a retired key, or of one past its not_after, is
 accepted only when the current catalogue lists exactly that file. If the
 catalogue lists the app, the package must be signed by the key it names and
 must not be below min_version. These rules hold for every caller and every
-file, also after the lists have expired.
+file, also after the lists have expired or the catalogue's key was replaced.
 
 ## Downloading
 

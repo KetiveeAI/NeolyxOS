@@ -50,6 +50,12 @@ The list is valid for 90 days. Sign the next one after about 60. If a key is
 stolen, set its state to `revoked`, sign and upload at once: a revocation is
 remembered by every machine that sees it and cannot be undone.
 
+After every new key list, build and upload the catalogue again (step 4) from
+the folder that holds the new list. After a stolen catalogue key this is what
+opens the store again: machines take a catalogue that names the newer key
+list, whatever the thief had signed. To replace a key that was not stolen, set
+the old one to `retired` and leave it in the list.
+
 ## 4. Sign the catalogue (every week)
 
 `store.txt` has one block per app; its lines are explained at the top of

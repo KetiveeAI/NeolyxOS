@@ -823,7 +823,7 @@ int app_drawer_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
                 app_drawer_close();
             } else if ((buttons & 0x02) && g_drawer.filtered[idx]->bundle) {
                 /* Right click on an installed app: ask whether to remove it */
-                (void)app_remove_request(g_drawer.filtered[idx]->path, g_drawer.filtered[idx]->exec_path);
+                (void)app_remove_request(g_drawer.filtered[idx]->path);
                 return 1;
             }
             break;
@@ -924,7 +924,7 @@ int app_drawer_handle_key(uint8_t scancode, uint8_t pressed) {
     if (scancode == 0x53) {
         int32_t s = g_drawer.selected_index;
         if (s >= 0 && s < (int32_t)g_drawer.filtered_count && g_drawer.filtered[s]->bundle)
-            (void)app_remove_request(g_drawer.filtered[s]->path, g_drawer.filtered[s]->exec_path);
+            (void)app_remove_request(g_drawer.filtered[s]->path);
         return 1;
     }
 

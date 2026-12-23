@@ -274,10 +274,15 @@ Enter cancel. There is no NXBus verb for it, so an app can neither remove
 another one nor ask for it.
 
 - An app that is open has to be closed first.
-- Its App Permissions go back to the defaults before the folder goes, so
-  another app installed under the same name later does not inherit them.
 - `nxinstall_remove` renames the folder to `/Applications/.removing-Name.app`,
   flushes the disk and deletes it. Files the user saved elsewhere stay.
+- Then its App Permissions are forgotten (`desktop/shell/app_remove.c`), in
+  this order, so that a removal that fails or is cut leaves the app with
+  every rule the user set. A power cut or a disk that cannot save may leave
+  rules of an app that is gone: they are forgotten at the next start and
+  before every install. A new app is not installed while that cannot be
+  saved, so it never gets the permissions of an earlier one. A full disk does
+  not stop a removal.
 - Programs in `/apps` are part of the system and cannot be removed.
 - When the store withdraws an installed version, the desktop shows a
   notification, at start and when a new catalogue arrives. It never blocks

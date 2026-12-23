@@ -71,12 +71,21 @@ int fetch_active(const fetch_client_t *f) { return f->state == FETCH_RUNNING || 
 #include "nxsyscall.h"
 #include "nxpty.h"
 
+/* End with the program of the last download: close the pipe, and wait for it,
+ * or it stays as a dead process. Safe to call when there is none; the fd only
+ * means something together with a pid (a zeroed struct has fd 0). */
 static void hang_up(fetch_client_t *f) {
     int32_t status;
+    if (f->pid <= 0) return;
     if (f->fd >= 0) nx_close(f->fd);
     f->fd = -1;
-    if (f->pid > 0) (void)nx_wait_ex(f->pid, &status, 0);
+    (void)nx_wait_ex(f->pid, &status, 0);
     f->pid = 0;
+}
+
+static void stop_now(fetch_client_t *f) {
+    (void)syscall3(55 /* proc.kill */, f->pid, 1 /* now */, 0);
+    hang_up(f);
 }
 
 int fetch_start(fetch_client_t *f, const char *const *args, int count) {
@@ -90,6 +99,9 @@ int fetch_start(fetch_client_t *f, const char *const *args, int count) {
     }
     argv[count + 1] = 0;
 
+    /* Its last line may have been read before it ended, so that fetch_poll
+     * was not called again. It has nothing left to do: do not wait for more. */
+    if (f->pid > 0) stop_now(f);
     f->done = f->total = 0;
     f->retry_s = 0;
     f->path[0] = f->word[0] = '\0';
@@ -152,9 +164,8 @@ int fetch_poll(fetch_client_t *f) {
 }
 
 void fetch_stop(fetch_client_t *f) {
-    if (!f || !f->pid) return;
-    (void)syscall3(55 /* proc.kill */, f->pid, 1 /* now */, 0);
-    hang_up(f);
+    if (!f || f->pid <= 0) return;
+    stop_now(f);
     f->state = FETCH_IDLE;
 }
 
