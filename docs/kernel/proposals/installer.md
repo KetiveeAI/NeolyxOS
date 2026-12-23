@@ -1,7 +1,7 @@
 # Proposal: starting over, and a working installer
 
-Status: **plan, waiting for the project owner's decisions (last section).
-Nothing here is implemented.** The owner asked for it on 2026-12-23, after
+Status: **part A is built** (PR #138; the owner approved decisions 1 to 3 on
+2026-12-23). **Part B is a plan and waits for decision 4** (last section). The owner asked for it on 2026-12-23, after
 step 1 of `boot-menu-password.md` (PR #135) showed that Install erases a disk
 and puts nothing on it. Checked against `main` at 6a4d626 and PR #135.
 
