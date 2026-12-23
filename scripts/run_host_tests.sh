@@ -73,7 +73,7 @@ KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test bootlog_test cursor_image_t
        nxaudio_hostile_test nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxconfig_test nxfiles_test nxgfx_canvas_test
        nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test
        nxsh_parse_test nxterm_test nxui_cursor_test nxvideo_avi_test nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test
-       nxw_check_test nxwindow_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
+       nxw_check_test nxwindow_test pmm_high_test pmm_test power_flow_test sched_queue_test sip_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -214,6 +214,9 @@ run_test power_flow_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/power_flow_test.c desktop/shell/power_flow.c
 run_test pmm_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include -no-pie \
     -Wl,--defsym=_kernel_end=0x200000 tests/host/pmm_test.c
+# RAM above 4 GB: the PMM ranges and the page tables built from them (D7)
+run_test pmm_high_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include -no-pie \
+    -Wl,--defsym=_kernel_end=0x200000 tests/host/pmm_high_test.c
 run_test sip_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sip_test.c
 run_test sched_queue_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sched_queue_test.c
 run_test virtio_proto_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \

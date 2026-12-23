@@ -1397,9 +1397,11 @@ void kernel_main(NeolyxBootInfo *boot_info) {
             /* 16MB kernel heap from the PMM. It must not sit at a fixed
              * address in 16MB-256MB: that range is the per-process user
              * window (see include/mm/addrspace.h) and is reserved. */
-            extern uint64_t pmm_alloc_pages(uint64_t count);
+            /* Below 4 GB: drivers use heap memory for DMA, and some program
+             * only 32 address bits (AC97). */
+            extern uint64_t pmm_alloc_pages_below(uint64_t count, uint64_t limit);
             const uint64_t heap_size = 0x1000000;
-            uint64_t heap_base = pmm_alloc_pages(heap_size / 4096);
+            uint64_t heap_base = pmm_alloc_pages_below(heap_size / 4096, 0x100000000ULL);
             if (heap_base == 0 || heap_base + heap_size > 0x100000000ULL) {
                 serial_puts("[FATAL] Cannot allocate kernel heap below 4GB - halting\n");
                 for (;;) { __asm__ volatile("cli; hlt"); }

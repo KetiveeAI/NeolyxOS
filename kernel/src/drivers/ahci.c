@@ -53,6 +53,16 @@ static hba_mem_t *ahci_base = NULL;
 static hba_port_t *ahci_ports[AHCI_MAX_PORTS];
 static int ahci_initialized = 0;
 
+/* CAP as read at init, and the bounce buffer below 4 GB that a controller
+ * without 64-bit addressing (CAP.S64A clear) needs for buffers above 4 GB.
+ * It is allocated at init, while low memory is certain to be free.
+ * -DAHCI_TEST_32BIT (test builds only) treats every controller that way. */
+#define AHCI_BOUNCE_PAGES   16u
+#define AHCI_BOUNCE_SECTORS (AHCI_BOUNCE_PAGES * PAGE_SIZE / AHCI_SECTOR_SIZE)
+static uint32_t ahci_cap;
+static uint8_t *ahci_bounce;
+static volatile uint8_t ahci_bounce_busy;
+
 /* Per-port command structures */
 static hba_cmd_header_t *cmd_headers[AHCI_MAX_PORTS];
 static hba_cmd_tbl_t *cmd_tables[AHCI_MAX_PORTS];
@@ -100,6 +110,12 @@ static int ahci_port_type(hba_port_t *port) {
     }
 }
 
+/* One page the controller can reach with DMA. 0 on failure (logged). */
+static uint64_t ahci_dma_page(void) {
+    if (ahci_cap & AHCI_CAP_S64A) return pmm_alloc_page();
+    return pmm_alloc_pages_below(1, PMM_4GB);
+}
+
 static void ahci_port_rebase(int port_num) {
     hba_port_t *port = ahci_ports[port_num];
     
@@ -121,7 +137,7 @@ static void ahci_port_rebase(int port_num) {
     }
     
     /* Allocate command list (1KB aligned, 1KB size) */
-    uint64_t clb = pmm_alloc_page();
+    uint64_t clb = ahci_dma_page();
     if (!clb) {
         serial_puts("[AHCI] CLB alloc failed\n");
         return;
@@ -131,7 +147,7 @@ static void ahci_port_rebase(int port_num) {
     port->clbu = clb >> 32;
     
     /* Allocate FIS buffer (256B aligned, 256B size) */
-    uint64_t fb = pmm_alloc_page();
+    uint64_t fb = ahci_dma_page();
     if (!fb) {
         serial_puts("[AHCI] FB alloc failed\n");
         return;
@@ -144,7 +160,7 @@ static void ahci_port_rebase(int port_num) {
     cmd_headers[port_num] = (hba_cmd_header_t *)clb;
     
     /* Allocate command table for slot 0 */
-    uint64_t ctba = pmm_alloc_page();
+    uint64_t ctba = ahci_dma_page();
     if (!ctba) {
         serial_puts("[AHCI] CTBA alloc failed\n");
         return;
@@ -377,8 +393,9 @@ fail:
  * count * 512 bytes. Returns AHCI_OK, or a negative AHCI_ERR_* code; on any
  * error the buffer contents are undefined and must not be used.
  */
-static int ahci_issue_command(int port_num, uint64_t lba, uint32_t count, 
-                              void *buffer, int write) {
+/* One command; the controller must be able to reach @buffer. */
+static int ahci_issue_direct(int port_num, uint64_t lba, uint32_t count,
+                             void *buffer, int write) {
     if (!buffer || !ahci_transfer_valid(lba, count)) {
         serial_puts("[AHCI] ERROR: refused transfer (bad buffer, count or LBA)\n");
         return AHCI_ERR_INVALID;
@@ -438,6 +455,44 @@ static int ahci_issue_command(int port_num, uint64_t lba, uint32_t count,
 #endif
     int rc = ahci_run_slot0(port_num, write ? "write" : "read", lba, fault);
     port_busy[port_num] = 0;
+    return rc;
+}
+
+/*
+ * Read or write @count sectors. A buffer the controller cannot address goes
+ * through the bounce buffer in pieces; every other transfer is one command.
+ */
+static int ahci_issue_command(int port_num, uint64_t lba, uint32_t count,
+                              void *buffer, int write) {
+    if (!buffer || !ahci_transfer_valid(lba, count) ||
+        !ahci_dma_needs_bounce(ahci_cap, (uint64_t)(uintptr_t)buffer,
+                               (uint64_t)count * AHCI_SECTOR_SIZE)) {
+        return ahci_issue_direct(port_num, lba, count, buffer, write);
+    }
+    if (!ahci_bounce) {
+        serial_puts("[AHCI] ERROR: buffer above 4 GB, 32-bit controller and no bounce buffer\n");
+        return AHCI_ERR_INVALID;
+    }
+    if (ahci_bounce_busy) {
+        serial_puts("[AHCI] ERROR: bounce buffer in use\n");
+        return AHCI_ERR_BUSY;
+    }
+    ahci_bounce_busy = 1;
+    
+    uint8_t *data = (uint8_t *)buffer;
+    int rc = AHCI_OK;
+    while (count > 0) {
+        uint32_t n = count > AHCI_BOUNCE_SECTORS ? AHCI_BOUNCE_SECTORS : count;
+        uint32_t bytes = n * AHCI_SECTOR_SIZE;
+        if (write) ahci_memcpy(ahci_bounce, data, bytes);
+        rc = ahci_issue_direct(port_num, lba, n, ahci_bounce, write);
+        if (rc != AHCI_OK) break;
+        if (!write) ahci_memcpy(data, ahci_bounce, bytes);
+        data += bytes;
+        lba += n;
+        count -= n;
+    }
+    ahci_bounce_busy = 0;
     return rc;
 }
 
@@ -506,6 +561,18 @@ int ahci_init(void) {
     return -1;
     
 found:
+    ahci_cap = ahci_base->cap;
+#ifdef AHCI_TEST_32BIT
+    serial_puts("[AHCI] TEST BUILD: ignoring CAP.S64A\n");
+    ahci_cap &= ~AHCI_CAP_S64A;
+#endif
+    if (!(ahci_cap & AHCI_CAP_S64A) && !ahci_bounce) {
+        ahci_bounce = (uint8_t *)pmm_alloc_pages_below(AHCI_BOUNCE_PAGES, PMM_4GB);
+        serial_puts(ahci_bounce
+            ? "[AHCI] 32-bit controller: DMA stays below 4 GB\n"
+            : "[AHCI] ERROR: no bounce buffer; transfers above 4 GB will be refused\n");
+    }
+    
     /* Initialize ports */
     uint32_t pi = ahci_base->pi;
     for (int i = 0; i < AHCI_MAX_PORTS; i++) {
@@ -592,7 +659,7 @@ int ahci_identify(int port, ahci_drive_t *info) {
     }
     
     /* Use PMM for DMA buffer (physical address required) */
-    uint64_t ident_phys = pmm_alloc_page();
+    uint64_t ident_phys = ahci_dma_page();
     if (!ident_phys) {
         serial_puts("[AHCI] Failed to allocate identify buffer\n");
         return AHCI_ERR_INVALID;

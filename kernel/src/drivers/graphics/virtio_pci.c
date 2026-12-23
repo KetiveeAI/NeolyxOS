@@ -15,10 +15,6 @@
 extern void serial_puts(const char *s);
 extern void serial_putc(char c);
 
-/* Identity map limit: the kernel maps physical 0-4 GB, so queue pages must
- * lie below it (pmm only hands out RAM there, checked anyway). */
-#define VIO_IDENTITY_LIMIT   0x100000000ull
-
 /* Absolute spin bound for waits, in case the PIT is not ticking yet. */
 #define VIO_SPIN_CAP         20000000ull
 #define VIO_RESET_TIMEOUT_MS 100u
@@ -419,7 +415,8 @@ int virtio_pci_setup_queue(virtio_pci_dev_t *vd, uint16_t index, uint16_t wanted
         return VIRTIO_E_NOMEM;
     }
     q->page = page;
-    if (page + VIRTQ_PAGE_SIZE > VIO_IDENTITY_LIMIT || (page & (VIRTQ_PAGE_SIZE - 1))) {
+    /* The device takes 64-bit addresses (VERSION_1); the kernel must reach it too */
+    if (!pmm_kernel_reachable(page, VIRTQ_PAGE_SIZE) || (page & (VIRTQ_PAGE_SIZE - 1))) {
         vlog(vd, "ERROR: virtqueue page outside the identity map\n");
         return VIRTIO_E_NOMEM;
     }

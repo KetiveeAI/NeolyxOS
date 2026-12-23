@@ -12,12 +12,16 @@
  *   0x500000 - 0x580000 : User stack, PAGE_USER
  *   0x580000 - 0x800000 : Extended kernel space
  *   Framebuffer         : Identity mapped, kernel only (fb.flip, fb.flip_rects)
+ *   4 GB - 64 GB        : RAM from the UEFI memory map identity mapped, kernel
+ *                         only; holes and device memory are not mapped (D7,
+ *                         docs/kernel/proposals/beta-memory-layout.md)
  * 
  * Copyright (c) 2025 KetiveeAI.
  */
 
 #include <stdint.h>
 #include <stddef.h>
+#include "mm/pmm.h"
 
 /* ============ Page Table Entry Flags ============ */
 
@@ -47,14 +51,13 @@ typedef uint64_t pte_t;    /* PT Entry */
 
 extern void serial_puts(const char *s);
 extern void serial_putc(char c);
-extern uint64_t pmm_alloc_page(void);
-extern void pmm_free_page(uint64_t page);
 
 /* ============ Global State ============ */
 
 static uint64_t g_pml4_phys = 0;   /* Physical address of our PML4 */
 static uint64_t g_old_cr3 = 0;     /* Saved UEFI CR3 for fallback */
 static int g_paging_active = 0;    /* Flag: are our page tables active? */
+static uint64_t g_table_pages = 0; /* Page tables allocated so far (for the boot log) */
 
 /* ============ Helper Functions ============ */
 
@@ -96,6 +99,7 @@ static uint64_t alloc_page_table(void) {
         return 0;
     }
     zero_page(phys);
+    g_table_pages++;
     return phys;
 }
 
@@ -525,7 +529,8 @@ int paging_map_2mb_page(uint64_t virt, uint64_t phys, uint64_t flags) {
 /* ============ Device MMIO above 4 GB ============ */
 
 /*
- * The kernel identity map covers 0-4 GB. Device registers that firmware
+ * The kernel identity map covers 0-4 GB and, above that, RAM only (see
+ * ram_map_above_4gb). Device registers that firmware
  * placed above 4 GB (64-bit PCI BARs, e.g. xHCI on q35) are added to the
  * same identity map, kernel-only and uncached, when paging_init() builds
  * the kernel tables. Process address spaces copy the kernel's top-level
@@ -632,11 +637,25 @@ static int mmio_map_one(uint64_t base, uint64_t size) {
     return paging_map_range(base, base, size, MMIO_PAGE_FLAGS);
 }
 
+/* Whether a device range overlaps RAM that is mapped write-back */
+static int mmio_overlaps_ram(uint64_t base, uint64_t size) {
+    pmm_range_t ram;
+    for (int i = 0; pmm_high_ram_range(i, &ram); i++) {
+        if (ram.base < ram.end && base < ram.end && base + size > ram.base) return 1;
+    }
+    return 0;
+}
+
 static void mmio_map_registered(void) {
     for (int i = 0; i < g_mmio_count; i++) {
         mmio_range_t *r = &g_mmio[i];
         serial_puts("[PAGING] Mapping MMIO above 4 GB ");
         paging_put_range(r->base, r->size);
+        if (mmio_overlaps_ram(r->base, r->size)) {
+            /* Firmware error: device and RAM at the same address */
+            serial_puts(" FAILED: overlaps RAM\n");
+            continue;
+        }
         if (mmio_map_one(r->base, r->size) == 0) {
             r->mapped = 1;
             serial_puts(" (uncached, kernel only)\n");
@@ -644,6 +663,77 @@ static void mmio_map_registered(void) {
             serial_puts(" FAILED\n");
         }
     }
+}
+
+/* ============ RAM above 4 GB ============ */
+
+static void paging_put_dec(uint64_t v) {
+    char buf[21];
+    int i = 20;
+    buf[i] = '\0';
+    do { buf[--i] = (char)('0' + v % 10); v /= 10; } while (v > 0 && i > 0);
+    serial_puts(&buf[i]);
+}
+
+/*
+ * Identity-map RAM [base, end), kernel only and write-back: 2 MB pages where
+ * a whole aligned 2 MB is RAM, 4 KB pages at the edges, so that nothing next
+ * to the range is mapped. Returns the address up to which it is mapped (end
+ * on success).
+ */
+static uint64_t ram_map_range(uint64_t base, uint64_t end, uint64_t *large, uint64_t *small) {
+    uint64_t addr = base;
+    while (addr < end) {
+        if ((addr & (SIZE_2MB - 1)) == 0 && end - addr >= SIZE_2MB) {
+            if (paging_map_2mb_page(addr, addr, PAGE_PRESENT | PAGE_WRITE) != 0) break;
+            addr += SIZE_2MB;
+            (*large)++;
+        } else {
+            if (paging_map_page(addr, addr, PAGE_PRESENT | PAGE_WRITE) != 0) break;
+            addr += PAGE_SIZE_4K;
+            (*small)++;
+        }
+    }
+    return addr;
+}
+
+/*
+ * Map every RAM range above 4 GB that the PMM recorded from the UEFI memory
+ * map. The PMM hands out pages above 4 GB only from these ranges; what
+ * cannot be mapped is taken away from it, so the two never disagree.
+ */
+static void ram_map_above_4gb(void) {
+    uint64_t tables_before = g_table_pages;
+    pmm_range_t r;
+    int mapped = 0;
+
+    for (int i = 0; pmm_high_ram_range(i, &r); i++) {
+        if (r.base >= r.end) continue;
+        uint64_t large = 0, small = 0;
+        uint64_t done = ram_map_range(r.base, r.end, &large, &small);
+        serial_puts("[PAGING] RAM above 4 GB 0x");
+        serial_hex64(r.base);
+        serial_puts(" - 0x");
+        serial_hex64(done);
+        serial_puts(": ");
+        paging_put_dec(large);
+        serial_puts(" x 2 MB, ");
+        paging_put_dec(small);
+        serial_puts(" x 4 KB pages\n");
+        if (done != r.end) {
+            serial_puts("[PAGING] ERROR: could not map all of that range\n");
+            pmm_drop_high_ram(done);
+        }
+        mapped++;
+    }
+
+    if (mapped == 0) {
+        serial_puts("[PAGING] No RAM above 4 GB\n");
+        return;
+    }
+    serial_puts("[PAGING] Page tables for RAM above 4 GB: ");
+    paging_put_dec((g_table_pages - tables_before) * PAGE_SIZE_4K / 1024);
+    serial_puts(" KB\n");
 }
 
 /*
@@ -702,7 +792,8 @@ int paging_mmio_is_mapped(uint64_t phys, uint64_t size) {
  * 
  * This is the correct approach used by FreeBSD, Linux, and production kernels:
  * 1. Allocate fresh PML4/PDPT/PD/PT from PMM (our memory, fully writable)
- * 2. Identity map 0-4GB with 2MB huge pages (kernel-only)
+ * 2. Identity map 0-4GB with 2MB huge pages (kernel-only), then the RAM
+ *    above 4 GB that the UEFI memory map lists
  * 3. Map userspace regions with 4KB pages (PAGE_USER)
  * 4. Switch CR3 to fresh tables
  * 
@@ -738,6 +829,9 @@ void paging_init(void) {
         }
     }
     serial_puts("[PAGING] Identity mapped 0-4GB with 2MB pages\n");
+
+    /* RAM above 4 GB, before any process copies the top-level entries */
+    ram_map_above_4gb();
 
     /* Device registers above 4 GB (PCI BARs registered by pci_init) */
     mmio_map_registered();

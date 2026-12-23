@@ -30,7 +30,6 @@ extern uint64_t pit_get_ticks(void);
 #define IO_WAITERS      64
 #define IO_SLEEP_TICKS  100      /* fallback deadline (ms): a missed wake costs this */
 #define BOUNCE          512
-#define IDENTITY_LIMIT  0x100000000ULL
 
 /* ============ Helpers ============ */
 
@@ -60,7 +59,7 @@ static inline void irq_restore(uint64_t f) {
 uint64_t nx_stream_page_alloc(void) {
     uint64_t p = pmm_alloc_page();
     if (!p) return 0;
-    if (p + PAGE_SIZE > IDENTITY_LIMIT ||
+    if (!pmm_kernel_reachable(p, PAGE_SIZE) ||
         (p < USER_WINDOW_END && p + PAGE_SIZE > USER_WINDOW_BASE)) {
         serial_puts("[PIPE] WARNING: frame outside the kernel identity map refused\n");
         pmm_free_page(p);

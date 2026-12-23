@@ -82,6 +82,13 @@ obj-y += pmm.o
 obj-y += vmm.o
 obj-y += addrspace.o
 obj-y += mmap_area.o
+# Test builds only (off by default): make -B PMM_STRESS=1 takes, writes,
+# verifies and frees every page at boot; PMM_STRESS=2 then also holds the free
+# RAM below 4 GB so the desktop runs above it. See src/mm/pmm_stress.c.
+ifneq ($(strip $(PMM_STRESS)),)
+CFLAGS += -DPMM_STRESS_TEST=$(PMM_STRESS)
+obj-y += pmm_stress.o
+endif
 
 # System calls and process management
 obj-y += syscall.o
@@ -290,7 +297,7 @@ isr.o: src/arch/x86_64/isr.S
 isr_handler.o: src/arch/x86_64/isr_handler.c
 	$(CC) $(CFLAGS) -c src/arch/x86_64/isr_handler.c -o isr_handler.o
 
-paging.o: src/arch/x86_64/paging.c
+paging.o: src/arch/x86_64/paging.c include/mm/pmm.h
 	$(CC) $(CFLAGS) -c src/arch/x86_64/paging.c -o paging.o
 
 arch.o: src/arch/x86_64/arch.S
@@ -301,10 +308,13 @@ arch.o: src/arch/x86_64/arch.S
 heap.o: src/mm/heap.c
 	$(CC) $(CFLAGS) -c src/mm/heap.c -o heap.o
 
-pmm.o: src/mm/pmm.c
+pmm.o: src/mm/pmm.c include/mm/pmm.h include/mm/addrspace.h
 	$(CC) $(CFLAGS) -c src/mm/pmm.c -o pmm.o
 
-addrspace.o: src/mm/addrspace.c include/mm/addrspace.h
+pmm_stress.o: src/mm/pmm_stress.c include/mm/pmm.h
+	$(CC) $(CFLAGS) -c src/mm/pmm_stress.c -o pmm_stress.o
+
+addrspace.o: src/mm/addrspace.c include/mm/addrspace.h include/mm/pmm.h
 	$(CC) $(CFLAGS) -c src/mm/addrspace.c -o addrspace.o
 
 mmap_area.o: src/mm/mmap_area.c include/mm/mmap_area.h
