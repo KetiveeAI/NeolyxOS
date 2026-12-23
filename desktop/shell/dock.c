@@ -861,6 +861,29 @@ static int dock_over(int x, int y) {
     return pc >= 0.0f && pc <= reach && pm >= a && pm <= b;
 }
 
+/* Conservative: could the dock or taskbar change what it draws if the
+ * pointer were at (x, y)? Covers magnification at full size, tooltips,
+ * autohide reveal at any screen edge, the context menu and drags. Used by
+ * the shell to skip full redraws for pointer moves far from the dock. */
+#define DOCK_REACT_SLACK  64.0f   /* tooltip and reveal band beyond the magnified shelf */
+#define DOCK_EDGE_PX      4       /* autohide reveal strip at a screen edge */
+int dock_pointer_may_react(int x, int y) {
+    if (!g_dock_initialized) return 0;
+    if (dock_menu_is_open() || g_dragging) return 1;
+    if (x < DOCK_EDGE_PX || y < DOCK_EDGE_PX ||
+        x >= (int)g_dock.screen_width - DOCK_EDGE_PX || y >= (int)g_dock.screen_height - DOCK_EDGE_PX) return 1;
+    if (g_cfg.layout == DOCK_LAYOUT_TASKBAR) {
+        nxc_rect_t r = taskbar_rect();
+        return (float)x >= r.x - DOCK_REACT_SLACK && (float)x <= r.x + r.w + DOCK_REACT_SLACK &&
+               (float)y >= r.y - DOCK_REACT_SLACK && (float)y <= r.y + r.h + DOCK_REACT_SLACK;
+    }
+    float pm, pc;
+    to_dock_space(x, y, &pm, &pc);
+    float mag = g_cfg.mag_on ? (g_cfg.mag_size - 1.0f) * g_base : 0.0f;
+    (void)pm;   /* the whole band along the dock's edge counts */
+    return pc <= shelf_margin() + shelf_thick() + mag + DOCK_REACT_SLACK;
+}
+
 int dock_minimize_target(int *out_x, int *out_y) {
     if (!out_x || !out_y) return -1;
     if (g_cfg.layout == DOCK_LAYOUT_TASKBAR) {

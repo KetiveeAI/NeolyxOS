@@ -85,6 +85,20 @@ cost described above. Not recommended for the Preview.
   screen, as today. Components can later report smaller rectangles one by
   one; a component that does not is treated as "whole screen". Correctness
   first: when in doubt, redraw everything.
+- **Amendment (owner, in chat 2026-12-23): quiet pointer moves.** A pointer
+  move is not shell activity when it starts and ends in the content area of
+  the same client window, no button changes, and nothing the shell draws can
+  react to the pointer there. That means no overlay, menu, dialog, OSD,
+  gesture, window animation or Stage; not the menu bar strip, the title bar
+  (window controls) or a resize edge; not where the dock or taskbar could
+  react (its edge band at full magnification plus 64 px, and a 4 px strip at
+  every screen edge for autohide); no sidebar or picture-in-picture window;
+  no window's controls under the pointer; no captured pointer (a button held
+  in the content). The client draws its
+  own hover from the pointer events it gets and commits that damage; the
+  shell damages only the cursor's old and new rectangles (nothing with the
+  hardware cursor). Any other move, including one that enters or leaves such
+  a window, is shell activity as before. The frame log counts quiet moves.
 - **Empty damage means no frame:** nothing is rendered and nothing is flipped.
   An idle desktop stops costing ~14 ms of rendering per frame.
 - **Partial frames** render with the canvas clipped to the damaged rectangles
