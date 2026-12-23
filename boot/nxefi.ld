@@ -51,5 +51,5 @@ SECTIONS
     /* Always empty here; elf2pe refuses the file if a symbol ever needs it */
     .plt : { *(.plt .plt.got .plt.sec) }
 
-    /DISCARD/ : { *(.comment) *(.note .note.*) *(.eh_frame .eh_frame_hdr) *(.interp) }
+    /DISCARD/ : { *(.comment) *(.note .note.*) *(.eh_frame .eh_frame_hdr .sframe) *(.interp) }
 }
