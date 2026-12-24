@@ -21,6 +21,7 @@ Copyright (c) 2026 KetiveeAI
 """
 
 import argparse
+import mmap
 import os
 import sys
 import time
@@ -60,6 +61,8 @@ def personal(image, work, notes=60, free=None):
 
 def large_clusters(image, work):
     """The same files on a disk with 4 KB clusters, as disks above 260 MB have"""
+    if q.partitioned(image):            # NXFS blocks are 4 KB on every disk
+        return personal(image, work, 60, 64 << 20)
     files = os.path.join(work, "files")
     os.mkdir(files)
     q.run("mcopy", "-s", "-i", image, "::/*", files)
@@ -81,8 +84,8 @@ def files_left(image):
 
 
 def raw_has(image, text):
-    with open(image, "rb") as f:
-        return text in f.read()
+    with open(image, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        return m.find(text) >= 0
 
 
 def to_page(vm, check, out, name):

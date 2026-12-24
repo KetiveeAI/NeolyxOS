@@ -31,7 +31,11 @@
 #   normal  2 vCPU, 4 GiB
 #
 # Usage: scripts/regression.sh [--out DIR] [--profiles "low normal"]
-#                              [--skip-build] [--skip "test ..."]
+#                              [--skip-build] [--skip "test ..."] [--fs nxfs]
+#   --fs     nxfs: every VM starts from a disk as the installer leaves it, with
+#            a FAT32 EFI partition and the system on NXFS (scripts/
+#            make_gpt_image.sh), and the volume is checked for damage after
+#            each run. Default: fat, one FAT32 volume. Both must pass.
 #   --skip   leave tests out, for example "nettest tlstest" on a host without
 #            outside DNS; skipped tests are listed in the report
 # Exit status: 0 when everything passed, 1 otherwise.
@@ -46,6 +50,7 @@ OUT="$ROOT/build/regression/$STAMP"
 PROFILES="low normal"
 SKIP_BUILD=0
 SKIP_TESTS=""
+FS=fat
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -53,6 +58,7 @@ while [ $# -gt 0 ]; do
         --profiles)   [ $# -ge 2 ] || { echo "--profiles needs names" >&2; exit 2; }; PROFILES="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
         --skip)       [ $# -ge 2 ] || { echo "--skip needs test names" >&2; exit 2; }; SKIP_TESTS="$2"; shift 2 ;;
+        --fs)         [ $# -ge 2 ] || { echo "--fs needs fat or nxfs" >&2; exit 2; }; FS="$2"; shift 2 ;;
         -h|--help)    sed -n '2,/^# Copyright/p' "$0"; exit 0 ;;
         *)            echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -60,6 +66,7 @@ done
 for p in $PROFILES; do
     case "$p" in low|normal) ;; *) echo "unknown profile '$p' (low, normal)" >&2; exit 2 ;; esac
 done
+case "$FS" in fat|nxfs) ;; *) echo "unknown file system '$FS' (fat, nxfs)" >&2; exit 2 ;; esac
 
 # nettest and tlstest check against servers on this machine (10.0.2.2 in the
 # VM), at fixed ports. Both are started below, on the loopback address only.
@@ -122,6 +129,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
     echo "# NeolyxOS regression $STAMP"
     echo
     echo "Commit \`$COMMIT\` on \`$BRANCH\`. Host: $(nproc) CPUs, GCC $(gcc -dumpfullversion 2>/dev/null || echo '?')."
+    [ "$FS" = nxfs ] && echo && echo "System on NXFS, in a partition of a GPT disk."
     [ -n "$SKIP_TESTS" ] && echo && echo "Skipped on purpose: $SKIP_TESTS."
     echo
 } > "$REPORT"
@@ -143,6 +151,18 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     git checkout -- desktop/bin/neolyx-desktop 2>/dev/null || true
 fi
 log "build $build"
+
+# The disk image the VMs start from
+IMAGE="$ROOT/neolyx.img"
+if [ "$FS" = nxfs ]; then
+    IMAGE="$OUT/nxfs.img"
+    if ! { make -C tools/nxfs && scripts/make_gpt_image.sh --fs nxfs --size 800 "$IMAGE"; } > "$OUT/nxfs-image.log" 2>&1; then
+        echo "[REGRESSION] ERROR: cannot make the NXFS image, see $OUT/nxfs-image.log" >&2
+        exit 1
+    fi
+    # The tests prepare and read their disks with mtools; these do it on NXFS
+    export PATH="$ROOT/scripts/lib/nxfs-tools:$PATH"
+fi
 
 {
     echo "| Check | Result |"
@@ -218,7 +238,7 @@ for p in $PROFILES; do
         normal) cpus=2; mem=4G ;;
     esac
     dir="$OUT/vm-$p"
-    args=(--cpus "$cpus" --mem "$mem" --boot-timeout 600 --idle 30 --screenshot --out "$dir")
+    args=(--image "$IMAGE" --cpus "$cpus" --mem "$mem" --boot-timeout 600 --idle 30 --screenshot --out "$dir")
     for t in "${TESTS[@]}"; do
         skip=0
         [ "$p" != low ] && [ "${t%%:*}" = memstress ] && skip=1
@@ -262,6 +282,7 @@ for p in $PROFILES; do
             echo "| Free memory lost by the end (cpuhog) | $delta2 MiB (level ${m2_level:-?}) |"
         fi
         echo "| Desktop survived everything | $desktop_up |"
+        [ "$FS" = nxfs ] && echo "| NXFS volume afterwards | $(summary_get "$s" volume) |"
         echo "| User-process faults (several are on purpose) | $(summary_get "$s" user_faults) |"
         echo
         echo "| Test | Result | Seconds |"
@@ -282,7 +303,7 @@ for p in $PROFILES; do
 done
 
 # ---- 4. Note text stays out of the serial log ----
-if scripts/qemu_notes_log_test.sh --out "$OUT/notes-log" > "$OUT/notes-log.log" 2>&1; then notes=PASS; else notes=FAIL; STATUS=1; fi
+if scripts/qemu_notes_log_test.sh --image "$IMAGE" --out "$OUT/notes-log" > "$OUT/notes-log.log" 2>&1; then notes=PASS; else notes=FAIL; STATUS=1; fi
 log "note text not in the serial log: $notes"
 {
     echo "## Note text stays out of the serial log: $notes"
@@ -292,7 +313,7 @@ log "note text not in the serial log: $notes"
 } >> "$REPORT"
 
 # ---- 6. The browser is an app; the boot menu works ----
-if scripts/qemu_browser_app_test.py --out "$OUT/browser-app" > "$OUT/browser-app.log" 2>&1; then browser=PASS; else browser=FAIL; STATUS=1; fi
+if scripts/qemu_browser_app_test.py --image "$IMAGE" --out "$OUT/browser-app" > "$OUT/browser-app.log" 2>&1; then browser=PASS; else browser=FAIL; STATUS=1; fi
 log "browser app and boot menu: $browser"
 {
     echo "## The browser is an app, and the boot menu works: $browser"
@@ -302,7 +323,7 @@ log "browser app and boot menu: $browser"
 } >> "$REPORT"
 
 # ---- 7. NeolyxOS Rescue ----
-if scripts/qemu_rescue_test.py --out "$OUT/rescue" > "$OUT/rescue.log" 2>&1; then rescue=PASS; else rescue=FAIL; STATUS=1; fi
+if scripts/qemu_rescue_test.py --image "$IMAGE" --out "$OUT/rescue" > "$OUT/rescue.log" 2>&1; then rescue=PASS; else rescue=FAIL; STATUS=1; fi
 log "NeolyxOS Rescue: $rescue"
 {
     echo "## NeolyxOS Rescue: $rescue"
@@ -312,7 +333,7 @@ log "NeolyxOS Rescue: $rescue"
 } >> "$REPORT"
 
 # ---- 8. Boot menu without a password ----
-if scripts/qemu_boot_menu_test.py --out "$OUT/boot-menu" > "$OUT/boot-menu.log" 2>&1; then bmenu=PASS; else bmenu=FAIL; STATUS=1; fi
+if scripts/qemu_boot_menu_test.py --image "$IMAGE" --out "$OUT/boot-menu" > "$OUT/boot-menu.log" 2>&1; then bmenu=PASS; else bmenu=FAIL; STATUS=1; fi
 log "boot menu without a password: $bmenu"
 {
     echo "## Boot menu without a password: $bmenu"
@@ -322,7 +343,7 @@ log "boot menu without a password: $bmenu"
 } >> "$REPORT"
 
 # ---- 9. Erase and Start Over ----
-if scripts/qemu_erase_test.py --out "$OUT/erase" > "$OUT/erase.log" 2>&1; then erase=PASS; else erase=FAIL; STATUS=1; fi
+if scripts/qemu_erase_test.py --image "$IMAGE" --out "$OUT/erase" > "$OUT/erase.log" 2>&1; then erase=PASS; else erase=FAIL; STATUS=1; fi
 log "Erase and Start Over: $erase"
 {
     echo "## Erase and Start Over: $erase"
@@ -332,7 +353,7 @@ log "Erase and Start Over: $erase"
 } >> "$REPORT"
 
 # ---- 5. Settings as its own process ----
-if scripts/qemu_settings_test.sh --out "$OUT/settings" > "$OUT/settings.log" 2>&1; then sett=PASS; else sett=FAIL; STATUS=1; fi
+if scripts/qemu_settings_test.sh --image "$IMAGE" --out "$OUT/settings" > "$OUT/settings.log" 2>&1; then sett=PASS; else sett=FAIL; STATUS=1; fi
 log "Settings as its own process: $sett"
 {
     echo "## Settings as its own process: $sett"

@@ -267,6 +267,7 @@ while [ "$(elapsed_s)" -lt "$BOOT_TIMEOUT" ]; do
 done
 BOOT_S=$(elapsed_s)
 STATUS=0
+STOPPED=0
 if [ "$READY" -eq 1 ]; then
     log "desktop ready after ${BOOT_S} s"
     summary boot_ready_s "$BOOT_S"
@@ -425,6 +426,19 @@ if [ "$SHOT" -eq 1 ] && alive; then
     fi
 fi
 
+# An NXFS volume (scripts/make_gpt_image.sh) must be whole after a run. The
+# VM is stopped first, as by a power cut: lost space is reported, not failed.
+if [ "$(dd if="$WORK/boot.img" bs=1 skip=512 count=8 status=none | tr -d '\0')" = "EFI PART" ]; then
+    if alive; then kill -9 "$QEMU_PID"; wait "$QEMU_PID" 2>/dev/null; fi
+    "$ROOT/tools/nxfs/build/nxfs" check "$WORK/boot.img" > "$OUT/volume.txt" 2>&1
+    rc=$?
+    volume="$(grep -m1 '^RESULT: ' "$OUT/volume.txt" | cut -c9-)"
+    summary volume "\"${volume:-cannot be checked}\""
+    log "NXFS volume: ${volume:-cannot be checked, see $OUT/volume.txt}"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || STATUS=1
+    STOPPED=1
+fi
+
 summary user_faults "$(grep -ac '^\[FAULT\] Vector' "$SERIAL")"
 if fatal; then
     log "the system went down:"
@@ -434,7 +448,7 @@ if fatal; then
 else
     summary system_down no
 fi
-alive || { log "QEMU exited early"; summary qemu_exited_early yes; }
+[ "$STOPPED" -eq 1 ] || alive || { log "QEMU exited early"; summary qemu_exited_early yes; }
 
 summary status "$([ "$STATUS" -eq 0 ] && echo pass || echo fail)"
 log "summary: $SUMMARY"

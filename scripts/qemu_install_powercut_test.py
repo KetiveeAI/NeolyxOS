@@ -74,8 +74,20 @@ def run(*args, **kw):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw).stdout
 
 
+def partitioned(path):
+    """Whether the image is a disk as the installer leaves it: a FAT32 EFI
+    partition and an NXFS system partition (scripts/make_gpt_image.sh)"""
+    with open(path, "rb") as f:
+        f.seek(512)
+        return f.read(8) == b"EFI PART"
+
+
 class Volume:
-    """Reads the FAT32 image while QEMU writes it."""
+    """Reads the volume at / in an image while QEMU writes it: FAT32, or NXFS
+    on a partitioned disk. Folders are known by their first cluster or inode."""
+
+    def __new__(cls, path):
+        return object.__new__(NxfsVolume if cls is Volume and partitioned(path) else cls)
 
     def __init__(self, path):
         self.f = open(path, "rb", buffering=0)
@@ -139,6 +151,36 @@ class Volume:
                 if any(size > 0 for name, (_, size) in files.items() if not name.startswith(".")):
                     return "staging"
         return None
+
+
+class NxfsVolume(Volume):
+    def __init__(self, path):
+        tool = os.path.join(ROOT, "tools/nxfs/build/nxfs")
+        self.at = int(run(tool, "where", path).split()[0])
+        self.f = open(path, "rb", buffering=0)
+        self.table, _, _, self.root = struct.unpack_from("<4Q", self.block(0), 48)
+
+    def block(self, n, count=1):
+        return os.pread(self.f.fileno(), count * 4096, self.at + n * 4096)
+
+    def inode(self, n):
+        return self.block(self.table + n // 15)[n % 15 * 272:][:272]
+
+    def listing(self, folder):
+        """name -> (inode, size). An inode with two names shows up under both"""
+        out, node = {}, self.inode(folder)
+        for i in range(12):             # a test's folder never needs more
+            start, count = struct.unpack_from("<QI", node, 64 + 16 * i)
+            raw, pos = self.block(start, min(count, 1000)), 0
+            while pos + 12 <= len(raw):
+                inode, length, chars = struct.unpack_from("<QHB", raw, pos)
+                if length < 12:
+                    break
+                if inode:
+                    name = raw[pos + 12:pos + 12 + chars].decode("utf-8", "replace")
+                    out[name] = (inode, struct.unpack_from("<Q", self.inode(inode), 16)[0])
+                pos += length
+        return out
 
 
 class Vm:
