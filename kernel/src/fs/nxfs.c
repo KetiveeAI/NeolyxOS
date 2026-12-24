@@ -589,7 +589,7 @@ static int nxfs_update_superblock(nxfs_mount_t *nxfs) {
  * write, and the old block is freed after that.
  */
 
-/* Longest chain: 32640 pieces, 512 KB of memory for an open file */
+/* Longest chain: about 32,000 pieces, 512 KB of memory for an open file */
 #define NXFS_MAX_CHAIN  128
 
 static void nxfs_chain_put(nxfs_chain_t *c) {

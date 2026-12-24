@@ -393,7 +393,9 @@ Implemented (`sys_ftruncate_impl` in `kernel/src/core/nx_file.c`; FAT and NXFS).
 Growing writes the zeros before the call returns, so growing a file by a lot
 takes as long as writing that much. On NXFS growing stores no zeros: the new
 part is a hole that reads as zeros and takes space when it is written. A file
-there is limited to the 12 extents in its inode (`-EFBIG` past that).
+there can be in at most about 32,000 pieces (12 on a version 1 volume); a write that
+needs more gives `-EFBIG`. Shortening a file that stays in more than 12 pieces
+can need a free block, and gives `-ENOSPC` on a completely full disk.
 
 ```c
 int ftruncate(int32_t fd, uint64_t length);
