@@ -184,6 +184,7 @@ typedef struct {
     void *device;                   /* Block device */
     uint64_t data_start;            /* First block after the inode table */
     uint64_t first_free;            /* No block below this one is free */
+    uint64_t first_free_inode;      /* No inode below this one is free */
     vfs_node_t *root;               /* Root directory vnode */
     uint32_t flags;                 /* Mount flags */
     nxfs_move_t move;               /* A move that is not finished, or zeros */

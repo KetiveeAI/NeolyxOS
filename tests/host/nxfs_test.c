@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -472,6 +473,60 @@ static void t_format_bitmap_edge(void) {
     CHECK(nxfs_format(&dev, 32769, "x", 0, NULL) == 0, "format failed");
     CHECK(sb()->inode_bitmap_block >= sb()->block_bitmap_block + 2,
           "32769 blocks got a bitmap for 32768; the last bit is in the inode bitmap");
+}
+
+/* A 100 GB disk: address space only, blocks of zeros take no memory */
+static int d_write_sparse(void *device, uint64_t block, const void *buffer) {
+    static const uint8_t zeros[BS];
+    if (device != &dev || block >= disk_blocks) { out_of_range++; return -1; }
+    if (memcmp(buffer, zeros, BS) || memcmp(disk + block * BS, zeros, BS)) memcpy(disk + block * BS, buffer, BS);
+    return 0;
+}
+
+/* A large volume holds a million files, and the last of them can be used */
+static void t_format_many_files(void) {
+    disk_blocks = 100ull << 18;
+    disk = mmap(NULL, disk_blocks * BS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    CHECK(disk != MAP_FAILED, "test: no address space");
+    ops.write_block = d_write_sparse;
+    nxfs_set_block_ops(&ops);
+    CHECK(nxfs_format(&dev, disk_blocks, "Large", 0, NULL) == 0, "format failed");
+    uint64_t n = sb()->total_inodes;
+    CHECK(n == 1024 * 1024, "%llu inodes", (unsigned long long)n);
+    /* All but the last two are taken */
+    for (uint64_t i = 2; i < n - 2; i++) set_bit(sb()->inode_bitmap_block, i);
+    remount();
+    CHECK(put("/one", 1, 0, 5000) == 5000 && put("/two", 2, 0, 6000) == 6000, "the last two files");
+    CHECK(inode_of("/one") == n - 2 && inode_of("/two") == n - 1, "their inodes");
+    CHECK(vfs_create("/three", VFS_FILE, 0644) == VFS_ERR_NO_SPACE, "one file too many");
+    CHECK(vfs_unlink("/one") == VFS_OK, "delete");
+    CHECK(put("/three", 3, 0, 7000) == 7000 && inode_of("/three") == n - 2, "its inode is used again");
+    CHECK(vfs_rename("/three", "/two and a half") == VFS_OK, "rename");
+    remount();
+    HOLDS("/two", 2, 6000, "after a restart");
+    HOLDS("/two and a half", 3, 7000, "after a restart");
+}
+
+/* An inode freed below others that are in use is found again */
+static void t_reuse_inode(void) {
+    make_volume(512, 40);
+    remount();
+    char p[16];
+    for (int round = 0; round < 3; round++) {
+        int i = 0;
+        do snprintf(p, sizeof(p), "/a/%02d", i); while (vfs_create(p, VFS_FILE, 0644) == VFS_OK && ++i);
+        CHECK(i == 36, "round %d: %d files on 36 free inodes", round, i);
+        for (int k = 0; k < 36; k++) {
+            int d = k * 7 % 36;
+            snprintf(p, sizeof(p), "/a/%02d", d);
+            uint64_t n = inode_of(p);
+            CHECK(vfs_unlink(p) == VFS_OK, "delete");
+            if (k % 5) continue;
+            CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK && inode_of(p) <= n, "a freed inode is not found");
+            CHECK(vfs_unlink(p) == VFS_OK, "delete again");
+        }
+    }
+    SOUND("reused");
 }
 
 static void t_format_write_error(void) {
@@ -1827,6 +1882,8 @@ static const case_t cases[] = {
     { T(format_refuses), NULL },
     { T(format_bitmap_edge), NULL },
     { T(format_write_error), NULL },
+    { T(format_many_files), NULL },
+    { T(reuse_inode), NULL },
     { T(mount_refuses), NULL },
     { T(mount_damaged), NULL },
     { T(mount_version), NULL },
