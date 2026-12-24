@@ -679,6 +679,15 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
 static int nxfs_vfs_chmod(vfs_node_t *node, uint32_t mode);
 static int nxfs_vfs_chown(vfs_node_t *node, uint32_t uid, uint32_t gid);
 
+static void nxfs_vfs_release(vfs_node_t *node);
+
+/* Free a node made by nxfs_vfs_finddir and the inode copy it owns. */
+static void nxfs_node_free(vfs_node_t *node) {
+    if (!node) return;
+    nxfs_vfs_release(node);
+    kfree(node);
+}
+
 static vfs_operations_t nxfs_ops = {
     .open = nxfs_vfs_open,
     .close = nxfs_vfs_close,
@@ -694,6 +703,7 @@ static vfs_operations_t nxfs_ops = {
     .chmod = nxfs_vfs_chmod,
     .chown = nxfs_vfs_chown,
     .refresh = nxfs_vfs_refresh,
+    .release = nxfs_vfs_release,
 };
 
 /* ============ Directory Operations ============ */
@@ -789,6 +799,7 @@ static vfs_node_t *nxfs_vfs_finddir(vfs_node_t *dir, const char *name) {
             node->mount = dir->mount;
             node->parent = dir;
             node->ops = &nxfs_ops;
+            node->flags = VFS_NODE_TRANSIENT;   /* freed by vfs_node_put, inode by release */
             node->private_data = inode;
             
             return node;
@@ -812,7 +823,9 @@ static int nxfs_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type
     nxfs_inode_t *parent_inode = (nxfs_inode_t *)parent->private_data;
     
     /* Check if already exists */
-    if (nxfs_vfs_finddir(parent, name) != NULL) {
+    vfs_node_t *existing = nxfs_vfs_finddir(parent, name);
+    if (existing) {
+        nxfs_node_free(existing);
         return VFS_ERR_EXIST;
     }
     
@@ -1159,6 +1172,13 @@ static int nxfs_vfs_truncate(vfs_node_t *node, uint64_t new_size) {
         serial_puts("[NXFS] ERROR: truncate: undo failed\n");
     }
     return rc;
+}
+
+/* A lookup node is going away: free its inode copy (not the mount root's). */
+static void nxfs_vfs_release(vfs_node_t *node) {
+    if (!node || !(node->flags & VFS_NODE_TRANSIENT)) return;
+    if (node->private_data) kfree(node->private_data);
+    node->private_data = NULL;
 }
 
 /* Another open node of the same file was written or resized. */

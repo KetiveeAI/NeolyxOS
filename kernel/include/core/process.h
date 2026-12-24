@@ -188,6 +188,14 @@ int32_t process_fork(void);
 int process_exec(const char *path, char *const argv[], char *const envp[]);
 
 /**
+ * exec for the syscall layer: like process_exec, with the argv strings in
+ * @argstore (from kmalloc). On success @argstore is freed once the
+ * arguments are in the new image (the caller never resumes to free it);
+ * on failure it is not freed and the caller frees it.
+ */
+int process_exec_owned(const char *path, char *const argv[], void *argstore);
+
+/**
  * Exit current process.
  * 
  * @param exit_code Exit status

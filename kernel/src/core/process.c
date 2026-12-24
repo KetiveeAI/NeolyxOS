@@ -1301,8 +1301,12 @@ int32_t process_fork(void) {
  * Exec replaces the current process image with a program from disk.
  * argv/envp must be kernel pointers (the syscall layer copies them in).
  * Returns a negative errno on failure, and does not return on success.
+ *
+ * @argstore: kmalloc'd memory the argv strings live in, or NULL. On success
+ * it is freed once the arguments are in the new image, because the caller
+ * never runs again to free it; on failure the caller still owns it.
  */
-int process_exec(const char *path, char *const argv[], char *const envp[]) {
+static int exec_image(const char *path, char *const argv[], char *const envp[], void *argstore) {
     (void)envp;
     process_t *self = current_process;
     if (!self || !path) return -EINVAL;
@@ -1372,8 +1376,19 @@ int process_exec(const char *path, char *const argv[], char *const envp[]) {
     serial_puts(self->name);
     serial_puts("\n");
 
+    /* build_image copied the arguments; the caller's frame is abandoned */
+    if (argstore) kfree(argstore);
+
     /* Abandon the syscall frame: the next kernel entry starts at the top */
     enter_user_mode_args(user_rsp, info.entry_point, (uint64_t)argc, user_argv);
+}
+
+int process_exec(const char *path, char *const argv[], char *const envp[]) {
+    return exec_image(path, argv, envp, NULL);
+}
+
+int process_exec_owned(const char *path, char *const argv[], void *argstore) {
+    return exec_image(path, argv, NULL, argstore);
 }
 
 /*
