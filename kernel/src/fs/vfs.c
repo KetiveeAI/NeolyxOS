@@ -200,12 +200,14 @@ int vfs_mount(const char *path, void *device, const char *fs_name, uint32_t flag
 int vfs_unmount(const char *path) {
     for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
         if (mounts[i].root && vfs_strcmp(mounts[i].path, path) == 0) {
+            int rc = VFS_OK;
             if (mounts[i].fs_type->unmount) {
-                mounts[i].fs_type->unmount(&mounts[i]);
+                rc = mounts[i].fs_type->unmount(&mounts[i]);
             }
+            /* Unmounted in any case; an error says that not all is on the disk */
             vfs_memset(&mounts[i], 0, sizeof(mounts[i]));
             mount_count--;
-            return VFS_OK;
+            return rc;
         }
     }
     return VFS_ERR_NOT_FOUND;
