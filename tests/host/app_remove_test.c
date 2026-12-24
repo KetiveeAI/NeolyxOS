@@ -41,12 +41,27 @@ static char err[NXAPP_ERROR_MAX];
 
 static int save_fails;
 
+/* Does @path exist? Gives the lookup's node back (vfs_resolve's contract). */
+static int path_exists(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    int found = n != NULL;
+    vfs_node_put(n);
+    return found;
+}
+
+/* fsync the volume @path lives on */
+static void sync_path(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    vfs_sync_node(n);
+    vfs_node_put(n);
+}
+
 int nxsec_file_read(const char *path, void *buf, size_t cap, size_t *len) {
     char np[128];
     *len = 0;
     snprintf(np, sizeof(np), "%s.new", path);
-    const char *p = vfs_resolve(path) ? path : np;
-    if (!vfs_resolve(p)) return NXSEC_IO_NOT_FOUND;
+    const char *p = path_exists(path) ? path : np;
+    if (!path_exists(p)) return NXSEC_IO_NOT_FOUND;
     long n = read_all(p, buf, (uint32_t)cap);
     if (n < 0) return NXSEC_IO_ERROR;
     *len = (size_t)n;
@@ -57,7 +72,7 @@ int nxsec_file_write(const char *path, const void *buf, size_t len) {
     char np[128];
     snprintf(np, sizeof(np), "%s.new", path);
     if (save_fails) return NXSEC_IO_ERROR;
-    if (!vfs_resolve(path) && vfs_resolve(np) && cb_rename(NULL, np, path) != 0) return NXSEC_IO_ERROR;
+    if (!path_exists(path) && path_exists(np) && cb_rename(NULL, np, path) != 0) return NXSEC_IO_ERROR;
     if (cb_remove_tree(NULL, np) != 0) return NXSEC_IO_ERROR;
     if (write_all(np, buf, (uint32_t)len, 0) != 0 || cb_flush(NULL, np) != 0) {
         (void)cb_remove_tree(NULL, np);
@@ -112,7 +127,7 @@ static void machine(void) {
     CHECK(nxpolicy_set(PAINT_ID, NXPERM_FILES, NXPOLICY_DENY) == NXPOLICY_OK &&
           nxpolicy_set(PAINT_ID, NXPERM_NETWORK, NXPOLICY_ALLOW) == NXPOLICY_OK &&
           nxpolicy_set(OTHER_ID, NXPERM_FILES, NXPOLICY_DENY) == NXPOLICY_OK, "rules set");
-    vfs_sync_node(vfs_resolve(ROOT_DIR));
+    sync_path(ROOT_DIR);
 }
 
 static int overrides(const char *id) {
@@ -120,7 +135,7 @@ static int overrides(const char *id) {
     for (int i = 0; nxpolicy_app_at(i, &a) == NXPOLICY_OK; i++) if (!strcmp(a.id, id)) return a.overrides;
     return 0;
 }
-static int there(void) { return vfs_resolve(PAINT) != NULL; }
+static int there(void) { return path_exists(PAINT); }
 
 static nxinstall_status_t removal(int *changed) {
     return app_remove_run(ROOT_DIR, "Paint", "org.test.paint", &FS, scratch, changed, err);

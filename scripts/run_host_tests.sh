@@ -110,6 +110,8 @@ run_test log_path_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -id
     tests/host/log_path_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/fat_truncate_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
+run_test vfs_node_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
+    -idirafter kernel/include tests/host/vfs_node_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test mem_reclaim_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/mem_reclaim_test.c
 run_test mmap_area_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/mmap_area_test.c kernel/src/mm/mmap_area.c

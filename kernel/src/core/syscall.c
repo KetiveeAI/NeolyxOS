@@ -275,8 +275,8 @@ int64_t sys_exec_impl(uint64_t path_ptr, uint64_t argv_ptr, uint64_t envp_ptr, u
         return argc;
     }
     
-    /* Only returns on failure */
-    int ret = process_exec(path, argc ? (char *const *)argv : NULL, NULL);
+    /* Only returns on failure; on success exec frees storage itself */
+    int ret = process_exec_owned(path, argc ? (char *const *)argv : NULL, storage);
     kfree(storage);
     return ret;
 }
