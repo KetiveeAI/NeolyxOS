@@ -1,8 +1,9 @@
 # Proposal: getting the desktop back after it crashes or hangs
 
 Status: **approved by the project owner on 2026-12-24, all nine decisions as
-recommended. Steps 1 and 2 are implemented; the desktop is not restarted
-yet.** Each step in "Steps" is its own pull request. A throwaway prototype
+recommended. Steps 1 to 4 are implemented: the desktop is started again,
+locked, at most 3 times in 5 minutes. Rescue on the stop screen (step 5) and
+the log lines for hangs (step 6) are not.** Each step in "Steps" is its own pull request. A throwaway prototype
 was built to test the approach and is not in the repository; "What the
 prototype showed" lists its results.
 Weak point 4 in `docs/security/weak-points-2026-11-30.md`, ops #184.
@@ -97,8 +98,10 @@ mapped for the kernel only.
 3. Apps get up to **3 seconds** to notice that the window server is gone, save
    and exit.
 4. Every user process that is left is ended.
-5. Keys and mouse movements from the gap are thrown away. Without this, what
-   somebody typed into a document would land in the password field.
+5. Keys and mouse movements from the gap are thrown away, until no key was
+   pressed for 1 second (at most 3 seconds). Without this, what somebody typed
+   into a document would land in the password field. It also leaves time to
+   read the text.
 6. The restart limit and the image are checked.
 7. The desktop is started with the same arguments as at boot. It shows the
    sign-in screen, exactly as after switching the computer on.
@@ -168,6 +171,10 @@ image has changed or the start fails, this stays on the screen:
   itself, which is the present policy (`reboot_guard.c`).
 - **S** opens Rescue without a restart. If it is Rescue that keeps crashing, only R
   is offered. After a crash, Rescue does not reopen the browser by itself.
+- Somebody may be typing when the desktop crashes, and an "r" in a document
+  must not restart the computer. So keys only count once no key was pressed
+  for 1 second, or 3 seconds after the text appeared.
+- If the disks cannot be written out, the text says so and asks for R again.
 - With the virtio display (the default in the virtual machine) the text has to
   be copied to that display as well, or nobody sees it.
 

@@ -17,6 +17,10 @@ if [ ! -f "desktop/bin/neolyx-desktop" ]; then
     exit 1
 fi
 
+# shellcheck source=scripts/lib/no_test_desktop.sh
+. "$(dirname "${BASH_SOURCE[0]}")/scripts/lib/no_test_desktop.sh"
+refuse_test_desktop desktop/bin/neolyx-desktop || exit 1
+
 echo "[IMG] Creating new neolyx.img (64MB)..."
 dd if=/dev/zero of=neolyx_new.img bs=1M count=64 status=none
 mkfs.fat -F 32 neolyx_new.img >/dev/null 2>&1

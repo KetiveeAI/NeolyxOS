@@ -14,14 +14,19 @@ SECTIONS
         *(.text .text.*)
     }
     
+    /* Each section starts on its own page: one page never holds both code and
+     * writable data (checked by scripts/check_elf_segments.sh) */
+    . = ALIGN(4096);
     .rodata : {
         *(.rodata .rodata.*)
     }
     
+    . = ALIGN(4096);
     .data : {
         *(.data .data.*)
     }
     
+    . = ALIGN(4096);
     .bss : {
         *(.bss .bss.*)
         *(COMMON)

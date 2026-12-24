@@ -29,6 +29,7 @@
 #include <video/bootlog.h>
 #include <core/boot_logfile.h>
 #include <core/boot_image.h>
+#include <core/desktop_supervisor.h>
 
 /* ============ Framebuffer Globals for Syscalls ============ */
 /* 
@@ -414,6 +415,7 @@ void nx_kernel_start(void) {
          */
         extern void paging_init(void);
         extern void paging_activate(void);
+        extern void nx_cpu_protect_log(void);   /* arch/x86_64/cpu_protect.h */
         extern int paging_map_framebuffer(uint64_t fb_addr, uint64_t fb_size);
         extern void nx_display_check_mapping(void);
         extern int addrspace_init(void);
@@ -426,6 +428,7 @@ void nx_kernel_start(void) {
             serial_puts("[KERNEL] WARNING: Failed to map the framebuffer\n");
         }
         paging_activate();
+        nx_cpu_protect_log();
         nx_display_check_mapping();
 
         int launched = 0;
@@ -481,6 +484,8 @@ void nx_kernel_start(void) {
             if (desktop_pid > 0) {
                 svc_set_state(desktop_svc_id, SVC_STATE_RUNNING);
                 serial_puts("[KERNEL] Desktop service state: RUNNING\n");
+                /* Failure is logged there: the desktop runs without it */
+                (void)desktop_supervisor_start((uint32_t)desktop_pid);
                 /* Leave this boot's log on the boot volume for machines
                  * without a serial port (\EFI\NEOLYX\boot.log) */
                 if (desktop_argc == 1) {

@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "mm/pmm.h"
+#include "arch/x86_64/page_entry.h"
 
 /* ============ Page Table Entry Flags ============ */
 
@@ -37,7 +38,7 @@
 #define PAGE_NX          (1ULL << 63)  /* No execute (if EFER.NXE) */
 
 #define PAGE_SIZE_4K     0x1000
-#define PAGE_MASK        0xFFFFFFFFFFFFF000ULL  /* Mask for physical address */
+#define PAGE_MASK        NX_PTE_ADDR_MASK        /* Physical address in an entry: not bit 63 (NX) */
 #define INDEX_MASK       0x1FF                   /* 9-bit index */
 
 /* ============ Page Table Types ============ */
@@ -163,8 +164,8 @@ static uint64_t get_or_create_pd(uint64_t pdpt_phys, uint64_t idx, uint64_t flag
  * @return 0 on success, -1 on failure
  */
 static int split_2mb_page(pde_t *pd_entry) {
-    uint64_t huge_phys = *pd_entry & 0xFFFFFFFFFFE00000ULL;  /* 2MB aligned base */
-    uint64_t orig_flags = *pd_entry & 0x1FF;  /* Lower 9 bits of flags (excl. PAGE_LARGE) */
+    uint64_t large = *pd_entry;
+    uint64_t huge_phys = large & NX_PTE_ADDR_2M;  /* 2MB aligned base */
     
     serial_puts("[PAGING] Splitting 2MB page at 0x");
     serial_hex64(huge_phys);
@@ -187,12 +188,20 @@ static int split_2mb_page(pde_t *pd_entry) {
     /* Fill PT with 512x 4KB mappings covering the original 2MB region */
     pte_t *pt = (pte_t *)pt_phys;
     for (int i = 0; i < 512; i++) {
-        /* Each 4KB page inherits flags from the 2MB page (minus PAGE_LARGE) */
-        pt[i] = (huge_phys + (uint64_t)i * 0x1000) | (orig_flags & ~PAGE_LARGE) | PAGE_PRESENT | PAGE_WRITE;
+        /* Same address and same rights as the 2MB page, NX included */
+        pt[i] = nx_pte_split(large, (unsigned)i);
     }
     
-    /* Replace PD entry with pointer to new PT */
-    *pd_entry = pt_phys | PAGE_PRESENT | PAGE_WRITE | (orig_flags & PAGE_USER);
+    /* Replace PD entry with pointer to new PT. It allows writing and running;
+     * the 4KB entries decide. */
+    *pd_entry = pt_phys | PAGE_PRESENT | PAGE_WRITE | (large & PAGE_USER);
+    
+    /* The CPU may still hold the 2MB translation: drop it, so that no later
+     * change of a 4KB entry meets it */
+    if (g_paging_active) {
+        uint64_t cr3;
+        __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) : : "memory");
+    }
     
     return 0;
 }

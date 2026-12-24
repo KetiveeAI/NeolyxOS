@@ -73,8 +73,11 @@ decision), **Unknown** (not verified).
 - **No memory protection hardening**: no NX, SMEP, SMAP or ASLR on
   2026-11-30 (`docs/security/weak-points-2026-11-30.md`, item 1; not checked
   again).
-- **If the desktop crashes, the screen is gone until a restart** (same
-  document, item 4; not checked again).
+- **If the desktop crashes, all apps close and you have to sign in again.**
+  The desktop starts again by itself. Apps get 3 seconds to save; what they did
+  not save is lost. If it crashes 4 times in 5 minutes, a text screen offers R
+  to restart the computer (same document, item 4). If the desktop hangs, only the power button
+  helps.
 - **One account**, and its password cannot be changed.
 - **No store** and no app removal. Signing keys can be rotated and revoked only
   once the owner has created a store root key and it is on the image.

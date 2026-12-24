@@ -51,6 +51,9 @@ if [ ! -f bin/neolyx-desktop ]; then
     exit 1
 fi
 echo "      Desktop built: bin/neolyx-desktop"
+# shellcheck source=scripts/lib/no_test_desktop.sh
+. ../scripts/lib/no_test_desktop.sh
+refuse_test_desktop bin/neolyx-desktop || exit 1
 
 # Step 2: Verify entry point
 echo "[2/5] Verifying ELF entry point..."
@@ -177,6 +180,22 @@ for i in "${!IMAGE_APP_DESTS[@]}"; do
     fi
     echo "      Built $dir/$file"
 done
+
+# Step 4c: no program may have memory that is both writable and executable
+# (docs/kernel/proposals/memory-protection.md, decision 6).
+CHECK_ELFS=(kernel/kernel.elf desktop/bin/neolyx-desktop)
+for i in "${!IMAGE_APP_DESTS[@]}"; do
+    skip=0
+    for s in "${SKIP_DESTS[@]}"; do
+        if [ "$s" = "${IMAGE_APP_DESTS[$i]}" ]; then skip=1; fi
+    done
+    if [ "$skip" = "0" ]; then CHECK_ELFS+=("${IMAGE_APP_DIRS[$i]}/${IMAGE_APP_FILES[$i]}"); fi
+done
+if ! "$SCRIPT_DIR/scripts/check_elf_segments.sh" "${CHECK_ELFS[@]}"; then
+    echo "ERROR: a program has writable and executable memory: start its sections on"
+    echo "       their own pages in its linker script (see desktop/user.ld)"
+    exit 1
+fi
 
 # Step 5: Update boot image
 echo "[5/5] Updating boot image..."

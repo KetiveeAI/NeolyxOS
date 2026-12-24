@@ -1,9 +1,10 @@
 # Proposal: memory protection for the kernel and programs
 
-Status: **proposal, waiting for the owner's decisions (section 9). Nothing
-here is implemented on `main`.** The kernel changes described below were
-built once as a throwaway prototype to find out what breaks; that code was
-not pushed.
+Status: **approved by the owner on 2026-12-24: all 8 decisions of section 9
+as recommended. Step 1 is built (section 10); steps 2 to 5 follow before the
+beta, one pull request each. No protection is turned on yet.** "Today" in
+sections 1 to 3 means before step 1. The prototype of section 2 was not
+pushed.
 Ops task: #184 (`docs/security/weak-points-2026-11-30.md`, item 1).
 Checked against: `main` at c9955f9 (PR #143), 2026-12-24. Section 3.6 was
 measured again at 1379f76 (PR #150), after the NXFS fixes of PR #144.
@@ -321,6 +322,8 @@ code from its data would stop working; none is known.
 
 ## 9. Decisions for the owner
 
+All decided on 2026-12-24, each as recommended.
+
 1. **Which protections go into the public beta?** Recommended: steps 1 to 5
    (NX, SMEP, read-only kernel code, stack guards). SMAP after the beta.
    Alternative: steps 1 to 4 only, and stack guards later too.
@@ -343,3 +346,29 @@ code from its data would stop working; none is known.
 8. **Loader memory type** (`EfiLoaderCode` for the kernel, 3.5). Recommended:
    not for the beta, since it is VM only and OVMF does not need it. Do it
    before the first release for real hardware.
+
+## 10. What was built
+
+**Step 1, 2026-12-24. No change in behaviour, so it has no off switch.**
+
+| Part | Where |
+|---|---|
+| Page table entries: the address no longer includes bit 63; splitting a 2 MB page keeps exactly its rights, NX included, and drops the old translation | `arch/x86_64/page_entry.h`, `paging.c` |
+| Kernel code, constants and data start on their own pages | `kernel/linker.ld` |
+| The same for the desktop and the programs built with its linker script | `desktop/user.ld` |
+| One `[SEC]` line per boot: what the CPU has and what is on, and a warning without NX | `arch/x86_64/cpu_protect.h`, `cpu_protect.c` |
+| AC is cleared on system call entry | `arch.S` |
+| The crash report says "not mapped" instead of failing on a bad stack address | `isr_handler.c` |
+| `build_all.sh` stops when the kernel, the desktop or a program of the image has memory that is writable and executable, or asks for an executable stack | `scripts/check_elf_segments.sh` |
+
+The `[SEC]` line in step 1 shows the real state, for example:
+
+```
+[SEC] CPU has: NX yes, SMEP yes, SMAP yes. Now: NXE on, WP on, SMEP off, SMAP off
+```
+
+Tested: host tests (`page_entry_test` and `elf_segments_test` are new); in
+QEMU, 1 CPU and 1 GB, every test of `scripts/regression.sh` in one boot, a
+boot with virtio-gpu, a boot on a CPU without NX, SMEP and SMAP, and a
+throwaway kernel that crashes with an unmapped stack pointer: its report is
+complete. Not tested: AMD and real hardware.

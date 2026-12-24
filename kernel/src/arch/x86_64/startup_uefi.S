@@ -73,3 +73,7 @@ halt_loop:
 stack_bottom:
     .skip 16384
 stack_top:
+
+/* This code needs no executable stack. Without this note, older linkers
+ * (binutils 2.42 in CI) assume that it does. */
+.section .note.GNU-stack,"",@progbits

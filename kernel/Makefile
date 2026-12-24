@@ -75,6 +75,7 @@ obj-y += idt.o
 obj-y += isr.o
 obj-y += isr_handler.o
 obj-y += paging.o
+obj-y += cpu_protect.o
 obj-y += arch.o
 obj-y += bsp.o
 
@@ -115,6 +116,7 @@ obj-y += nx_spawn.o
 obj-y += nx_procinfo.o
 obj-y += boot_image.o
 obj-y += restart_limit.o
+obj-y += desktop_supervisor.o
 obj-y += elf.o
 obj-y += runtime.o
 obj-y += stubs.o
@@ -299,10 +301,13 @@ idt.o: src/arch/x86_64/idt.c
 isr.o: src/arch/x86_64/isr.S
 	$(AS) --64 -o isr.o src/arch/x86_64/isr.S
 
-isr_handler.o: src/arch/x86_64/isr_handler.c
+isr_handler.o: src/arch/x86_64/isr_handler.c include/arch/x86_64/page_entry.h
 	$(CC) $(CFLAGS) -c src/arch/x86_64/isr_handler.c -o isr_handler.o
 
-paging.o: src/arch/x86_64/paging.c include/mm/pmm.h
+cpu_protect.o: src/arch/x86_64/cpu_protect.c include/arch/x86_64/cpu_protect.h
+	$(CC) $(CFLAGS) -c src/arch/x86_64/cpu_protect.c -o cpu_protect.o
+
+paging.o: src/arch/x86_64/paging.c include/mm/pmm.h include/arch/x86_64/page_entry.h
 	$(CC) $(CFLAGS) -c src/arch/x86_64/paging.c -o paging.o
 
 arch.o: src/arch/x86_64/arch.S
@@ -364,6 +369,9 @@ boot_image.o: src/core/boot_image.c include/core/boot_image.h include/mm/addrspa
 
 restart_limit.o: src/core/restart_limit.c include/core/restart_limit.h
 	$(CC) $(CFLAGS) -c src/core/restart_limit.c -o restart_limit.o
+
+desktop_supervisor.o: src/core/desktop_supervisor.c include/core/desktop_supervisor.h include/core/boot_image.h include/core/restart_limit.h include/core/process.h include/core/nx_cursor.h include/drivers/virtio_gpu.h include/video/bootlog.h
+	$(CC) $(CFLAGS) -c src/core/desktop_supervisor.c -o desktop_supervisor.o
 
 process.o: src/core/process.c include/core/nx_proc.h include/drivers/pit.h include/core/process.h include/core/nx_stream.h include/core/sched_queue.h include/core/kernel.h include/utils/log.h
 	$(CC) $(CFLAGS) -c src/core/process.c -o process.o

@@ -25,6 +25,7 @@
  */
 
 #include "core/process.h"
+#include "core/desktop_supervisor.h"
 #include "core/sched_queue.h"
 #include "core/nx_mem.h"
 #include "core/nx_fdtab.h"
@@ -905,6 +906,7 @@ int32_t process_spawn_file_ex(const char *path, int argc, const char *const *arg
  */
 static void terminate(process_t *proc, int exit_code) {
     proc->exit_code = exit_code;
+    desktop_supervisor_process_ended(proc, exit_code);
     if (proc->flags & PROC_FLAG_TERM_PENDING) {
         proc->flags &= ~(uint32_t)PROC_FLAG_TERM_PENDING;
         if (term_pending_count) term_pending_count--;
