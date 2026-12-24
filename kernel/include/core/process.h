@@ -87,7 +87,7 @@ typedef struct process {
     
     /* Scheduling */
     int priority;                       /* 0 = highest, 255 = lowest */
-    uint64_t time_slice;                /* Remaining time slice (ticks) */
+    uint64_t time_slice;                /* Rest of this turn (ms) */
     uint64_t total_time;                /* Total CPU time used */
     uint64_t start_time;                /* When process was created */
     

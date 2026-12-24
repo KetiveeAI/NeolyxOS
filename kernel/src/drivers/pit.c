@@ -29,8 +29,60 @@ static inline uint8_t inb(uint16_t port) {
 /* ============ PIT State ============ */
 
 static volatile uint64_t pit_ticks = 0;
+static uint64_t tsc_per_ms = 0;         /* 0 = not known */
 
 /* ============ PIT Implementation ============ */
+
+#define PIT_GATE_PORT       0x61        /* bit 0 gate 2, bit 1 speaker, bit 5 output 2 */
+#define PIT_CAL_MS          5
+#define PIT_CAL_TRIES       3
+#define PIT_CAL_POLL_MAX    1000000u    /* a port read takes ~1 us: about a second */
+
+static inline uint64_t pit_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("lfence; rdtsc" : "=a"(lo), "=d"(hi) :: "memory");
+    return ((uint64_t)hi << 32) | lo;
+}
+
+/*
+ * Cycles while channel 2 counts down PIT_CAL_MS once, 0 when it never ends.
+ * Polled, so it needs no interrupts and does not disturb the tick (channel 0).
+ */
+static uint64_t pit_time_countdown(void) {
+    const uint16_t count = (uint16_t)(PIT_FREQUENCY * PIT_CAL_MS / 1000);
+    uint8_t gate = inb(PIT_GATE_PORT);
+    outb(PIT_GATE_PORT, (uint8_t)((gate & 0x0C) | 0x01));   /* gate on, speaker off */
+    outb(PIT_COMMAND, 0xB0);                    /* channel 2, lo/hi, mode 0 */
+    outb(PIT_CHANNEL2, count & 0xFF);
+    outb(PIT_CHANNEL2, (count >> 8) & 0xFF);    /* counting starts here */
+    uint64_t start = pit_rdtsc(), cycles = 0;
+    for (uint32_t i = 0; i < PIT_CAL_POLL_MAX; i++) {
+        if (inb(PIT_GATE_PORT) & 0x20) { cycles = pit_rdtsc() - start; break; }
+    }
+    outb(PIT_GATE_PORT, gate & 0x0F);
+    return cycles;
+}
+
+/* The shortest of a few runs: anything that interrupts one only makes it longer */
+static void pit_calibrate_tsc(void) {
+    uint64_t best = 0;
+    for (int i = 0; i < PIT_CAL_TRIES; i++) {
+        uint64_t c = pit_time_countdown();
+        if (c == 0) break;                      /* no working channel 2 */
+        if (best == 0 || c < best) best = c;
+    }
+    best /= PIT_CAL_MS;
+    if (best < 100000ull || best > 10000000ull) {   /* outside 100 MHz..10 GHz */
+        serial_puts("[PIT] WARNING: cycle counter not calibrated, time slices count ticks\n");
+        return;
+    }
+    tsc_per_ms = best;
+    serial_puts("[PIT] Cycle counter calibrated\n");
+}
+
+uint64_t pit_tsc_per_ms(void) {
+    return tsc_per_ms;
+}
 
 void pit_init(void) {
     serial_puts("[PIT] Initializing timer...\n");
@@ -46,6 +98,7 @@ void pit_init(void) {
     outb(PIT_CHANNEL0, (divisor >> 8) & 0xFF);  /* High byte */
     
     serial_puts("[PIT] Timer running at ~1000 Hz\n");
+    pit_calibrate_tsc();
 }
 
 static void pit_serial_dec(uint64_t val) {
