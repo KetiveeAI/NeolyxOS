@@ -15,10 +15,14 @@ SECTIONS
         *(.text*)
     }
     
+    /* Code, constants and data start on their own pages, so that each can get
+     * its own rights (docs/kernel/proposals/memory-protection.md) */
+    . = ALIGN(4096);
     .rodata : {
         *(.rodata*)
     }
     
+    . = ALIGN(4096);
     .data : {
         *(.data*)
     }

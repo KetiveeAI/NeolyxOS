@@ -180,3 +180,7 @@ switch_stack:
     cli
 1:  hlt
     jmp 1b
+
+/* This code needs no executable stack. Without this note, older linkers
+ * (binutils 2.42 in CI) assume that it does. */
+.section .note.GNU-stack,"",@progbits

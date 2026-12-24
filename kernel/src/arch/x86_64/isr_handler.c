@@ -9,6 +9,7 @@
  */
 
 #include "arch/x86_64/idt.h"
+#include "arch/x86_64/page_entry.h"
 #include "drivers/pit.h"
 #include "drivers/keyboard.h"
 #include "video/bootlog.h"
@@ -178,9 +179,18 @@ static void crash_print_context(void) {
  * -fno-omit-frame-pointer). Only memory between the interrupted RSP and
  * the end of that stack is read: the running process's kernel stack when
  * RSP lies in it, otherwise the rest of RSP's page. A frame pointer
- * outside that range, misaligned or not moving up ends the walk.
+ * outside that range, misaligned or not moving up ends the walk. So does an
+ * address that is not mapped: after a stack overflow RSP itself can point
+ * to one, and reading it would end the report with a second exception.
  */
 #define CRASH_TRACE_MAX_FRAMES 24
+
+/* May the report read the 8 aligned bytes at @addr? */
+static int crash_can_read(uint64_t addr) {
+    uint64_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    return nx_pte_is_mapped(cr3 & NX_PTE_ADDR_MASK, addr);
+}
 
 static void crash_print_backtrace(const registers_t *regs) {
     uint64_t lo = regs->rsp;
@@ -198,6 +208,7 @@ static void crash_print_backtrace(const registers_t *regs) {
     uint64_t fp = regs->rbp;
     for (int depth = 1; depth <= CRASH_TRACE_MAX_FRAMES; depth++) {
         if ((fp & 7) != 0 || fp < lo || fp > hi - 16 || hi < 16) break;
+        if (!crash_can_read(fp) || !crash_can_read(fp + 8)) break;
         const uint64_t *frame = (const uint64_t *)fp;
         uint64_t next = frame[0];
         uint64_t ret = frame[1];
@@ -216,6 +227,10 @@ static void crash_print_backtrace(const registers_t *regs) {
         uint64_t addr = lo + (uint64_t)i * 8;
         if ((lo & 7) != 0 || addr > hi - 8) break;
         report_reg("  ", addr);
+        if (!crash_can_read(addr)) {
+            serial_puts(": not mapped\n");
+            break;
+        }
         report_reg(": ", *(const uint64_t *)addr);
         serial_puts("\n");
     }

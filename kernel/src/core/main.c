@@ -415,6 +415,7 @@ void nx_kernel_start(void) {
          */
         extern void paging_init(void);
         extern void paging_activate(void);
+        extern void nx_cpu_protect_log(void);   /* arch/x86_64/cpu_protect.h */
         extern int paging_map_framebuffer(uint64_t fb_addr, uint64_t fb_size);
         extern void nx_display_check_mapping(void);
         extern int addrspace_init(void);
@@ -427,6 +428,7 @@ void nx_kernel_start(void) {
             serial_puts("[KERNEL] WARNING: Failed to map the framebuffer\n");
         }
         paging_activate();
+        nx_cpu_protect_log();
         nx_display_check_mapping();
 
         int launched = 0;
