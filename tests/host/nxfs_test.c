@@ -58,6 +58,9 @@ static void fail(int line, const char *fmt, ...) {
 
 #define CHECK(cond, ...) do { if (!(cond)) fail(__LINE__, __VA_ARGS__); } while (0)
 
+/* Does @path exist? Gives the lookup's node back (vfs_resolve's contract). */
+static int path_exists(const char *path);
+
 /* ============ Kernel services ============ */
 
 static int verbose;
@@ -364,6 +367,13 @@ static const char *sound(void) {
 }
 #define SOUND(when) do { const char *w_ = sound(); CHECK(!*w_, "%s: %s", when, w_); } while (0)
 
+static int path_exists(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    int found = n != NULL;
+    vfs_node_put(n);
+    return found;
+}
+
 /* ============ Cases: format and mount ============ */
 
 static void t_format(void) {
@@ -550,21 +560,21 @@ static void t_two_names(void) {
     CHECK(vfs_create("/a/second.txt", VFS_FILE, 0644) == VFS_OK, "create the second");
     vfs_dirent_t e[8];
     uint32_t n = names("/a", e, 8);
-    CHECK(vfs_resolve("/a/first.txt"), "first.txt is gone after second.txt was created");
-    CHECK(n == 2 && vfs_resolve("/a/second.txt"), "%u names listed, not 2", n);
+    CHECK(path_exists("/a/first.txt"), "first.txt is gone after second.txt was created");
+    CHECK(n == 2 && path_exists("/a/second.txt"), "%u names listed, not 2", n);
 }
 
 static void t_dots(void) {
     volume();
     CHECK(vfs_create("/a/f", VFS_FILE, 0644) == VFS_OK, "create");
-    CHECK(vfs_resolve("/a/.."), ".. is gone after a file was created");
+    CHECK(path_exists("/a/.."), ".. is gone after a file was created");
 }
 
 static void t_long_name(void) {
     volume();
     const char *p = "/a/Quarterly report 2026 final.txt";
     int rc = vfs_create(p, VFS_FILE, 0644);
-    CHECK(rc != VFS_OK || vfs_resolve(p), "a 31-character name was created and cannot be found");
+    CHECK(rc != VFS_OK || path_exists(p), "a 31-character name was created and cannot be found");
     CHECK(rc == VFS_OK, "a 31-character name was refused (%d)", rc);
 }
 
@@ -577,7 +587,7 @@ static void t_many(void) {
     }
     for (int i = 0; i < 40; i++) {
         snprintf(p, sizeof(p), "/a/n%02d", i);
-        CHECK(vfs_resolve(p), "file %d of 40 cannot be found", i + 1);
+        CHECK(path_exists(p), "file %d of 40 cannot be found", i + 1);
     }
 }
 
@@ -596,8 +606,8 @@ static void t_find_many(void) {
     remount();
     vfs_dirent_t e[50];
     CHECK(names("/a", e, 50) == 40, "listing");
-    CHECK(vfs_resolve("/a/n05"), "n05");
-    CHECK(vfs_resolve("/a/n39"), "the last of 40 files is listed but cannot be opened");
+    CHECK(path_exists("/a/n05"), "n05");
+    CHECK(path_exists("/a/n39"), "the last of 40 files is listed but cannot be opened");
 }
 
 static void t_mkdir(void) {
@@ -643,9 +653,9 @@ static void t_delete_first(void) {
         entry(b + 64 + i * 32, (uint64_t)(4 + i), i ? BS - 96 : 32, i ? "two" : "one", 0);
     }
     remount();
-    CHECK(vfs_resolve("/a/one") && vfs_resolve("/a/two"), "both files");
+    CHECK(path_exists("/a/one") && path_exists("/a/two"), "both files");
     CHECK(vfs_unlink("/a/one") == VFS_OK, "delete");
-    CHECK(vfs_resolve("/a/two"), "deleting one file hid the next one");
+    CHECK(path_exists("/a/two"), "deleting one file hid the next one");
 }
 
 static void t_move(void) {
@@ -664,7 +674,7 @@ static void t_rename(void) {
     STORE("/a/f", 1, 9000);
     CHECK(vfs_rename("/a/f", "/a/g") == VFS_OK, "rename");
     HOLDS("/a/g", 1, 9000, "renamed");
-    CHECK(!vfs_resolve("/a/f"), "the old name is still there");
+    CHECK(!path_exists("/a/f"), "the old name is still there");
 }
 
 /* ============ Cases: limits and errors ============ */
@@ -698,7 +708,7 @@ static void t_no_inodes(void) {
     remount();
     CHECK(vfs_create("/a/f", VFS_FILE, 0644) == VFS_OK, "the last inode");
     CHECK(vfs_create("/b/g", VFS_FILE, 0644) == VFS_ERR_NO_SPACE, "a file without an inode");
-    CHECK(vfs_resolve("/a/f") && !vfs_resolve("/b/g"), "names");
+    CHECK(path_exists("/a/f") && !path_exists("/b/g"), "names");
 }
 
 static void t_read_error(void) {
