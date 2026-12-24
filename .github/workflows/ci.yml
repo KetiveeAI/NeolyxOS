@@ -88,6 +88,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Install the disk tools install_core_test checks with
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dosfstools gdisk
       - name: Build and run tests/host
         run: scripts/run_host_tests.sh --werror --out build/host-tests
       - name: Keep the logs

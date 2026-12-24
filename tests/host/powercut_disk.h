@@ -13,6 +13,10 @@
  * boot() mounts the volume again; volume_sound() says whether every file
  * owns its clusters alone.
  *
+ * With POWERCUT_NXFS defined the volume is NXFS (link nxfs.c and vfs.c). Its
+ * unit is the 4 KB block: a block is written whole or not at all, as a drive
+ * with 4 KB sectors does.
+ *
  * Copyright (c) 2025-2026 KetiveeAI
  */
 
@@ -58,14 +62,23 @@ int sip_check_path(const char *path, int operation) { (void)path; (void)operatio
 
 /* ============ The disk ============ */
 
+#ifdef POWERCUT_NXFS
+#include "fs/nxfs.h"
+#define UNIT NXFS_BLOCK_SIZE
+#define SECTORS_MAX 1500u
+#define CLUSTER_SIZES { 8 }          /* sectors; NXFS has one block size */
+#else
+#define UNIT 512
 #define SECTORS_MAX (4u * 70000 + 2000)
-static uint8_t (*disk)[512];           /* what the driver reads: cache and media */
-static uint8_t (*saved)[512];          /* sectors as they were at disk_mark() */
+#define CLUSTER_SIZES { 1, 4 }
+#endif
+static uint8_t (*disk)[UNIT];          /* what the driver reads: cache and media */
+static uint8_t (*saved)[UNIT];         /* sectors as they were at disk_mark() */
 static uint8_t *is_dirty;
 static uint32_t dirty[SECTORS_MAX];
 static uint32_t dirty_count;
 
-typedef struct { uint32_t sector; uint8_t data[512]; } wr_t;     /* sector 0xFFFFFFFF = flush */
+typedef struct { uint32_t sector; uint8_t data[UNIT]; } wr_t;     /* sector 0xFFFFFFFF = flush */
 #define FLUSH_MARK 0xFFFFFFFFu
 #define LOG_MAX 20000
 typedef struct { wr_t *w; uint32_t n; } wlog_t;
@@ -78,10 +91,10 @@ static int fail_lands;                 /* a failed write is on the disk all the 
 static void disk_put(uint32_t sector, const void *data) {
     if (!is_dirty[sector]) {
         is_dirty[sector] = 1;
-        memcpy(saved[sector], disk[sector], 512);
+        memcpy(saved[sector], disk[sector], UNIT);
         dirty[dirty_count++] = sector;
     }
-    memcpy(disk[sector], data, 512);
+    memcpy(disk[sector], data, UNIT);
 }
 
 /* The state disk_revert() goes back to is the one now on the disk */
@@ -92,7 +105,7 @@ static void disk_mark(void) {
 
 static void disk_revert(void) {
     for (uint32_t i = 0; i < dirty_count; i++) {
-        memcpy(disk[dirty[i]], saved[dirty[i]], 512);
+        memcpy(disk[dirty[i]], saved[dirty[i]], UNIT);
         is_dirty[dirty[i]] = 0;
     }
     dirty_count = 0;
@@ -103,7 +116,7 @@ static void record(uint32_t sector, const void *data) {
     if (recording->n >= LOG_MAX) { printf("[POWERCUT] write log full\nRESULT: FAIL\n"); exit(1); }
     wr_t *w = &recording->w[recording->n++];
     w->sector = sector;
-    if (data) memcpy(w->data, data, 512);
+    if (data) memcpy(w->data, data, UNIT);
 }
 
 static int op_fails(void) {
@@ -114,7 +127,7 @@ static int op_fails(void) {
 int ahci_read(int port, uint64_t sector, uint32_t count, void *buffer) {
     (void)port;
     if (sector + count > SECTORS_MAX) return -1;
-    memcpy(buffer, disk[sector], (size_t)count * 512);
+    memcpy(buffer, disk[sector], (size_t)count * UNIT);
     return 0;
 }
 
@@ -124,7 +137,7 @@ int ahci_write(int port, uint64_t sector, uint32_t count, const void *buffer) {
     int failed = op_fails();
     if (failed && !fail_lands) return -1;
     for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *d = (const uint8_t *)buffer + (size_t)i * 512;
+        const uint8_t *d = (const uint8_t *)buffer + (size_t)i * UNIT;
         record((uint32_t)sector + i, d);
         disk_put((uint32_t)sector + i, d);
     }
@@ -139,6 +152,92 @@ int ahci_flush(int port) {
 }
 
 /* ============ Volume ============ */
+
+#ifdef POWERCUT_NXFS
+
+static uint32_t spc;                   /* only named in messages */
+
+static int nx_read(void *d, uint64_t b, void *buf) { (void)d; return ahci_read(0, b, 1, buf); }
+static int power_off;                  /* unmounting must not write to the disk a cut left */
+static int nx_write(void *d, uint64_t b, const void *buf) { (void)d; return power_off ? 0 : ahci_write(0, b, 1, buf); }
+static int nx_flush(void *d) { (void)d; return power_off ? 0 : ahci_flush(0); }
+static uint64_t nx_count(void *d) { (void)d; return SECTORS_MAX; }
+static uint32_t nx_size(void *d) { (void)d; return UNIT; }
+static nxfs_block_ops_t nx_ops = { nx_read, nx_write, nx_count, nx_size, nx_flush };
+static int nx_dev;
+
+static void nx_start(void) {
+    static int first = 1;
+    if (first) { vfs_init(); nxfs_init(); nxfs_set_block_ops(&nx_ops); first = 0; }
+    else {
+        power_off = 1;
+        vfs_unmount("/");
+        power_off = 0;
+    }
+    arena_used = 0;
+}
+
+static void make_volume(uint32_t sectors_per_cluster) {
+    spc = sectors_per_cluster;
+    nx_start();
+    memset(disk, 0, (size_t)SECTORS_MAX * UNIT);
+    if (nxfs_format(&nx_dev, SECTORS_MAX, "TEST", 0, NULL) != 0) { printf("[POWERCUT] format failed\nRESULT: FAIL\n"); exit(1); }
+    dirty_count = 0;
+    memset(is_dirty, 0, SECTORS_MAX);
+}
+
+static void boot(void) {
+    nx_start();
+    if (vfs_mount("/", &nx_dev, "nxfs", 0) != VFS_OK) { printf("[POWERCUT] mount failed\nRESULT: FAIL\n"); exit(1); }
+}
+
+/* ============ Is the volume sound? ============ */
+
+static uint8_t used[SECTORS_MAX], used_inode[SECTORS_MAX];
+static uint32_t lost;                  /* blocks marked used that no file has; allowed after a cut */
+
+static int bit(uint64_t map, uint64_t n) { return disk[map + n / 8 / UNIT][n / 8 % UNIT] >> (n % 8) & 1; }
+
+/* Every name leads to an inode of its own, every inode to blocks of its own,
+ * and all of them are marked as used */
+static int sound_inode(uint64_t n, int is_dir, int depth) {
+    const nxfs_superblock_t *sb = (const nxfs_superblock_t *)disk[0];
+    uint64_t per = UNIT / sizeof(nxfs_inode_t);
+    if (depth > 12 || n == 0 || n >= sb->total_inodes || used_inode[n] || !bit(sb->inode_bitmap_block, n)) return 0;
+    used_inode[n] = 1;
+    const nxfs_inode_t *in = (const nxfs_inode_t *)disk[sb->inode_table_block + n / per] + n % per;
+    if (!(in->flags & (is_dir ? NXFS_INODE_DIR : NXFS_INODE_FILE))) return 0;
+    for (int i = 0; i < 12 && in->extents[i].block_count; i++) {
+        for (uint32_t k = 0; k < in->extents[i].block_count; k++) {
+            uint64_t b = in->extents[i].start_block + k;
+            if (b >= SECTORS_MAX || used[b] || !bit(sb->block_bitmap_block, b)) return 0;
+            used[b] = 1;
+            for (uint32_t pos = 0; is_dir && pos < UNIT; ) {
+                const nxfs_dirent_t *de = (const nxfs_dirent_t *)(disk[b] + pos);
+                if (de->record_len < 12 || de->record_len > UNIT - pos) return 0;
+                int dot = de->name[0] == '.' && (de->name_len == 1 || (de->name_len == 2 && de->name[1] == '.'));
+                if (de->inode && !dot && !sound_inode(de->inode, de->file_type == 2, depth + 1)) return 0;
+                pos += de->record_len;
+            }
+        }
+    }
+    return 1;
+}
+
+__attribute__((unused)) static int volume_sound(void) {
+    const nxfs_superblock_t *sb = (const nxfs_superblock_t *)disk[0];
+    uint64_t per = UNIT / sizeof(nxfs_inode_t);
+    uint64_t tables = sb->inode_table_block + (sb->total_inodes + per - 1) / per;
+    memset(used, 0, sizeof(used));
+    memset(used, 1, tables);
+    memset(used_inode, 0, sizeof(used_inode));
+    if (!sound_inode(sb->root_inode, 1, 0)) return 0;
+    lost = 0;
+    for (uint32_t b = 0; b < SECTORS_MAX; b++) lost += !used[b] && bit(sb->block_bitmap_block, b);
+    return 1;
+}
+
+#else
 
 static struct { int port; uint64_t sector_count, block_count, partition_offset; } dev;
 static uint32_t spc;                   /* sectors per cluster */
@@ -231,6 +330,8 @@ __attribute__((unused)) static int volume_sound(void) {
     memset(used, 0, sizeof(used));
     return claim(2) > 0 && sound_dir(2, 0);
 }
+
+#endif /* POWERCUT_NXFS */
 
 /* ============ Files through the VFS ============ */
 

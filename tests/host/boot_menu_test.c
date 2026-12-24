@@ -162,6 +162,39 @@ static void pages(int w, int h, const char *dir) {
     guards();
 }
 
+/* The installer's page: more lines than fit, no lines, long text, odd numbers */
+static void sheets(int w, int h, const char *dir) {
+    static char wide[400];
+    memset(wide, 'W', sizeof(wide) - 1);
+    bm_sheet_t s = { .title = "Erase this disk?", .lines = 5, .chosen = 4, .percent = 40, .hint = "Esc: back",
+                     .line = { "QEMU HARDDISK, 17 GB, port 1", "", "Everything on it will be deleted. This cannot be undone.",
+                               "Type ERASE and press Enter to go on.", "ERA_" } };
+    screen(w, h, 0);
+    bm_sheet(&m, &s);
+    guards();
+    picture(dir, "sheet");
+    uint32_t *before = copy();
+    s.chosen = 3;
+    bm_sheet(&m, &s);
+    CHECK(memcmp(before, mem, (size_t)P * (H + 2) * 4) != 0);       /* the choice is visible */
+    s.chosen = 4;
+    bm_sheet(&m, &s);
+    same_as(before);                                                /* nothing is left behind */
+    for (int i = 0; i < BM_SHEET_LINES; i++) s.line[i] = i % 3 ? wide : 0;
+    s.title = s.hint = wide;
+    static const int LINES[] = { -5, 0, 1, BM_SHEET_LINES, 1000 }, PERCENT[] = { -1, 0, 100, 5000 };
+    for (int i = 0; i < 5; i++) for (int j = 0; j < 4; j++) {
+        s.lines = LINES[i]; s.percent = PERCENT[j]; s.chosen = LINES[i] - 1;
+        bm_sheet(&m, &s);
+        guards();
+    }
+    s.title = s.hint = 0;
+    bm_sheet(&m, &s);
+    bm_sheet(&m, 0);
+    bm_sheet(0, &s);
+    guards();
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : 0;
     static const int SIZE[][2] = { {640, 480}, {800, 600}, {1024, 768}, {1280, 800}, {1920, 1080}, {3840, 2160} };
@@ -169,6 +202,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof(SIZE) / sizeof(SIZE[0]); i++) {
         mouse(SIZE[i][0], SIZE[i][1]);
         pages(SIZE[i][0], SIZE[i][1], dir);
+        sheets(SIZE[i][0], SIZE[i][1], dir);
     }
     static bm_t bad;
     uint32_t one = 0;

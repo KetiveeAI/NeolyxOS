@@ -13,15 +13,11 @@ personal files. At once, on a machine each:
   rescue   a program running in NeolyxOS Rescue in the browser's place can not
            list, read or change anything under /Users; the files stay as they were
   normal   the same program can, after a normal start
-  install  nothing in the menu installs or changes another disk
+  install  the installer changes no disk until ERASE was typed
 
-With --installer, only the installer itself, for work on it, on an image whose
-kernel was built with KCFLAGS=-DINSTALLER_WRITES_TARGET=1: it follows the
-keyboard, erases a second disk only after ERASE was typed, never the disk the
-system runs from, and leaves none of its old files. The test fails until the
-new disk really holds the system (kernel/include/core/installer.h).
+Installing itself: scripts/qemu_install_test.py.
 
-Usage: scripts/qemu_boot_menu_test.py [--image FILE] [--out DIR] [--only NAMES] [--installer]
+Usage: scripts/qemu_boot_menu_test.py [--image FILE] [--out DIR] [--only NAMES]
   --image FILE  image from build_all.sh and rebuild_image.sh (never written)
   --out DIR     serial logs, screens (default: build/qemu-boot-menu)
 Exit status: 0 when every check passed, 1 otherwise, 2 on bad usage.
@@ -44,7 +40,7 @@ RESCUE = 1                          # icon of the menu
 FILES = {"secret.txt": b"the personal text 4711\n", "other.txt": b"other\n", "gone.txt": b"gone\n"}
 NOTES = "::/Users/ana/notes"
 DISK_GB = 17
-ESP = 2048 * 512                    # where the installer puts the first partition
+ESP = 2048 * 512                    # the first partition of the second disk
 
 
 def shot(vm, out, name):
@@ -90,16 +86,16 @@ def menu(vm, out, check):
         vm.key("up", 0.05)
     vm.key("ret", 0.2)
     vm.key("ret", 0.2)                      # the switch, on and off
-    for _ in range(3):
+    for _ in range(4):
         vm.key("down", 0.1)
-        vm.key("ret", 0.3)
-        vm.key("esc", 0.3)
+        vm.key("ret", 0.5)
+        vm.key("esc", 0.5)
     for _ in range(9):
         vm.key("down", 0.05)
     vm.key("ret", 0.3)
     switch = "Show messages while starting"
-    check(said(vm) == ["Options", switch, switch, "Back", "Help", "Back", "About", "Back", "Back"],
-          "Options holds the switch, firmware settings, Help and About: no Terminal, no disk tool")
+    check(said(vm) == ["Options", switch, switch, "Install NeolyxOS", "Back", "Help", "Back", "About", "Back", "Back"],
+          "Options holds the switch, Install, firmware settings, Help and About: no Terminal, no disk tool")
     check(b"Launching Terminal Shell" not in vm.text(), "no terminal was started")
 
 
@@ -184,7 +180,7 @@ def normal(vm, out, check):
 
 
 def second_disk(image, work):
-    """An older installation: the same layout, with personal files in it"""
+    """Another disk, with personal files in its first partition"""
     disk = os.path.join(work, "second.img")
     with open(disk, "wb") as f:
         f.truncate(DISK_GB << 30)
@@ -197,62 +193,6 @@ def second_disk(image, work):
     return ("-drive", "file=%s,format=raw,if=none,id=second" % disk, "-device", "ide-hd,drive=second,bus=ahci0.1")
 
 
-def installer(vm, out, check):
-    disk = os.path.join(vm.work, "second.img")
-    part = "%s@@%d" % (disk, ESP)
-    old = names(part, NOTES)
-    if not check(len(old) == 40 and b.open_boot_menu(vm), "a second disk with files, and the boot menu"):
-        return
-    b.pick(vm, 3)
-    vm.key("down", 0.2)
-    vm.key("ret", 0.5)
-    check(vm.wait(b"STATE: Welcome", 10), "Install starts the installer")
-    vm.key("esc", 0.5)
-    check(b"[BOOT] Installer cancelled" in vm.text(), "Esc leaves it again")
-    vm.key("ret", 0.5)
-    for state in (b"User Intent", b"Disk selection"):
-        vm.key("ret", 0.4)
-        if not check(vm.wait(b"STATE: " + state, 5), "it follows the keyboard: " + state.decode()):
-            return
-    shot(vm, out, "disks")
-    for state in (b"Layout", b"Summary", b"Typed confirmation"):
-        vm.key("ret", 0.4)
-        if not check(vm.wait(b"STATE: " + state, 5), "it follows the keyboard: " + state.decode()):
-            return
-    shot(vm, out, "confirm")
-    for _ in range(3):
-        vm.key("ret", 0.2)
-    for c in "yes":
-        vm.key(c, 0.1)
-    vm.key("ret", 0.5)
-    check(b"Creating GPT" not in vm.text() and names(part, NOTES) == old, "Enter or another word erases nothing")
-    vm.key("esc", 0.3)
-    vm.key("ret", 0.3)
-    for c in "erase":
-        vm.key(c, 0.1)
-    shot(vm, out, "typed")
-    vm.key("ret", 0.5)
-    if not check(vm.wait(b"All partitions formatted", 30), "ERASE and Enter erase the chosen disk"):
-        return
-    left = names(part, "::/")
-    check(not any("Users" in n for n in left), "none of its old files is left")
-    check(vm.wait(b"Installation screen complete", 60), "the installer goes on")
-    shot(vm, out, "installed")
-    there = names(part, "::/")
-    q.log("installer: on the new disk: " + (", ".join(there) or "nothing"))
-    check(any("EFI" in n.upper() for n in there), "the new disk holds the system")
-    vm.key("ret", 1.5)
-    try:                            # -no-reboot: the restart ends QEMU
-        for _ in range(12):
-            if vm.p.poll() is not None:
-                break
-            vm.key("ret", 1)
-    except (OSError, RuntimeError):
-        pass
-    check(vm.wait(b"[BOOT] Installed: restarting", 1) or b"[BOOT] Installed: restarting" in vm.text(),
-          "the computer restarts afterwards")
-
-
 def install(vm, out, check):
     disk = os.path.join(vm.work, "second.img")
     part = "%s@@%d" % (disk, ESP)
@@ -261,18 +201,25 @@ def install(vm, out, check):
         return
     written = os.stat(disk).st_mtime_ns
     b.pick(vm, 3)
+    vm.key("down", 0.2)
+    for state in (b"Welcome", b"Disk selection", b"Summary", b"Typed confirmation"):
+        vm.key("ret", 0.5)
+        if not check(vm.wait(b"STATE: " + state, 5), "the installer goes on to: " + state.decode()):
+            return
+    for word in ("", "yes", "eras"):
+        for c in word:
+            vm.key(c, 0.1)
+        vm.key("ret", 0.3)
     shot(vm, out, "install")
-    for _ in range(4):                      # to Back, the last one
-        vm.key("down", 0.1)
-        vm.key("ret", 0.2)
-        vm.key("esc", 0.2)
-    check("Install NeolyxOS" not in said(vm), "the menu does not offer to install, which does not work yet")
-    check(b"[INSTALL]" not in vm.text() and names(part, NOTES) == old and os.stat(disk).st_mtime_ns == written,
+    for _ in range(4):
+        vm.key("esc", 0.4)
+    check(vm.wait(b"[BOOT] Installer cancelled", 5), "Esc leads back to the menu")
+    check(b"Erasing" not in vm.text() and names(part, NOTES) == old and os.stat(disk).st_mtime_ns == written,
           "no disk was changed")
 
 
 rescue.prepare = normal.prepare = personal_files
-install.prepare = installer.prepare = second_disk
+install.prepare = second_disk
 
 
 def main():
@@ -280,7 +227,6 @@ def main():
     ap.add_argument("--image", default=os.path.join(q.ROOT, "neolyx.img"))
     ap.add_argument("--out", default=os.path.join(q.ROOT, "build/qemu-boot-menu"))
     ap.add_argument("--only", default="", help="names of scenarios, separated by commas")
-    ap.add_argument("--installer", action="store_true", help="test the installer itself (developer kernel)")
     a = ap.parse_args()
     if not os.path.isfile(a.image):
         q.stop("image not found: " + a.image)
@@ -289,8 +235,6 @@ def main():
     jobs = [("menu", menu, False), ("rescue", rescue, "/apps/personaltest"), ("normal", normal, False),
             ("install", install, False), ("mouse", mouse, False), ("messages", messages, False),
             ("restart", ends(RESTART, "Restart"), False), ("off", ends(SHUT_DOWN, "Shut Down"), False)]
-    if a.installer:
-        jobs = [("installer", installer, False)]
     if a.only:
         jobs = [j for j in jobs if j[0] in a.only.split(",")]
     return b.run_all(a.image, os.path.abspath(a.out), jobs)

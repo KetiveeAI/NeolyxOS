@@ -71,10 +71,11 @@ static int fs_zero(void *ctx, const char *path, uint64_t offset, uint32_t size, 
     return rc;
 }
 
-/* fsync writes out the whole volume, so any file on it will do */
+/* fsync writes out the whole volume; "/" is on it whichever disk layout this
+ * computer has */
 static int fs_flush(void *ctx) {
     (void)ctx;
-    int fd = nx_open("/EFI/BOOT/kernel.bin", O_RDONLY);
+    int fd = nx_open("/", O_RDONLY);
     if (fd < 0) return ERASE_FAIL;
     int rc = nx_fsync(fd);
     if (nx_close(fd) != 0) rc = -1;

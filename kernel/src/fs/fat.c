@@ -736,13 +736,18 @@ static int fat_dir_iter_next(fat_dir_iter_t *it, fat_dir_item_t *out) {
     return 0;
 }
 
-/* Find @name (long or 8.3, case-insensitive) in a directory. */
+/*
+ * Find @name (case-insensitive) in a directory. A file that has a long name is
+ * found by that name only, not by its 8.3 alias: System Integrity Protection
+ * judges paths by their text, and "/APPLIC~1" would be a way around the rules
+ * for "/Applications".
+ */
 static int fat_dir_lookup(fat_mount_t *fat, uint32_t dir_cluster, const char *name, fat_dir_item_t *out) {
     fat_dir_iter_t it;
     int rc = fat_dir_iter_open(&it, fat, dir_cluster);
     if (rc != VFS_OK) return rc;
     while ((rc = fat_dir_iter_next(&it, out)) > 0) {
-        if (fat_ci_eq(out->name, name) || fat_ci_eq(out->short_name, name)) {
+        if (fat_ci_eq(out->name, name)) {
             fat_dir_iter_close(&it);
             return VFS_OK;
         }
@@ -2608,16 +2613,24 @@ int fat_format(void *device, uint64_t total_sectors, const char *volume_label) {
         return -5;
     }
     
-    /* Zero remaining FAT sectors (quick format) */
-    fat_memset(buffer, 0, FAT_SECTOR_SIZE);
-    uint32_t fat_clear = (fat_sectors < 16) ? fat_sectors : 16;
-    for (uint32_t s = 1; s < fat_clear; s++) {
-        if (ahci_write(port, part_offset + fat1_start + s, 1, buffer) != 0 ||
-            ahci_write(port, part_offset + fat2_start + s, 1, buffer) != 0) {
+    /* Zero the rest of both FATs, all of it: what an earlier volume left there
+     * would count as used space, or give a new file clusters of an old one */
+    uint32_t clear_n = 64;
+    uint8_t *zeros = (uint8_t *)kzalloc(clear_n * FAT_SECTOR_SIZE);
+    if (!zeros) {
+        serial_puts("[FAT] Error: No memory to clear the FAT\n");
+        return -5;
+    }
+    for (uint32_t s = 1; s < fat_sectors; s += clear_n) {
+        uint32_t n = fat_sectors - s < clear_n ? fat_sectors - s : clear_n;
+        if (ahci_write(port, part_offset + fat1_start + s, n, zeros) != 0 ||
+            ahci_write(port, part_offset + fat2_start + s, n, zeros) != 0) {
             serial_puts("[FAT] Error: Failed to clear the FAT\n");
+            kfree(zeros);
             return -5;
         }
     }
+    kfree(zeros);
     
     /* === STEP 4: Zero root directory === */
     serial_puts("[FAT] Step 4: Zeroing root directory...\n");
@@ -2639,6 +2652,17 @@ int fat_format(void *device, uint64_t total_sectors, const char *volume_label) {
                 serial_puts("[FAT] Error: Failed to zero root directory\n");
                 return -6;
             }
+        }
+    }
+    
+    /* The label once more, as an entry of the root folder: with one only in the
+     * boot sector the volume is not consistent (fsck.fat) */
+    if (fat_type == 32) {
+        for (int i = 0; i < 11; i++) buffer[i] = (uint8_t)valid_label[i];
+        buffer[11] = FAT_ATTR_VOLUME_ID;
+        if (ahci_write(port, part_offset + data_start_sector, 1, buffer) != 0) {
+            serial_puts("[FAT] Error: Failed to write the volume label\n");
+            return -6;
         }
     }
     

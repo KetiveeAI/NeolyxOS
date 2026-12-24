@@ -165,7 +165,7 @@ static int ai_unlink(const char *path) {
 }
 
 static int fs_write(void *ctx, const char *path, const uint8_t *data, uint32_t size, int executable) {
-    (void)ctx; (void)executable;   /* the boot volume (FAT) has no executable bit */
+    (void)ctx; (void)executable;   /* FAT has no executable bit, and the kernel uses none on NXFS */
     int fd = nx_open(path, O_WRONLY | O_CREAT | AI_O_EXCL);
     if (fd < 0) return -1;
     uint32_t done = 0;

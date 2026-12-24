@@ -142,7 +142,7 @@ class Volume:
 
 
 class Vm:
-    def __init__(self, image, serial, work, extra=()):
+    def __init__(self, image, serial, work, extra=(), port=0):
         for ovmf in ("/usr/share/ovmf/OVMF.fd", "/usr/share/OVMF/OVMF.fd", "/usr/share/qemu/OVMF.fd"):
             if os.path.exists(ovmf):
                 break
@@ -159,7 +159,7 @@ class Vm:
         with open(errors, "wb") as err:
             self.p = subprocess.Popen(
                 ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-bios", ovmf, "-machine", "usb=off",
-                 "-device", "ahci,id=ahci0", "-drive", drive, "-device", "ide-hd,drive=boot,bus=ahci0.0",
+                 "-device", "ahci,id=ahci0", "-drive", drive, "-device", "ide-hd,drive=boot,bus=ahci0.%d,bootindex=1" % port,
                  "-m", "1G", "-smp", "2", "-display", "none", "-serial", "file:" + serial,
                  "-monitor", "unix:%s,server,nowait" % mon, "-no-reboot"] + list(extra),
                 stdout=subprocess.DEVNULL, stderr=err)
