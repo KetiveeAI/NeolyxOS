@@ -47,6 +47,12 @@ uint64_t pit_get_uptime_ms(void);
 uint64_t pit_get_uptime_sec(void);
 
 /**
+ * CPU cycles (TSC) per millisecond, measured once by pit_init().
+ * 0 when not measured or not plausible: callers must then count ticks.
+ */
+uint64_t pit_tsc_per_ms(void);
+
+/**
  * Sleep for specified milliseconds.
  * Busy-wait implementation.
  */

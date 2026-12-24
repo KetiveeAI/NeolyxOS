@@ -110,7 +110,9 @@ mkdir -p "$OUT" || fail "cannot create $OUT"
 SUMMARY="$OUT/summary.txt"
 : > "$SUMMARY"
 WORK="$(mktemp -d)"
-MON="$WORK/monitor.sock"
+# A socket path must be shorter than 108 bytes, so not below TMPDIR
+SOCKDIR="$(mktemp -d /tmp/nxmon.XXXXXX)" || fail "cannot create a folder for the monitor socket"
+MON="$SOCKDIR/monitor.sock"
 QEMU_PID=""
 STATUS=0
 
@@ -128,7 +130,7 @@ stop_qemu() {
     fi
     QEMU_PID=""
 }
-cleanup() { stop_qemu; rm -rf "$WORK"; }
+cleanup() { stop_qemu; rm -rf "$WORK" "$SOCKDIR"; }
 trap cleanup EXIT
 
 # ---- Private copy without the Setup marker or any account ----

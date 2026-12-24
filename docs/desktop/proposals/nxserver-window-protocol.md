@@ -416,7 +416,8 @@ a failure with `ERROR` (the connection stays open):
 4. It is not the desktop's own window (`-EPERM`).
 5. It still belongs to `pid`, so a reused window id never closes another
    app (`-EBADF`).
-6. It is not the caller's own window, nor PID 1's (`-EPERM`).
+6. It is not the caller's own window (`-EPERM`). PID 1 has no special rule
+   (2026-12-24): the desktop's own windows are refused by check 4.
 7. It is not already closing (`-EBADF`).
 
 Then, without `NXW_CLOSE_FORCE`, the owning app gets `CLOSE_REQUEST`, exactly

@@ -192,7 +192,7 @@ def run_all(source, out, scenarios):
                 bad.append(what)
             return ok
         # Disks next to the results: /tmp may be memory with a quota, and a full
-        # one looks like a broken drive. The monitor socket needs a short path.
+        # one looks like a broken drive.
         work = tempfile.mkdtemp(prefix="nx-browser-")
         disks = tempfile.mkdtemp(prefix="disk-", dir=out)
         vm = None
@@ -204,7 +204,7 @@ def run_all(source, out, scenarios):
             vm.work = work
             scenario(vm, out, check)
             check(b"[SESSION]" not in vm.text() and b"KERNEL EXCEPTION" not in vm.text() and
-                  b"Process 1 ('desktop') exited" not in vm.text(), "no browser session in the kernel, no crash")
+                  b"('desktop') exited" not in vm.text(), "no browser session in the kernel, no crash")
         except BaseException as e:      # a stopped VM must fail the test, not hide in a thread
             check(False, "stopped: %r" % e)
         finally:

@@ -78,7 +78,9 @@ SUMMARY="$OUT/summary.txt"
 : > "$SUMMARY"
 WORK="$(mktemp -d)"
 DISK="$WORK/disk.img"
-MON="$WORK/monitor.sock"
+# A socket path must be shorter than 108 bytes, so not below TMPDIR
+SOCKDIR="$(mktemp -d /tmp/nxmon.XXXXXX)" || fail "cannot create a folder for the monitor socket"
+MON="$SOCKDIR/monitor.sock"
 QEMU_PID=""
 STATUS=0
 
@@ -96,7 +98,7 @@ stop_qemu() {
     fi
     QEMU_PID=""
 }
-trap 'stop_qemu; rm -rf "$WORK"' EXIT
+trap 'stop_qemu; rm -rf "$WORK" "$SOCKDIR"' EXIT
 
 lines() { wc -l < "$SERIAL"; }
 wait_for() {   # wait_for TEXT SECONDS [FROM-LINE]

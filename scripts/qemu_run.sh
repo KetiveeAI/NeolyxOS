@@ -165,7 +165,9 @@ mkdir -p "$OUT" || fail "cannot create $OUT"
 SERIAL="$OUT/serial.log"
 SUMMARY="$OUT/summary.txt"
 WORK="$(mktemp -d)"
-MON="$WORK/monitor.sock"
+# A socket path must be shorter than 108 bytes, so not below TMPDIR
+SOCKDIR="$(mktemp -d /tmp/nxmon.XXXXXX)" || fail "cannot create a folder for the monitor socket"
+MON="$SOCKDIR/monitor.sock"
 QEMU_PID=""
 
 cleanup() {
@@ -174,7 +176,7 @@ cleanup() {
         sleep 1
         kill -9 "$QEMU_PID" 2>/dev/null
     fi
-    rm -rf "$WORK"
+    rm -rf "$WORK" "$SOCKDIR"
 }
 trap cleanup EXIT
 
@@ -248,9 +250,10 @@ mon() {
 }
 key() { mon "sendkey $1"; sleep 0.4; }
 
-# The kernel halted, or the desktop (PID 1) is gone: the system is down.
+# The kernel halted, or the desktop is gone: the system is down.
+FATAL_RE="KERNEL EXCEPTION|KERNEL PANIC|Process [0-9]+ \\('desktop'\\) exited"
 fatal() {
-    grep -aqE 'KERNEL EXCEPTION|KERNEL PANIC|Process 1 \('"'"'desktop'"'"'\) exited' "$SERIAL"
+    grep -aqE "$FATAL_RE" "$SERIAL"
 }
 
 alive() { kill -0 "$QEMU_PID" 2>/dev/null; }
@@ -393,11 +396,13 @@ for r in "${RUNS[@]}"; do
     # (often its RESULT line after a FAIL) are not read as the next
     # program's output. Programs that keep a window open never exit: give
     # up after EXIT_WAIT seconds.
-    # The desktop (PID 1) is the parent of the launched program; its own
+    # The desktop is the parent of the launched program; its own
     # children may share its name.
     t1=$(date +%s)
+    desktop_pid=$(tr -d '\r' < "$SERIAL" \
+          | sed -n "s/^\[PROC\] Spawned 'desktop' PID \([0-9][0-9]*\) .*/\1/p" | tail -1)
     pid=$(tail -n +"$((lines_before + 1))" "$SERIAL" | tr -d '\r' \
-          | sed -n "s/^\[PROC\] Spawned '$name' PID \([0-9][0-9]*\) (parent 1).*/\1/p" | head -1)
+          | sed -n "s/^\[PROC\] Spawned '$name' PID \([0-9][0-9]*\) (parent ${desktop_pid:-1}).*/\1/p" | head -1)
     while [ -n "$pid" ] && [ $(( $(date +%s) - t1 )) -lt "$EXIT_WAIT" ]; do
         tail -n +"$((lines_before + 1))" "$SERIAL" | tr -d '\r' \
             | grep -qE "^\[PROC\] Process $pid \('$name'\) exited" && break
@@ -426,7 +431,7 @@ fi
 summary user_faults "$(grep -ac '^\[FAULT\] Vector' "$SERIAL")"
 if fatal; then
     log "the system went down:"
-    grep -aE -m3 -B2 -A70 'KERNEL EXCEPTION|KERNEL PANIC|Process 1 \('"'"'desktop'"'"'\) exited' "$SERIAL" | sed 's/^/    /'
+    grep -aE -m3 -B2 -A70 "$FATAL_RE" "$SERIAL" | sed 's/^/    /'
     summary system_down yes
     STATUS=1
 else

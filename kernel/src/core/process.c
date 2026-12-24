@@ -59,7 +59,7 @@ extern void enter_user_mode_args(uint64_t stack, uint64_t entry,
 
 /* ============ Tunables ============ */
 
-#define SCHED_TIME_SLICE    10                  /* Ticks (PIT runs at ~1000Hz) */
+#define SCHED_TIME_SLICE    10                  /* ms of CPU per turn */
 #define SPAWN_FILE_MAX      (64ULL * 1024 * 1024)
 #define FXSAVE_SIZE         512
 
@@ -1149,6 +1149,20 @@ void scheduler_init(void) {
     serial_puts("[SCHED] Ready (system:normal 3:1, round-robin per class, preempts ring 3 only)\n");
 }
 
+/* When the running process's turn began, in CPU cycles */
+static uint64_t slice_start = 0;
+
+static inline uint64_t cycles_now(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static void slice_begin(process_t *p) {
+    p->time_slice = SCHED_TIME_SLICE;
+    slice_start = cycles_now();
+}
+
 /*
  * Pick the next process and switch to it. Safe to call from syscalls and
  * from the timer IRQ. Returns when the caller is scheduled again (never
@@ -1177,13 +1191,13 @@ void schedule(void) {
 
     if (next == self) {
         self->state = PROC_STATE_RUNNING;
-        self->time_slice = SCHED_TIME_SLICE;
+        slice_begin(self);
         irq_restore(flags);
         return;
     }
 
     next->state = PROC_STATE_RUNNING;
-    next->time_slice = SCHED_TIME_SLICE;
+    slice_begin(next);
     switch_to(next);
 
     irq_restore(flags);
@@ -1231,14 +1245,12 @@ void scheduler_tick_irq(int from_user) {
         return;
     }
 
-    if (current_process->time_slice > 0) {
-        current_process->time_slice--;
-    }
-    if (current_process->time_slice == 0) {
+    if (sq_slice_charge(&current_process->time_slice, SCHED_TIME_SLICE,
+                        cycles_now() - slice_start, pit_tsc_per_ms())) {
         if (sq_any(&run_queues)) {
             schedule();
         } else {
-            current_process->time_slice = SCHED_TIME_SLICE;
+            slice_begin(current_process);
         }
     }
 }
@@ -1289,8 +1301,12 @@ int32_t process_fork(void) {
  * Exec replaces the current process image with a program from disk.
  * argv/envp must be kernel pointers (the syscall layer copies them in).
  * Returns a negative errno on failure, and does not return on success.
+ *
+ * @argstore: kmalloc'd memory the argv strings live in, or NULL. On success
+ * it is freed once the arguments are in the new image, because the caller
+ * never runs again to free it; on failure the caller still owns it.
  */
-int process_exec(const char *path, char *const argv[], char *const envp[]) {
+static int exec_image(const char *path, char *const argv[], char *const envp[], void *argstore) {
     (void)envp;
     process_t *self = current_process;
     if (!self || !path) return -EINVAL;
@@ -1360,8 +1376,19 @@ int process_exec(const char *path, char *const argv[], char *const envp[]) {
     serial_puts(self->name);
     serial_puts("\n");
 
+    /* build_image copied the arguments; the caller's frame is abandoned */
+    if (argstore) kfree(argstore);
+
     /* Abandon the syscall frame: the next kernel entry starts at the top */
     enter_user_mode_args(user_rsp, info.entry_point, (uint64_t)argc, user_argv);
+}
+
+int process_exec(const char *path, char *const argv[], char *const envp[]) {
+    return exec_image(path, argv, envp, NULL);
+}
+
+int process_exec_owned(const char *path, char *const argv[], void *argstore) {
+    return exec_image(path, argv, NULL, argstore);
 }
 
 /*

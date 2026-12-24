@@ -87,7 +87,7 @@ typedef struct process {
     
     /* Scheduling */
     int priority;                       /* 0 = highest, 255 = lowest */
-    uint64_t time_slice;                /* Remaining time slice (ticks) */
+    uint64_t time_slice;                /* Rest of this turn (ms) */
     uint64_t total_time;                /* Total CPU time used */
     uint64_t start_time;                /* When process was created */
     
@@ -186,6 +186,14 @@ int32_t process_fork(void);
  * @return -1 on error (does not return on success)
  */
 int process_exec(const char *path, char *const argv[], char *const envp[]);
+
+/**
+ * exec for the syscall layer: like process_exec, with the argv strings in
+ * @argstore (from kmalloc). On success @argstore is freed once the
+ * arguments are in the new image (the caller never resumes to free it);
+ * on failure it is not freed and the caller frees it.
+ */
+int process_exec_owned(const char *path, char *const argv[], void *argstore);
 
 /**
  * Exit current process.
