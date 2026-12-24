@@ -105,9 +105,17 @@ static int is_version(const version_t *v) {
            read_all(APP "/resources/hello.nxi", b, sizeof(b)) == 7;
 }
 
+/* Does @path exist? Gives the lookup's node back (vfs_resolve's contract). */
+static int path_exists(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    int found = n != NULL;
+    vfs_node_put(n);
+    return found;
+}
+
 /* What the app's name shows: 0 nothing, 1 old, 2 new, -1 a partial bundle */
 static int app_state(void) {
-    if (!vfs_resolve(APP)) return 0;
+    if (!path_exists(APP)) return 0;
     return is_version(&old_v) ? 1 : is_version(&new_v) ? 2 : -1;
 }
 

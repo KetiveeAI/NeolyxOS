@@ -75,7 +75,7 @@ KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_r
        nxfetch_test nxfiles_test nxfs_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
        nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test nxsh_parse_test nxstore_test nxterm_test nxui_cursor_test nxvideo_avi_test
        nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_high_test pmm_test
-       boot_menu_test erase_test power_flow_test rescue_flow_test sched_queue_test settings_check_test sip_test store_model_test store_powercut_test store_view_test virtio_proto_test)
+       boot_menu_test erase_test power_flow_test rescue_flow_test sched_queue_test settings_check_test sip_test store_model_test store_powercut_test store_view_test vfs_node_test virtio_proto_test)
 
 # Tests run by their library's own make target (see the suites below):
 #   crypto_*  lib/nxcrypto and lib/nxtls "make test" (crypto_ct_test: "make ct-test")
@@ -128,6 +128,8 @@ run_test log_path_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -id
     tests/host/log_path_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/fat_truncate_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
+run_test vfs_node_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
+    -idirafter kernel/include tests/host/vfs_node_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test mem_reclaim_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/mem_reclaim_test.c
 run_test mmap_area_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/mmap_area_test.c kernel/src/mm/mmap_area.c
