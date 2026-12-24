@@ -1,6 +1,7 @@
 # Proposal: boot info additions for shutdown and the boot volume (S9)
 
-Status: **proposal, not implemented.** No code changes with this document.
+Status: **3.3 (partition GUID) approved by the owner on 2026-12-24 and being
+built**, see `installer.md`. The rest is a proposal and not implemented.
 It is part of the Beta ABI batch (D2, 2026-11-06), because it changes the
 boot info struct the loader passes to the kernel. Stream: S9 of
 `/mnt/project-files/beta-plan/parallel-workstreams.md`.
@@ -35,7 +36,12 @@ now keeps them in one batch instead of a second one in December.
 | Bit | Name | Meaning when set |
 |-----|------|------------------|
 | 2 | `NEOLYX_BOOT_FLAG_SYSTAB` | `reserved[5]` holds the EFI System Table address |
-| 3 | `NEOLYX_BOOT_FLAG_ESP_GUID` | `reserved[6..7]` hold the ESP's partition GUID |
+| 4 | `NEOLYX_BOOT_FLAG_ESP_GUID` | `reserved[6..7]` hold the ESP's partition GUID |
+
+**Changed 2026-12-24:** this document first gave the GUID bit 3. NXGPU G3.4 has
+used bit 3 for `novirtiogpu.flg` since then, and bit 2 for the older
+`virtiogpu.flg`, so an existing loader would announce a GUID it does not pass. The
+GUID uses bit 4. `NEOLYX_BOOT_FLAG_SYSTAB` needs another bit too, if it is built.
 
 Bits 0, 1 and 8-15 keep their meaning. A loader that predates this leaves
 the bits clear (or the whole word 0), and the kernel then behaves exactly
@@ -72,10 +78,9 @@ as today.
   bytes 8-15 in `reserved[7]`, in the on-disk byte order.
 - An MBR or superfloppy boot volume (no GPT node) leaves the flag clear.
   The kernel then keeps today's rule (AHCI port 0).
-- The kernel's later use is to scan the GPT of every block device (AHCI,
-  NVMe and, with S8, USB) for that GUID and mount that partition as the
-  boot volume. That is held until the owner's decision around Dec 1; only
-  the field is defined now.
+- The kernel scans the GPT of every AHCI disk for that GUID and mounts the
+  system partition of that disk (`installer.md`, "How the kernel mounts").
+  NVMe and USB disks follow when file systems can be mounted from them.
 
 ## 4. Shutdown with these fields (implemented after sign-off)
 
