@@ -594,6 +594,7 @@ static EFI_STATUS load_desktop(void) {
  * Boot flags word in gBootInfo.reserved[4]. Must match
  * kernel/include/video/bootlog.h:
  *   bits 63..32 magic "FLGS", bits 15..8 GOP pixel format,
+ *   bit 4 reserved[6..7] hold the GUID of the partition we started from,
  *   bit 3 do not use virtio-gpu (novirtiogpu.flg), bit 2 unused (the old
  *   virtiogpu.flg opt-in; never set since G3.4), bit 1 refuse all disk
  *   writes, bit 0 show the boot log on screen.
@@ -603,6 +604,7 @@ static EFI_STATUS load_desktop(void) {
 #define NEOLYX_BOOT_FLAG_VERBOSE       0x1ULL
 #define NEOLYX_BOOT_FLAG_WRITE_PROTECT 0x2ULL
 #define NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU 0x8ULL
+#define NEOLYX_BOOT_FLAG_ESP_GUID      0x10ULL
 
 /*
  * Diagnostics mode is on when \EFI\BOOT\diagnose.flg exists on the boot
@@ -653,6 +655,30 @@ static UINT32 gop_pixel_format(void) {
     return (UINT32)gGOP->Mode->Info->PixelFormat;
 }
 
+/*
+ * Tell the kernel which partition this loader was started from: its GPT GUID
+ * in reserved[6..7], in on-disk byte order. The kernel then mounts the system
+ * partition of that disk and no other (docs/kernel/proposals/installer.md).
+ * Returns FALSE, with both words 0, when there is no GUID: a volume without a
+ * GPT. The kernel then uses the disk on AHCI port 0.
+ */
+static BOOLEAN pass_partition_guid(void) {
+    EFI_LOADED_IMAGE_PROTOCOL *loaded_image = NULL;
+    UINT8 guid[16];
+    
+    gBootInfo.reserved[6] = 0;
+    gBootInfo.reserved[7] = 0;
+    EFI_STATUS status = gNeoBS->HandleProtocol(gNeoImageHandle, &nx_guid_loaded_image, (VOID**)&loaded_image);
+    if (!EFI_ERROR(status) && loaded_image) status = nx_partition_guid(loaded_image->DeviceHandle, guid);
+    if (EFI_ERROR(status) || !loaded_image) {
+        if (status != EFI_NOT_FOUND) nx_print(L"    WARNING: cannot tell the start partition: %r\n", status);
+        return FALSE;
+    }
+    nx_memcpy(&gBootInfo.reserved[6], guid, 8);
+    nx_memcpy(&gBootInfo.reserved[7], guid + 8, 8);
+    return TRUE;
+}
+
 static UINT64 boot_flags_word(void) {
     UINT64 word = NEOLYX_BOOT_FLAGS_MAGIC << 32;
     word |= ((UINT64)(gop_pixel_format() & 0xFF)) << 8;
@@ -661,6 +687,9 @@ static UINT64 boot_flags_word(void) {
     }
     if (gNoVirtioGpu) {
         word |= NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU;
+    }
+    if (pass_partition_guid()) {
+        word |= NEOLYX_BOOT_FLAG_ESP_GUID;
     }
     return word;
 }

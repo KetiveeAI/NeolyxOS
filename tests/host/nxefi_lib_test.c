@@ -185,6 +185,39 @@ static void test_memory(void) {
     CHECK(nx_strlen16(L"") == 0 && nx_strlen16(NULL) == 0);
 }
 
+static void test_partition_guid(void) {
+    UINT8 guid[16], zero[16] = {0};
+    EFI_HANDLE device = &fake_path;
+    /* A controller node, the hard drive node, the end node */
+    UINT8 path[6 + 42 + 4] = { 1, 1, 6, 0, 0x11, 0x22, 4, 1, 42, 0 };
+    UINT8 *drive = path + 6;
+    for (int i = 0; i < 16; i++) drive[24 + i] = (UINT8)(0xA0 + i);
+    drive[40] = 2;
+    drive[41] = 2;
+    memcpy(path + 48, "\x7F\xFF\x04\x00", 4);
+
+    memcpy(fake_path, path, sizeof(path));
+    CHECK(nx_partition_guid(device, guid) == EFI_SUCCESS && memcmp(guid, drive + 24, 16) == 0);
+    CHECK(nx_partition_guid(NULL, guid) == EFI_INVALID_PARAMETER && memcmp(guid, zero, 16) == 0);
+    CHECK(nx_partition_guid(device, NULL) == EFI_INVALID_PARAMETER);
+
+    fake_path[6 + 41] = 1;  /* an MBR partition: a 4-byte signature, not a GUID */
+    CHECK(nx_partition_guid(device, guid) == EFI_NOT_FOUND && memcmp(guid, zero, 16) == 0);
+    fake_path[6 + 41] = 2;
+    fake_path[7] = 3;       /* a CD-ROM node, no hard drive */
+    CHECK(nx_partition_guid(device, guid) == EFI_NOT_FOUND);
+
+    /* A hard drive node too short to hold a GUID */
+    static const UINT8 cut[] = { 4, 1, 8, 0, 0, 0, 0, 0, 0x7F, 0xFF, 4, 0 };
+    memcpy(fake_path, cut, sizeof(cut));
+    CHECK(nx_partition_guid(device, guid) == EFI_COMPROMISED_DATA && memcmp(guid, zero, 16) == 0);
+    memset(fake_path, 0, sizeof(fake_path));    /* node length 0 */
+    CHECK(nx_partition_guid(device, guid) == EFI_COMPROMISED_DATA);
+    handle_status = EFI_UNSUPPORTED;
+    CHECK(nx_partition_guid(device, guid) == EFI_UNSUPPORTED);
+    handle_status = EFI_SUCCESS;
+}
+
 static void test_device_path(void) {
     /* A 6-byte node, then the end node */
     static const UINT8 good[] = { 1, 1, 6, 0, 0x11, 0x22, 0x7F, 0xFF, 4, 0 };
@@ -226,6 +259,7 @@ int main(void) {
     test_console();
     test_memory();
     test_device_path();
+    test_partition_guid();
     printf("%d checks, %d failures\n", checks, failures);
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
     return failures != 0;

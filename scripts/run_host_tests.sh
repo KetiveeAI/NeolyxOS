@@ -68,8 +68,8 @@ run_test() {
     fi
 }
 
-KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_remove_test bootlog_test cursor_image_test dock_owner_test elf2pe_test
-       fat_alloc_test fat_powercut_test fat_truncate_test fetch_client_test install_confirm_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test
+KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_remove_test boot_volume_test bootlog_test cursor_image_test dock_owner_test elf2pe_test
+       fat_alloc_test fat_powercut_test fat_truncate_test fetch_client_test gpt_test install_confirm_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test
        mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test
        nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxcatalogue_test nxconfig_test nxefi_headers_test nxefi_lib_test
        nxfetch_test nxfiles_test nxfs_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
@@ -124,6 +124,12 @@ run_test fat_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
 # Known NXFS bugs are listed in the test and do not fail it
 run_test nxfs_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -idirafter kernel/include \
     tests/host/nxfs_test.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
+# Partition tables, and which volume is mounted at start, on several disks
+run_test gpt_test -- -std=gnu11 -O2 -Wall -Wextra -fsanitize=address,undefined -idirafter kernel/include \
+    tests/host/gpt_test.c kernel/src/storage/gpt.c
+run_test boot_volume_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
+    -idirafter kernel/include tests/host/boot_volume_test.c kernel/src/storage/boot_volume.c kernel/src/storage/gpt.c \
+    kernel/src/storage/ahci_block.c kernel/src/fs/vfs.c kernel/src/fs/fat.c kernel/src/fs/nxfs.c
 run_test log_path_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/log_path_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \

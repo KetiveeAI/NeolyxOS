@@ -41,13 +41,12 @@ int ahci_block_read(void *device, uint64_t block, void *buffer) {
     if (!dev || !buffer) return -1;
     
     /* The block must be inside this device, which may be one partition */
-    if (block >= dev->sector_count / SECTORS_PER_BLOCK) {
+    uint64_t sector;
+    if (block > ~0ULL / SECTORS_PER_BLOCK ||
+        ahci_block_locate(dev, block * SECTORS_PER_BLOCK, SECTORS_PER_BLOCK, &sector) != 0) {
         serial_puts("[AHCI_BLK] Read beyond device end\n");
         return -1;
     }
-    
-    /* Convert block number to sector number and add offset */
-    uint64_t sector = (block * SECTORS_PER_BLOCK) + dev->partition_offset;
     
     /* Allocate DMA-safe buffer */
     uint64_t dma_phys = pmm_alloc_page();
@@ -77,13 +76,12 @@ int ahci_block_write(void *device, uint64_t block, const void *buffer) {
     if (!dev || !buffer) return -1;
     
     /* The block must be inside this device, which may be one partition */
-    if (block >= dev->sector_count / SECTORS_PER_BLOCK) {
+    uint64_t sector;
+    if (block > ~0ULL / SECTORS_PER_BLOCK ||
+        ahci_block_locate(dev, block * SECTORS_PER_BLOCK, SECTORS_PER_BLOCK, &sector) != 0) {
         serial_puts("[AHCI_BLK] Write beyond device end\n");
         return -1;
     }
-    
-    /* Convert block number to sector number and add offset */
-    uint64_t sector = (block * SECTORS_PER_BLOCK) + dev->partition_offset;
     
     /* Allocate DMA-safe buffer */
     uint64_t dma_phys = pmm_alloc_page();
@@ -121,47 +119,58 @@ uint32_t ahci_block_get_size(void *device) {
 
 /* ============ Initialization ============ */
 
-static ahci_block_dev_t block_devices[8];
-static int block_device_count = 0;
+#define MAX_BLOCK_DEVICES 8
 
-ahci_block_dev_t *ahci_block_open(int port) {
-    if (block_device_count >= 8) return NULL;
-    
-    /* Get drive info from AHCI */
+static ahci_block_dev_t block_devices[MAX_BLOCK_DEVICES];
+static uint8_t block_device_used[MAX_BLOCK_DEVICES];
+
+static void ab_log_port(const char *what, int port) {
+    serial_puts(what);
+    if (port >= 10) serial_putc((char)('0' + port / 10));
+    serial_putc((char)('0' + port % 10));
+    serial_puts("\n");
+}
+
+/* Open sectors @start.. of the disk on @port; @count 0 means the whole disk */
+static ahci_block_dev_t *ab_open(int port, uint64_t start, uint64_t count) {
     ahci_drive_t drive;
-    
-    /* We need to probe the specific port - use ahci_identify */
-    if (ahci_identify(port, &drive) != 0) {
+    drive.sectors = 0;
+    if (ahci_identify(port, &drive) != 0 || drive.sectors == 0) {
         serial_puts("[AHCI_BLK] Failed to identify drive\n");
         return NULL;
     }
+    if (start >= drive.sectors || count > drive.sectors - start) {
+        ab_log_port("[AHCI_BLK] ERROR: refused a partition outside the disk on port ", port);
+        return NULL;
+    }
     
-    ahci_block_dev_t *dev = &block_devices[block_device_count++];
-    dev->port = port;
-    dev->sector_count = drive.sectors;
-    dev->block_count = drive.sectors / SECTORS_PER_BLOCK;
-    dev->partition_offset = 0; /* Whole disk */
-    
-    serial_puts("[AHCI_BLK] Opened port ");
-    serial_putc('0' + port);
-    serial_puts("\n");
-    
+    for (int i = 0; i < MAX_BLOCK_DEVICES; i++) {
+        if (block_device_used[i]) continue;
+        block_device_used[i] = 1;
+        ahci_block_dev_t *dev = &block_devices[i];
+        dev->port = port;
+        dev->sector_count = count ? count : drive.sectors;
+        dev->block_count = dev->sector_count / SECTORS_PER_BLOCK;
+        dev->partition_offset = start;
+        return dev;
+    }
+    serial_puts("[AHCI_BLK] ERROR: too many open devices\n");
+    return NULL;
+}
+
+ahci_block_dev_t *ahci_block_open(int port) {
+    ahci_block_dev_t *dev = ab_open(port, 0, 0);
+    if (dev) ab_log_port("[AHCI_BLK] Opened port ", port);
     return dev;
 }
 
 ahci_block_dev_t *ahci_block_open_partition(int port, uint64_t start_sector, uint64_t sector_count) {
-    if (block_device_count >= 8) return NULL;
-    
-    ahci_block_dev_t *dev = &block_devices[block_device_count++];
-    dev->port = port;
-    dev->sector_count = sector_count;
-    dev->block_count = sector_count / SECTORS_PER_BLOCK;
-    dev->partition_offset = start_sector;
-    
-    serial_puts("[AHCI_BLK] Opened partition on port ");
-    serial_putc('0' + port);
-    serial_puts("\n");
-    
+    if (sector_count == 0) {
+        serial_puts("[AHCI_BLK] ERROR: refused an empty partition\n");
+        return NULL;
+    }
+    ahci_block_dev_t *dev = ab_open(port, start_sector, sector_count);
+    if (dev) ab_log_port("[AHCI_BLK] Opened partition on port ", port);
     return dev;
 }
 
@@ -173,8 +182,13 @@ int ahci_block_flush(void *device) {
 }
 
 void ahci_block_close(ahci_block_dev_t *dev) {
-    (void)dev;
-    /* For now, nothing to clean up */
+    for (int i = 0; i < MAX_BLOCK_DEVICES; i++) {
+        if (dev != &block_devices[i]) continue;
+        /* A handle used by mistake afterwards reads and writes nothing */
+        dev->sector_count = 0;
+        dev->block_count = 0;
+        block_device_used[i] = 0;
+    }
 }
 
 int ahci_block_init(void) {

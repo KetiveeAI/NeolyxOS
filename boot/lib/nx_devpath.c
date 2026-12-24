@@ -1,5 +1,5 @@
 /*
- * NeolyxOS UEFI loader library - device path of a file
+ * NeolyxOS UEFI loader library - device paths: of a file, and the partition in one
  *
  * A device path (UEFI 2.10, section 10) is a list of nodes, each with a
  * 4-byte header, closed by an end node. LoadImage wants the path of the
@@ -80,5 +80,35 @@ EFI_STATUS nx_file_device_path(EFI_HANDLE device, const CHAR16 *path,
     node[3] = 0;
 
     *out = (EFI_DEVICE_PATH_PROTOCOL *)buffer;
+    return EFI_SUCCESS;
+}
+
+EFI_STATUS nx_partition_guid(EFI_HANDLE device, UINT8 guid[16]) {
+    EFI_DEVICE_PATH_PROTOCOL *device_path = NULL;
+    EFI_STATUS status;
+    BOOLEAN ok;
+
+    if (!guid) return EFI_INVALID_PARAMETER;
+    nx_memset(guid, 0, 16);
+    if (!device) return EFI_INVALID_PARAMETER;
+    if (!nx_bs) return EFI_NOT_READY;
+
+    status = nx_bs->HandleProtocol(device, &nx_guid_device_path, (VOID **)&device_path);
+    if (EFI_ERROR(status)) return status;
+    if (!device_path) return EFI_NOT_FOUND;
+
+    UINTN length = device_path_length(device_path, &ok);
+    if (!ok) return EFI_COMPROMISED_DATA;
+
+    const UINT8 *p = (const UINT8 *)device_path;
+    const UINT8 *drive = NULL;
+    for (UINTN at = 0; at < length; at += (UINTN)p[at + 2] | ((UINTN)p[at + 3] << 8)) {
+        if (p[at] == MEDIA_DEVICE_PATH && p[at + 1] == MEDIA_HARDDRIVE_DP) drive = p + at;
+    }
+    if (!drive) return EFI_NOT_FOUND;
+    if (((UINTN)drive[2] | ((UINTN)drive[3] << 8)) != HARDDRIVE_DP_SIZE) return EFI_COMPROMISED_DATA;
+    if (drive[HARDDRIVE_DP_SIGNATURE_TYPE] != SIGNATURE_TYPE_GUID) return EFI_NOT_FOUND;
+
+    nx_memcpy(guid, drive + HARDDRIVE_DP_SIGNATURE, 16);
     return EFI_SUCCESS;
 }

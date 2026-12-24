@@ -49,6 +49,9 @@ int nucleus_handle_input(uint8_t scancode);
 
 /* Accessors for other views */
 int nucleus_get_disk_count(void);
+/* The system runs from the disk on this AHCI port: the one disk the tools here
+ * never erase. Until this is called it is the first disk. */
+void nucleus_set_boot_port(int port);
 nucleus_disk_t* nucleus_get_disk(int index);
 int nucleus_check_compatibility(int disk_idx);
 

@@ -150,7 +150,14 @@ typedef struct {
 } EFI_DEVICE_PATH_PROTOCOL;
 
 #define MEDIA_DEVICE_PATH                 0x04
+#define MEDIA_HARDDRIVE_DP                0x01
 #define MEDIA_FILEPATH_DP                 0x04
+
+/* Hard drive node (10.3.5.1), 42 bytes. Offsets, because nodes are not aligned. */
+#define HARDDRIVE_DP_SIZE                 42
+#define HARDDRIVE_DP_SIGNATURE            24   /* 16 bytes: the partition GUID on GPT */
+#define HARDDRIVE_DP_SIGNATURE_TYPE       41
+#define SIGNATURE_TYPE_GUID               0x02
 #define END_HARDWARE_DEVICE_PATH          0x7F
 #define END_ENTIRE_DEVICE_PATH_SUBTYPE    0xFF
 
