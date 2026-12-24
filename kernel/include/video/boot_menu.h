@@ -76,6 +76,18 @@ int bm_init(bm_t *m, volatile uint32_t *fb, uint32_t width, uint32_t height, uin
 void bm_show(bm_t *m, bm_page_t page);
 void bm_message(bm_t *m, const char *title, const char *line);
 
+/* A plain page of centred lines in the menu's look, for the installer */
+#define BM_SHEET_LINES 12
+typedef struct {
+    const char *title;
+    const char *line[BM_SHEET_LINES];
+    int lines;
+    int chosen;                 /* line shown as chosen, or -1 */
+    int percent;                /* 0 to 100 shows a bar below the lines, or -1 */
+    const char *hint;           /* bottom line, or NULL */
+} bm_sheet_t;
+void bm_sheet(bm_t *m, const bm_sheet_t *sheet);
+
 /* A key press (scan code set 1), a mouse movement in counts (down is
  * positive) with its button bits. Both draw what changed. */
 bm_action_t bm_key(bm_t *m, uint8_t scancode);

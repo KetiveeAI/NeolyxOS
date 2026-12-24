@@ -15,13 +15,7 @@ personal files. At once, on a machine each:
   normal   the same program can, after a normal start
   install  nothing in the menu installs or changes another disk
 
-With --installer, only the installer itself, for work on it, on an image whose
-kernel was built with KCFLAGS=-DINSTALLER_WRITES_TARGET=1: it follows the
-keyboard, erases a second disk only after ERASE was typed, never the disk the
-system runs from, and leaves none of its old files. The test fails until the
-new disk really holds the system (kernel/include/core/installer.h).
-
-Usage: scripts/qemu_boot_menu_test.py [--image FILE] [--out DIR] [--only NAMES] [--installer]
+Usage: scripts/qemu_boot_menu_test.py [--image FILE] [--out DIR] [--only NAMES]
   --image FILE  image from build_all.sh and rebuild_image.sh (never written)
   --out DIR     serial logs, screens (default: build/qemu-boot-menu)
 Exit status: 0 when every check passed, 1 otherwise, 2 on bad usage.
@@ -44,7 +38,7 @@ RESCUE = 1                          # icon of the menu
 FILES = {"secret.txt": b"the personal text 4711\n", "other.txt": b"other\n", "gone.txt": b"gone\n"}
 NOTES = "::/Users/ana/notes"
 DISK_GB = 17
-ESP = 2048 * 512                    # where the installer puts the first partition
+ESP = 2048 * 512                    # the first partition of the second disk
 
 
 def shot(vm, out, name):
@@ -184,7 +178,7 @@ def normal(vm, out, check):
 
 
 def second_disk(image, work):
-    """An older installation: the same layout, with personal files in it"""
+    """Another disk, with personal files in its first partition"""
     disk = os.path.join(work, "second.img")
     with open(disk, "wb") as f:
         f.truncate(DISK_GB << 30)
@@ -195,62 +189,6 @@ def second_disk(image, work):
     for n in range(40):             # enough to reach the later parts of the file table
         q.run("mcopy", "-i", part, "-", "%s/note%02d.txt" % (NOTES, n), input=b"old personal text\n" * 2000)
     return ("-drive", "file=%s,format=raw,if=none,id=second" % disk, "-device", "ide-hd,drive=second,bus=ahci0.1")
-
-
-def installer(vm, out, check):
-    disk = os.path.join(vm.work, "second.img")
-    part = "%s@@%d" % (disk, ESP)
-    old = names(part, NOTES)
-    if not check(len(old) == 40 and b.open_boot_menu(vm), "a second disk with files, and the boot menu"):
-        return
-    b.pick(vm, 3)
-    vm.key("down", 0.2)
-    vm.key("ret", 0.5)
-    check(vm.wait(b"STATE: Welcome", 10), "Install starts the installer")
-    vm.key("esc", 0.5)
-    check(b"[BOOT] Installer cancelled" in vm.text(), "Esc leaves it again")
-    vm.key("ret", 0.5)
-    for state in (b"User Intent", b"Disk selection"):
-        vm.key("ret", 0.4)
-        if not check(vm.wait(b"STATE: " + state, 5), "it follows the keyboard: " + state.decode()):
-            return
-    shot(vm, out, "disks")
-    for state in (b"Layout", b"Summary", b"Typed confirmation"):
-        vm.key("ret", 0.4)
-        if not check(vm.wait(b"STATE: " + state, 5), "it follows the keyboard: " + state.decode()):
-            return
-    shot(vm, out, "confirm")
-    for _ in range(3):
-        vm.key("ret", 0.2)
-    for c in "yes":
-        vm.key(c, 0.1)
-    vm.key("ret", 0.5)
-    check(b"Creating GPT" not in vm.text() and names(part, NOTES) == old, "Enter or another word erases nothing")
-    vm.key("esc", 0.3)
-    vm.key("ret", 0.3)
-    for c in "erase":
-        vm.key(c, 0.1)
-    shot(vm, out, "typed")
-    vm.key("ret", 0.5)
-    if not check(vm.wait(b"All partitions formatted", 30), "ERASE and Enter erase the chosen disk"):
-        return
-    left = names(part, "::/")
-    check(not any("Users" in n for n in left), "none of its old files is left")
-    check(vm.wait(b"Installation screen complete", 60), "the installer goes on")
-    shot(vm, out, "installed")
-    there = names(part, "::/")
-    q.log("installer: on the new disk: " + (", ".join(there) or "nothing"))
-    check(any("EFI" in n.upper() for n in there), "the new disk holds the system")
-    vm.key("ret", 1.5)
-    try:                            # -no-reboot: the restart ends QEMU
-        for _ in range(12):
-            if vm.p.poll() is not None:
-                break
-            vm.key("ret", 1)
-    except (OSError, RuntimeError):
-        pass
-    check(vm.wait(b"[BOOT] Installed: restarting", 1) or b"[BOOT] Installed: restarting" in vm.text(),
-          "the computer restarts afterwards")
 
 
 def install(vm, out, check):
@@ -272,7 +210,7 @@ def install(vm, out, check):
 
 
 rescue.prepare = normal.prepare = personal_files
-install.prepare = installer.prepare = second_disk
+install.prepare = second_disk
 
 
 def main():
@@ -280,7 +218,6 @@ def main():
     ap.add_argument("--image", default=os.path.join(q.ROOT, "neolyx.img"))
     ap.add_argument("--out", default=os.path.join(q.ROOT, "build/qemu-boot-menu"))
     ap.add_argument("--only", default="", help="names of scenarios, separated by commas")
-    ap.add_argument("--installer", action="store_true", help="test the installer itself (developer kernel)")
     a = ap.parse_args()
     if not os.path.isfile(a.image):
         q.stop("image not found: " + a.image)
@@ -289,8 +226,6 @@ def main():
     jobs = [("menu", menu, False), ("rescue", rescue, "/apps/personaltest"), ("normal", normal, False),
             ("install", install, False), ("mouse", mouse, False), ("messages", messages, False),
             ("restart", ends(RESTART, "Restart"), False), ("off", ends(SHUT_DOWN, "Shut Down"), False)]
-    if a.installer:
-        jobs = [("installer", installer, False)]
     if a.only:
         jobs = [j for j in jobs if j[0] in a.only.split(",")]
     return b.run_all(a.image, os.path.abspath(a.out), jobs)

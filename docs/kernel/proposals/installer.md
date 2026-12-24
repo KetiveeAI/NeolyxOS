@@ -112,6 +112,17 @@ and result remain. Encryption, file system, wipe and usage choices go until
 they are real. The disk in use is still refused. The end screen says to remove
 the old disk, because the firmware may otherwise start from it.
 
+**Built** (B2 to B4, menu entry still off): `kernel/src/core/install_core.c` does
+the work, `kernel/src/storage/gpt_write.c` writes the table,
+`kernel/src/core/installer.c` is the wizard. The order on the disk, so that a
+half-finished one never starts: the old tables are cleared, both volumes made,
+the new table written (backup first, the MBR last), everything copied with the
+loader as `BOOTX64.NEW`, both volumes mounted anew and every file compared, and
+only then the loader gets its name. `tests/host/install_core_test.c` runs the
+real code on a 16 GB disk image, checks it with `sgdisk` and `fsck.fat`, cuts the
+power at 110 moments and lets 106 writes fail.
+The disk must have at least 16 GB (16,000,000,000 bytes).
+
 **Done when** a test installs to an empty second disk, starts the virtual
 machine with only that disk, completes Setup, saves a file, restarts and finds
 it; and does the same with the new disk on another port, with both disks
@@ -218,9 +229,8 @@ If only `/EFI` cannot be mounted, the system still starts and says so.
   outside `ahci_block.c`.
 - `boot_volume_port()` tells which AHCI port the running system is on. That is
   the disk to refuse as a target, not port 0.
-- `fat_format()` clears only the first 16 sectors of each FAT. On a disk that was
-  used before, old entries stay behind; that has to be fixed before the installer
-  uses it.
+- `fat_format()` clears both FATs completely, so nothing of an earlier volume
+  counts as used space.
 
 ## Risks
 

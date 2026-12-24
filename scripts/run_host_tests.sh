@@ -112,6 +112,10 @@ run_test gpt_test -- -std=gnu11 -O2 -Wall -Wextra -fsanitize=address,undefined -
 run_test boot_volume_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
     -idirafter kernel/include tests/host/boot_volume_test.c kernel/src/storage/boot_volume.c kernel/src/storage/gpt.c \
     kernel/src/storage/ahci_block.c kernel/src/fs/vfs.c kernel/src/fs/fat.c kernel/src/fs/nxfs.c
+# Installing on another disk; sgdisk and fsck.fat check the result when they are there
+run_test install_core_test "$OUT" -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -idirafter kernel/include \
+    tests/host/install_core_test.c kernel/src/core/install_core.c kernel/src/storage/gpt.c kernel/src/storage/gpt_write.c \
+    kernel/src/storage/ahci_block.c kernel/src/fs/fat.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
 run_test log_path_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/log_path_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \

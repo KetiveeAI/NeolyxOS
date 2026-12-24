@@ -65,7 +65,7 @@ typed confirmation. Testing it showed that it cannot be that yet:
 
 - It partitions and formats the chosen disk, but copies NeolyxOS to the disk
   the system is running from. The chosen disk ends up empty, and the screen
-  says "Your system is ready". (`scripts/qemu_boot_menu_test.py --installer`)
+  says "Your system is ready".
 - On a disk that held NeolyxOS before, it left the old root folder and most of
   the file table in place, so old files could have shown up again. Fixed.
 - It lost key presses, like the menu. Fixed.
@@ -76,6 +76,10 @@ nothing. Behind a build switch (`INSTALLER_WRITES_TARGET`,
 the system runs from, and restarts afterwards. What is missing is copying the
 system to the chosen disk and starting from it. **Until then nobody who
 forgets the password can get the computer back without a new disk image.**
+
+**Since 2026-12-24** the installer copies the system and checks every file
+(`installer.md`, part B); the menu entry comes back when the test on a running
+system passes.
 
 ## Step 2: tools in Rescue, after signing in
 
@@ -112,8 +116,8 @@ recovery key, and moving existing disks. Steps 1 and 2 stay useful with it.
 
 - `scripts/qemu_boot_menu_test.py`: the menu has neither tool; the program
   `personaltest` gets at nothing under `/Users` in Rescue and at everything
-  after a normal start; Install changes no disk. `--installer` tests the
-  installer itself, and fails until it installs.
+  after a normal start; Install changes no disk. The installer itself is
+  tested by `tests/host/install_core_test.c`.
 - `tests/host/sip_test.c`: the Rescue rule, also after failed starts.
   `tests/host/install_confirm_test.c`: the typed word.
 - Step 2: right, wrong and too many passwords in Rescue; a damaged account

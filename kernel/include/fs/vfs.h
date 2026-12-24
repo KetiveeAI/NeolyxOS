@@ -217,7 +217,9 @@ int vfs_mount(const char *path, void *device, const char *fs_type, uint32_t flag
  * Unmount a filesystem.
  * 
  * @param path Mount point path
- * @return VFS_OK on success
+ * @return VFS_OK on success, VFS_ERR_NOT_FOUND when nothing is mounted there;
+ *         another error means that the volume is unmounted, but its last
+ *         writes failed
  */
 int vfs_unmount(const char *path);
 

@@ -66,6 +66,7 @@ obj-y += acpi_tables.o
 obj-y += acpi_power.o
 obj-y += installer.o
 obj-y += install_confirm.o
+obj-y += install_core.o
 obj-y += sysconfig.o
 
 # Architecture-specific components
@@ -223,6 +224,7 @@ obj-y += storage.o
 obj-y += ahci_block.o
 obj-y += gpt.o
 obj-y += boot_volume.o
+obj-y += gpt_write.o
 obj-y += write_guard.o
 obj-y += boot_logfile.o
 
@@ -462,6 +464,9 @@ gpt.o: src/storage/gpt.c include/storage/gpt.h
 boot_volume.o: src/storage/boot_volume.c include/storage/boot_volume.h include/storage/gpt.h include/storage/ahci_block.h include/drivers/ahci.h include/fs/nxfs.h include/fs/vfs.h
 	$(CC) $(CFLAGS) -c src/storage/boot_volume.c -o boot_volume.o
 
+gpt_write.o: src/storage/gpt_write.c include/storage/gpt_write.h include/storage/gpt.h
+	$(CC) $(CFLAGS) -c src/storage/gpt_write.c -o gpt_write.o
+
 ahci_block.o: src/storage/ahci_block.c include/storage/ahci_block.h include/drivers/ahci.h include/fs/nxfs.h
 	$(CC) $(CFLAGS) -c src/storage/ahci_block.c -o ahci_block.o
 
@@ -598,7 +603,10 @@ acpi_power.o: src/core/acpi_power.c include/core/acpi_power.h include/video/boot
 install_confirm.o: src/core/install_confirm.c include/core/install_confirm.h
 	$(CC) $(CFLAGS) -c src/core/install_confirm.c -o install_confirm.o
 
-installer.o: src/core/installer.c include/core/boot_image.h
+install_core.o: src/core/install_core.c include/core/install_core.h include/storage/gpt.h include/storage/gpt_write.h include/storage/ahci_block.h
+	$(CC) $(CFLAGS) -c src/core/install_core.c -o install_core.o
+
+installer.o: src/core/installer.c include/core/installer.h include/core/install_core.h include/core/install_confirm.h include/video/boot_menu.h
 	$(CC) $(CFLAGS) -c src/core/installer.c -o installer.o
 
 sysconfig.o: src/core/sysconfig.c
