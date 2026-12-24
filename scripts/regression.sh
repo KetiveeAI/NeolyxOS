@@ -33,9 +33,11 @@
 #   normal  2 vCPU, 4 GiB
 #
 # Usage: scripts/regression.sh [--out DIR] [--profiles "low normal"]
-#                              [--skip-build] [--skip "test ..."]
+#                              [--skip-build] [--skip "test ..."] [--wait-vm SEC]
 #   --skip   leave tests out, for example "nettest tlstest" on a host without
 #            outside DNS; skipped tests are listed in the report
+#   --wait-vm SEC  how long a step waits for other VMs to end (default: 900);
+#            after that the step fails
 # Exit status: 0 when everything passed, 1 otherwise.
 #
 # Copyright (c) 2025 KetiveeAI
@@ -48,6 +50,7 @@ OUT="$ROOT/build/regression/$STAMP"
 PROFILES="low normal"
 SKIP_BUILD=0
 SKIP_TESTS=""
+WAIT_VM=900
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -55,10 +58,12 @@ while [ $# -gt 0 ]; do
         --profiles)   [ $# -ge 2 ] || { echo "--profiles needs names" >&2; exit 2; }; PROFILES="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
         --skip)       [ $# -ge 2 ] || { echo "--skip needs test names" >&2; exit 2; }; SKIP_TESTS="$2"; shift 2 ;;
+        --wait-vm)    [ $# -ge 2 ] || { echo "--wait-vm needs seconds" >&2; exit 2; }; WAIT_VM="$2"; shift 2 ;;
         -h|--help)    sed -n '2,/^# Copyright/p' "$0"; exit 0 ;;
         *)            echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
+case "$WAIT_VM" in ''|*[!0-9]*) echo "--wait-vm must be a number of seconds" >&2; exit 2 ;; esac
 for p in $PROFILES; do
     case "$p" in low|normal) ;; *) echo "unknown profile '$p' (low, normal)" >&2; exit 2 ;; esac
 done
@@ -220,7 +225,7 @@ for p in $PROFILES; do
         normal) cpus=2; mem=4G ;;
     esac
     dir="$OUT/vm-$p"
-    args=(--cpus "$cpus" --mem "$mem" --boot-timeout 600 --idle 30 --screenshot --out "$dir")
+    args=(--wait-vm "$WAIT_VM" --cpus "$cpus" --mem "$mem" --boot-timeout 600 --idle 30 --screenshot --out "$dir")
     for t in "${TESTS[@]}"; do
         skip=0
         [ "$p" != low ] && [ "${t%%:*}" = memstress ] && skip=1
@@ -284,7 +289,7 @@ for p in $PROFILES; do
 done
 
 # ---- 4. Note text stays out of the serial log ----
-if scripts/qemu_notes_log_test.sh --out "$OUT/notes-log" > "$OUT/notes-log.log" 2>&1; then notes=PASS; else notes=FAIL; STATUS=1; fi
+if scripts/qemu_notes_log_test.sh --wait-vm "$WAIT_VM" --out "$OUT/notes-log" > "$OUT/notes-log.log" 2>&1; then notes=PASS; else notes=FAIL; STATUS=1; fi
 log "note text not in the serial log: $notes"
 {
     echo "## Note text stays out of the serial log: $notes"
@@ -344,7 +349,7 @@ log "Installing on another disk: $inst"
 } >> "$REPORT"
 
 # ---- 5. Settings as its own process ----
-if scripts/qemu_settings_test.sh --out "$OUT/settings" > "$OUT/settings.log" 2>&1; then sett=PASS; else sett=FAIL; STATUS=1; fi
+if scripts/qemu_settings_test.sh --wait-vm "$WAIT_VM" --out "$OUT/settings" > "$OUT/settings.log" 2>&1; then sett=PASS; else sett=FAIL; STATUS=1; fi
 log "Settings as its own process: $sett"
 {
     echo "## Settings as its own process: $sett"
