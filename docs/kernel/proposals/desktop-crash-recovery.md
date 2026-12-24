@@ -1,12 +1,13 @@
 # Proposal: getting the desktop back after it crashes or hangs
 
-Status: **proposal, waiting for the project owner's review. Nothing here is
-implemented.** A throwaway prototype was built to test the approach and is not
+Status: **approved by the project owner on 2026-12-24, all nine decisions as
+recommended. Not implemented yet;** each step in "Steps" is its own pull
+request. A throwaway prototype was built to test the approach and is not
 in the repository; "What the prototype showed" lists its results.
 Weak point 4 in `docs/security/weak-points-2026-11-30.md`, ops #184.
 Checked against `main` at c9955f9 (2026-12-24).
 
-It needs approval because it changes what the kernel does when a system
+It needed approval because it changes what the kernel does when a system
 process ends, and because it decides who may sign in, or reach Rescue, after a
 crash. It adds no syscall, and changes no public ABI, boot info, boot loader
 or memory layout.
@@ -290,6 +291,8 @@ automatically, moving installs out of the main loop, and separating the lock
 screen and window server from the rest of the desktop.
 
 ## Decisions for the owner
+
+All nine were approved as recommended on 2026-12-24.
 
 1. **Should the kernel restart the desktop at all?** Recommended: yes, with a
    kernel thread as described.
