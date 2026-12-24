@@ -4,7 +4,9 @@
  * Native filesystem. Order of writes: whatever a directory entry or an inode
  * refers to is on the media before the reference is, and is freed only after
  * the reference is gone from the media. A power cut can lose space or the
- * change in progress, not another file.
+ * change in progress, not another file. The one change that needs two writes,
+ * a name that moves to another directory block, is noted in the superblock
+ * first (version 2) and finished by the next mount.
  *
  * Encrypted volumes are refused: there is no way to give the driver a key.
  * 
@@ -525,7 +527,23 @@ static int nxfs_write_inode(nxfs_mount_t *nxfs, uint64_t n, const nxfs_inode_t *
     return rc;
 }
 
-/* Read inode @n and check it: a damaged one must not lead outside the data area */
+/* Extents must not lead outside the data area */
+static int nxfs_extents_ok(const nxfs_mount_t *nxfs, const nxfs_extent_t *e, int n) {
+    for (int i = 0; i < n; i++) {
+        uint64_t start = e[i].start_block;
+        if (e[i].block_count == 0 || start < nxfs->data_start || start >= nxfs->superblock.total_blocks ||
+            e[i].block_count > nxfs->superblock.total_blocks - start) return 0;
+    }
+    return 1;
+}
+
+static int nxfs_extent_count(const nxfs_inode_t *inode) {
+    int n = 0;
+    while (n < NXFS_EXTENTS && inode->extents[n].block_count) n++;
+    return n;
+}
+
+/* Read inode @n and check it. Its chain blocks are left to nxfs_open_file. */
 static int nxfs_read_inode(nxfs_mount_t *nxfs, uint64_t n, nxfs_inode_t *out) {
     if (n == 0 || n >= nxfs->superblock.total_inodes) {
         serial_puts("[NXFS] ERROR: a name refers to an inode that does not exist\n");
@@ -541,11 +559,7 @@ static int nxfs_read_inode(nxfs_mount_t *nxfs, uint64_t n, nxfs_inode_t *out) {
     if (rc != VFS_OK) return rc;
     
     int bad = !(out->flags & (NXFS_INODE_FILE | NXFS_INODE_DIR)) || out->size > NXFS_MAX_BLOCKS * NXFS_BLOCK_SIZE;
-    for (int i = 0; i < NXFS_EXTENTS && out->extents[i].block_count; i++) {
-        uint64_t start = out->extents[i].start_block;
-        if (start < nxfs->data_start || start >= nxfs->superblock.total_blocks ||
-            out->extents[i].block_count > nxfs->superblock.total_blocks - start) bad = 1;
-    }
+    if (!nxfs_extents_ok(nxfs, out->extents, nxfs_extent_count(out))) bad = 1;
     if (bad) {
         serial_puts("[NXFS] ERROR: damaged inode\n");
         return VFS_ERR_IO;
@@ -554,6 +568,7 @@ static int nxfs_read_inode(nxfs_mount_t *nxfs, uint64_t n, nxfs_inode_t *out) {
 }
 
 static int nxfs_update_superblock(nxfs_mount_t *nxfs) {
+    if (nxfs->superblock.version >= 2) nxfs->superblock.move = nxfs->move;
     nxfs->superblock.checksum = nxfs_checksum(&nxfs->superblock, NXFS_SUPERBLOCK_SUMMED);
     if (nxfs_write_block(nxfs->device, 0, &nxfs->superblock) != 0) {
         serial_puts("[NXFS] ERROR: cannot write the superblock\n");
@@ -564,21 +579,108 @@ static int nxfs_update_superblock(nxfs_mount_t *nxfs) {
 
 /* ============ Extents ============ */
 
-/* The block that holds logical block @lb, or 0 for a hole */
-static uint64_t nxfs_map(const nxfs_inode_t *inode, uint64_t lb) {
-    for (int i = 0; i < NXFS_EXTENTS && inode->extents[i].block_count; i++) {
-        uint64_t first = inode->extents[i].logical_start;
-        if (lb >= first && lb - first < inode->extents[i].block_count) {
-            return inode->extents[i].start_block + (lb - first);
+/*
+ * The inode holds the newest extents of a file. When it is full they move to a
+ * chain block (version 2), which makes room for 12 more. So a file that grows
+ * changes its inode, and a chain block only every 12 pieces.
+ *
+ * Chain blocks are never overwritten while the inode on the disk leads to
+ * them: a changed one goes to a new block, the inode switches over in one
+ * write, and the old block is freed after that.
+ */
+
+/* Longest chain: 32640 pieces, 512 KB of memory for an open file */
+#define NXFS_MAX_CHAIN  128
+
+static void nxfs_chain_put(nxfs_chain_t *c) {
+    while (c && --c->refs == 0) {
+        nxfs_chain_t *next = c->next;
+        kfree(c);
+        c = next;
+    }
+}
+
+static nxfs_chain_t *nxfs_chain_get(nxfs_chain_t *c) {
+    if (c) c->refs++;
+    return c;
+}
+
+static uint32_t nxfs_chain_len(const nxfs_file_t *file) {
+    uint32_t n = 0;
+    for (const nxfs_chain_t *c = file->more; c; c = c->next) n++;
+    return n;
+}
+
+/* @to becomes a copy of @from. It holds nothing before, or itself no chain. */
+static void nxfs_file_copy(nxfs_file_t *to, const nxfs_file_t *from) {
+    nxfs_memcpy(&to->inode, &from->inode, sizeof(to->inode));
+    to->more = nxfs_chain_get(from->more);
+}
+
+/* @file changed as @with says; @with is used up */
+static void nxfs_file_take(nxfs_file_t *file, nxfs_file_t *with) {
+    nxfs_chain_put(file->more);
+    *file = *with;
+    with->more = NULL;
+}
+
+/* Read inode @n and all its extents. After an error there is nothing to put. */
+static int nxfs_open_file(nxfs_mount_t *nxfs, uint64_t n, nxfs_file_t *out) {
+    out->more = NULL;
+    int rc = nxfs_read_inode(nxfs, n, &out->inode);
+    if (rc != VFS_OK || nxfs->superblock.version < 2) return rc;
+    
+    nxfs_chain_t **link = &out->more;
+    uint64_t at = out->inode.extent_tree;
+    for (uint32_t len = 0; rc == VFS_OK && at != 0; len++) {
+        const char *why = NULL;
+        nxfs_chain_t *c = NULL;
+        if (len == NXFS_MAX_CHAIN || at < nxfs->data_start || at >= nxfs->superblock.total_blocks) {
+            why = "[NXFS] ERROR: damaged list of extents\n";     /* a loop, or nonsense */
+        } else if (!(c = (nxfs_chain_t *)kzalloc(sizeof(nxfs_chain_t)))) {
+            rc = VFS_ERR_NO_MEM;
+            break;
+        } else if (nxfs_load(nxfs, at, (uint8_t *)&c->disk) != VFS_OK) {
+            why = "[NXFS] ERROR: cannot read a list of extents\n";
+        } else if (c->disk.magic != NXFS_CHAIN_MAGIC || c->disk.count == 0 || c->disk.count > NXFS_CHAIN_EXTENTS ||
+                   c->disk.checksum != nxfs_checksum((uint8_t *)&c->disk + 4, NXFS_BLOCK_SIZE - 4) ||
+                   !nxfs_extents_ok(nxfs, c->disk.extents, c->disk.count)) {
+            why = "[NXFS] ERROR: damaged list of extents\n";
         }
+        if (why) {
+            serial_puts(why);
+            kfree(c);
+            rc = VFS_ERR_IO;
+            break;
+        }
+        c->at = at;
+        c->refs = 1;
+        *link = c;
+        link = &c->next;
+        at = c->disk.next;
+    }
+    if (rc != VFS_OK) {
+        nxfs_chain_put(out->more);
+        out->more = NULL;
+    }
+    return rc;
+}
+
+static uint64_t nxfs_find_extent(const nxfs_extent_t *e, int n, uint64_t lb) {
+    for (int i = 0; i < n; i++) {
+        uint64_t first = e[i].logical_start;
+        if (lb >= first && lb - first < e[i].block_count) return e[i].start_block + (lb - first);
     }
     return 0;
 }
 
-static int nxfs_extent_count(const nxfs_inode_t *inode) {
-    int n = 0;
-    while (n < NXFS_EXTENTS && inode->extents[n].block_count) n++;
-    return n;
+/* The block that holds logical block @lb, or 0 for a hole */
+static uint64_t nxfs_map(const nxfs_file_t *file, uint64_t lb) {
+    uint64_t block = nxfs_find_extent(file->inode.extents, nxfs_extent_count(&file->inode), lb);
+    for (const nxfs_chain_t *c = file->more; c && block == 0; c = c->next) {
+        block = nxfs_find_extent(c->disk.extents, c->disk.count, lb);
+    }
+    return block;
 }
 
 static void nxfs_drop_extent(nxfs_inode_t *inode, int at) {
@@ -586,9 +688,58 @@ static void nxfs_drop_extent(nxfs_inode_t *inode, int at) {
     nxfs_memset(&inode->extents[NXFS_EXTENTS - 1], 0, sizeof(inode->extents[0]));
 }
 
+/* Put @n extents in a new chain block before @file's others. The block on the
+ * disk is reserved now, so that saving cannot run out of space. */
+static int nxfs_chain_add(nxfs_mount_t *nxfs, nxfs_file_t *file, const nxfs_extent_t *e, int n) {
+    if (nxfs_chain_len(file) >= NXFS_MAX_CHAIN) return VFS_ERR_FBIG;
+    nxfs_chain_t *c = (nxfs_chain_t *)kzalloc(sizeof(nxfs_chain_t));
+    if (!c) return VFS_ERR_NO_MEM;
+    int rc = nxfs_alloc_block(nxfs, 0, 1, &c->at);
+    if (rc != VFS_OK) {
+        kfree(c);
+        return rc;
+    }
+    nxfs_memcpy(c->disk.extents, e, (size_t)n * sizeof(*e));
+    c->disk.magic = NXFS_CHAIN_MAGIC;
+    c->disk.count = (uint16_t)n;
+    c->unsaved = 1;
+    c->refs = 1;
+    c->next = file->more;           /* takes over the file's reference */
+    file->more = c;
+    file->inode.extent_tree = c->at;
+    return VFS_OK;
+}
+
+/* Move the inode's extents to the chain */
+static int nxfs_spill(nxfs_mount_t *nxfs, nxfs_file_t *file) {
+    nxfs_chain_t *head = file->more;
+    if (head && head->disk.count + NXFS_EXTENTS <= NXFS_CHAIN_EXTENTS) {
+        if (!head->unsaved) {
+            /* Continue in a copy of the first chain block, in its place */
+            file->more = nxfs_chain_get(head->next);
+            int rc = nxfs_chain_add(nxfs, file, head->disk.extents, head->disk.count);
+            if (rc != VFS_OK) {
+                nxfs_chain_put(file->more);
+                file->more = head;
+                return rc;
+            }
+            nxfs_chain_put(head);
+            head = file->more;
+        }
+        nxfs_memcpy(&head->disk.extents[head->disk.count], file->inode.extents, sizeof(file->inode.extents));
+        head->disk.count += NXFS_EXTENTS;
+    } else {
+        int rc = nxfs_chain_add(nxfs, file, file->inode.extents, NXFS_EXTENTS);
+        if (rc != VFS_OK) return rc;
+    }
+    nxfs_memset(file->inode.extents, 0, sizeof(file->inode.extents));
+    return VFS_OK;
+}
+
 /* Record that @lb is in @block, joining it to a neighbour when possible.
- * VFS_ERR_FBIG when the file is in too many pieces for the inode. */
-static int nxfs_add_extent(nxfs_inode_t *inode, uint64_t lb, uint64_t block) {
+ * @file is a copy that nxfs_save writes. VFS_ERR_FBIG: too many pieces. */
+static int nxfs_add_extent(nxfs_mount_t *nxfs, nxfs_file_t *file, uint64_t lb, uint64_t block) {
+    nxfs_inode_t *inode = &file->inode;
     int n = nxfs_extent_count(inode);
     if (lb >= NXFS_MAX_BLOCKS) return VFS_ERR_FBIG;
     
@@ -611,7 +762,11 @@ static int nxfs_add_extent(nxfs_inode_t *inode, uint64_t lb, uint64_t block) {
         inode->extents[after].logical_start--;
         inode->extents[after].block_count++;
     } else {
-        if (n == NXFS_EXTENTS) return VFS_ERR_FBIG;
+        if (n == NXFS_EXTENTS) {
+            int rc = nxfs->superblock.version >= 2 ? nxfs_spill(nxfs, file) : VFS_ERR_FBIG;
+            if (rc != VFS_OK) return rc;
+            n = 0;
+        }
         inode->extents[n].start_block = block;
         inode->extents[n].block_count = 1;
         inode->extents[n].logical_start = (uint32_t)lb;
@@ -620,12 +775,133 @@ static int nxfs_add_extent(nxfs_inode_t *inode, uint64_t lb, uint64_t block) {
     return VFS_OK;
 }
 
+/* Cut @n extents at logical block @keep; returns how many are left */
+static int nxfs_cut_extents(nxfs_extent_t *e, int n, uint64_t keep, uint64_t *gone) {
+    int left = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t first = e[i].logical_start, count = e[i].block_count;
+        uint64_t stays = first >= keep ? 0 : keep - first < count ? keep - first : count;
+        *gone += count - stays;
+        if (stays == 0) continue;
+        e[left] = e[i];
+        e[left++].block_count = (uint32_t)stays;
+    }
+    nxfs_memset(e + left, 0, (size_t)(n - left) * sizeof(*e));
+    return left;
+}
+
+/* Cut @file, a copy, at logical block @keep. Nothing is freed yet. */
+static int nxfs_cut_file(nxfs_mount_t *nxfs, nxfs_file_t *file, uint64_t keep) {
+    uint64_t gone = 0;
+    int inside = nxfs_cut_extents(file->inode.extents, nxfs_extent_count(&file->inode), keep, &gone);
+    
+    /* Chain blocks after the last one that changes stay as they are */
+    int changed = 0, i = 0;
+    for (const nxfs_chain_t *c = file->more; c; c = c->next) {
+        i++;
+        for (int k = 0; k < c->disk.count; k++) {
+            if ((uint64_t)c->disk.extents[k].logical_start + c->disk.extents[k].block_count > keep) changed = i;
+        }
+    }
+    int rc = VFS_OK;
+    if (changed) {
+        nxfs_chain_t *old = file->more, *c = old;
+        nxfs_extent_t *e = (nxfs_extent_t *)nxfs_buffer();
+        if (!e) return VFS_ERR_NO_MEM;
+        for (i = 0; i < changed; i++) c = c->next;
+        file->more = nxfs_chain_get(c);
+        file->inode.extent_tree = c ? c->at : 0;
+        for (; rc == VFS_OK && changed > 0; changed--) {
+            c = old;
+            for (i = 1; i < changed; i++) c = c->next;
+            nxfs_memcpy(e, c->disk.extents, sizeof(c->disk.extents));
+            int n = nxfs_cut_extents(e, c->disk.count, keep, &gone);
+            if (n <= NXFS_EXTENTS - inside) {
+                /* Back into the inode: a short file needs no chain block */
+                nxfs_memcpy(&file->inode.extents[inside], e, (size_t)n * sizeof(*e));
+                inside += n;
+            } else {
+                rc = nxfs_chain_add(nxfs, file, e, n);
+            }
+        }
+        kfree(e);
+        nxfs_chain_put(old);
+    }
+    file->inode.blocks -= file->inode.blocks < gone ? file->inode.blocks : gone;
+    return rc;
+}
+
+/* Give back the chain blocks of a changed copy that is not going to be saved */
+static void nxfs_drop_file(nxfs_mount_t *nxfs, nxfs_file_t *file) {
+    for (nxfs_chain_t *c = file->more; c && c->unsaved; c = c->next) nxfs_free_blocks(nxfs, c->at, 1);
+    nxfs_chain_put(file->more);
+    file->more = NULL;
+}
+
+/*
+ * Write @file as inode @n, after its chain blocks and, with @new_data, after
+ * its data. After an error the inode may be on the disk all the same, so what
+ * was allocated for it stays marked as used.
+ */
+static int nxfs_save(nxfs_mount_t *nxfs, uint64_t n, nxfs_file_t *file, int new_data) {
+    int rc = VFS_OK;
+    for (nxfs_chain_t *c = file->more; rc == VFS_OK && c && c->unsaved; c = c->next) {
+        c->disk.next = c->next ? c->next->at : 0;
+        c->disk.checksum = nxfs_checksum((uint8_t *)&c->disk + 4, NXFS_BLOCK_SIZE - 4);
+        rc = nxfs_store(nxfs, c->at, (uint8_t *)&c->disk);
+        if (rc != VFS_OK) serial_puts("[NXFS] ERROR: cannot write a list of extents\n");
+        new_data = 1;
+    }
+    if (rc == VFS_OK && new_data) rc = nxfs_barrier(nxfs);
+    if (rc == VFS_OK) rc = nxfs_write_inode(nxfs, n, &file->inode);
+    for (nxfs_chain_t *c = file->more; rc == VFS_OK && c && c->unsaved; c = c->next) c->unsaved = 0;
+    return rc;
+}
+
+/* Did saving @file replace chain blocks of @old, its state before? */
+static int nxfs_replaced(const nxfs_file_t *old, const nxfs_file_t *file) {
+    if (!old->more) return 0;
+    for (const nxfs_chain_t *c = file->more; c; c = c->next) if (c == old->more) return 0;
+    return 1;
+}
+
+/* Free the chain blocks of @old that @file does not use. The inode that
+ * leads to @file's is on the media. */
+static int nxfs_free_replaced(nxfs_mount_t *nxfs, const nxfs_file_t *old, const nxfs_file_t *file) {
+    int rc = VFS_OK;
+    for (const nxfs_chain_t *c = old->more; c; c = c->next) {
+        for (const nxfs_chain_t *used = file->more; used; used = used->next) if (used == c) return rc;
+        if (nxfs_free_blocks(nxfs, c->at, 1) != VFS_OK) rc = VFS_ERR_IO;
+    }
+    return rc;
+}
+
+static int nxfs_free_extents(nxfs_mount_t *nxfs, const nxfs_extent_t *e, int n, uint64_t keep) {
+    int rc = VFS_OK;
+    for (int i = 0; i < n; i++) {
+        uint64_t first = e[i].logical_start, count = e[i].block_count;
+        uint64_t stays = first >= keep ? 0 : keep - first;
+        if (stays < count && nxfs_free_blocks(nxfs, e[i].start_block + stays, count - stays) != VFS_OK) rc = VFS_ERR_IO;
+    }
+    return rc;
+}
+
+/* Free the blocks of @old from logical block @keep on. Goes on after an error
+ * and returns it: the file is shorter already. */
+static int nxfs_free_from(nxfs_mount_t *nxfs, const nxfs_file_t *old, uint64_t keep) {
+    int rc = nxfs_free_extents(nxfs, old->inode.extents, nxfs_extent_count(&old->inode), keep);
+    for (const nxfs_chain_t *c = old->more; c; c = c->next) {
+        if (nxfs_free_extents(nxfs, c->disk.extents, c->disk.count, keep) != VFS_OK) rc = VFS_ERR_IO;
+    }
+    return rc;
+}
+
 /* Space to look for when a file cannot go on where it is. It doubles with
  * every piece, so files that grow side by side do not use up their extents. */
-static uint32_t nxfs_chunk(const nxfs_inode_t *inode) {
-    int n = nxfs_extent_count(inode);
-    if (n == 0) return 1;
-    return n >= 12 ? (uint32_t)NXFS_BITS : 8u << n;
+static uint32_t nxfs_chunk(const nxfs_file_t *file) {
+    int n = nxfs_extent_count(&file->inode);
+    if (file->more || n >= 12) return (uint32_t)NXFS_BITS;
+    return n == 0 ? 1 : 8u << n;
 }
 
 /* ============ VFS Operations for NXFS ============ */
@@ -650,17 +926,18 @@ static nxfs_mount_t *nxfs_of(const vfs_node_t *node) {
 static int64_t nxfs_vfs_read(vfs_node_t *node, void *buffer, uint64_t offset, uint64_t size) {
     nxfs_mount_t *nxfs = nxfs_of(node);
     if (!nxfs || !buffer) return VFS_ERR_INVALID;
-    nxfs_inode_t *inode = (nxfs_inode_t *)node->private_data;
+    nxfs_file_t *file = (nxfs_file_t *)node->private_data;
+    uint64_t length = file->inode.size;
     
-    if (offset >= inode->size) return 0;
-    if (size > inode->size - offset) size = inode->size - offset;
+    if (offset >= length) return 0;
+    if (size > length - offset) size = length - offset;
     
     uint8_t *buf = nxfs_buffer();
     if (!buf) return VFS_ERR_NO_MEM;
     
     uint64_t done = 0;
     while (done < size) {
-        uint64_t block = nxfs_map(inode, (offset + done) / NXFS_BLOCK_SIZE);
+        uint64_t block = nxfs_map(file, (offset + done) / NXFS_BLOCK_SIZE);
         uint32_t at = (uint32_t)((offset + done) % NXFS_BLOCK_SIZE);
         uint64_t n = NXFS_BLOCK_SIZE - at;
         if (n > size - done) n = size - done;
@@ -687,9 +964,9 @@ static int64_t nxfs_vfs_read(vfs_node_t *node, void *buffer, uint64_t offset, ui
  * them first would damage the file if the shorter length never reached the
  * disk. Nothing before the end changes, so this is safe at any time.
  */
-static int nxfs_clear_tail(nxfs_mount_t *nxfs, const nxfs_inode_t *inode) {
-    uint32_t keep = (uint32_t)(inode->size % NXFS_BLOCK_SIZE);
-    uint64_t block = keep ? nxfs_map(inode, inode->size / NXFS_BLOCK_SIZE) : 0;
+static int nxfs_clear_tail(nxfs_mount_t *nxfs, const nxfs_file_t *file) {
+    uint32_t keep = (uint32_t)(file->inode.size % NXFS_BLOCK_SIZE);
+    uint64_t block = keep ? nxfs_map(file, file->inode.size / NXFS_BLOCK_SIZE) : 0;
     if (block == 0) return VFS_OK;
     
     uint8_t *buf = nxfs_buffer();
@@ -719,17 +996,13 @@ static int64_t nxfs_vfs_write(vfs_node_t *node, const void *buffer, uint64_t off
     if (size > NXFS_MAX_BLOCKS * NXFS_BLOCK_SIZE - offset) size = NXFS_MAX_BLOCKS * NXFS_BLOCK_SIZE - offset;
     
     /* Work on a copy: the open file changes only when the disk did */
-    nxfs_inode_t *now = (nxfs_inode_t *)node->private_data;
-    nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
+    nxfs_file_t *now = (nxfs_file_t *)node->private_data;
+    nxfs_file_t file;
     uint8_t *buf = nxfs_buffer();
-    if (!inode || !buf) {
-        kfree(inode);
-        kfree(buf);
-        return VFS_ERR_NO_MEM;
-    }
-    nxfs_memcpy(inode, now, sizeof(*inode));
+    if (!buf) return VFS_ERR_NO_MEM;
+    nxfs_file_copy(&file, now);
     
-    int rc = offset > inode->size ? nxfs_clear_tail(nxfs, inode) : VFS_OK;
+    int rc = offset > file.inode.size ? nxfs_clear_tail(nxfs, &file) : VFS_OK;
     int added = 0;
     uint64_t done = 0;
     while (rc == VFS_OK && done < size) {
@@ -738,11 +1011,11 @@ static int64_t nxfs_vfs_write(vfs_node_t *node, const void *buffer, uint64_t off
         uint64_t n = NXFS_BLOCK_SIZE - at;
         if (n > size - done) n = size - done;
         
-        uint64_t block = nxfs_map(inode, lb);
+        uint64_t block = nxfs_map(&file, lb);
         int fresh = block == 0;
         if (fresh) {
-            uint64_t before = lb ? nxfs_map(inode, lb - 1) : 0;
-            rc = nxfs_alloc_block(nxfs, before ? before + 1 : 0, nxfs_chunk(inode), &block);
+            uint64_t before = lb ? nxfs_map(&file, lb - 1) : 0;
+            rc = nxfs_alloc_block(nxfs, before ? before + 1 : 0, nxfs_chunk(&file), &block);
             if (rc != VFS_OK) break;
             nxfs_memset(buf, 0, NXFS_BLOCK_SIZE);
         } else if (n < NXFS_BLOCK_SIZE) {
@@ -751,7 +1024,7 @@ static int64_t nxfs_vfs_write(vfs_node_t *node, const void *buffer, uint64_t off
         }
         nxfs_memcpy(buf + at, (const uint8_t *)buffer + done, n);
         rc = nxfs_store(nxfs, block, buf);
-        if (rc == VFS_OK && fresh) rc = nxfs_add_extent(inode, lb, block);
+        if (rc == VFS_OK && fresh) rc = nxfs_add_extent(nxfs, &file, lb, block);
         if (rc != VFS_OK) {
             if (fresh) nxfs_free_blocks(nxfs, block, 1);    /* nothing refers to it */
             break;
@@ -764,28 +1037,27 @@ static int64_t nxfs_vfs_write(vfs_node_t *node, const void *buffer, uint64_t off
     if (rc == VFS_ERR_FBIG) serial_puts("[NXFS] ERROR: write: the file is in too many pieces to grow\n");
     else if (rc == VFS_ERR_IO) serial_puts("[NXFS] ERROR: write failed (disk I/O error)\n");
     
-    if (done > 0) {
-        int grown = offset + done > inode->size;
-        if (grown) inode->size = offset + done;
-        if (added || grown) {
-            int saved = added ? nxfs_barrier(nxfs) : VFS_OK;
-            if (saved == VFS_OK) saved = nxfs_write_inode(nxfs, node->inode, inode);
-            if (saved != VFS_OK) {
-                /* The new blocks stay marked as used: the inode that refers
-                 * to them may have reached the disk. */
-                kfree(inode);
-                return saved;
-            }
-            nxfs_memcpy(now, inode, sizeof(*inode));
-            node->size = inode->size;
+    int grown = done > 0 && offset + done > file.inode.size;
+    if (grown) file.inode.size = offset + done;
+    if (added || grown) {
+        int saved = nxfs_save(nxfs, node->inode, &file, added);
+        if (saved != VFS_OK) {
+            /* The new blocks stay marked as used: the inode that refers
+             * to them may have reached the disk. */
+            nxfs_chain_put(file.more);
+            return saved;
         }
+        /* A chain block that was replaced is lost space if this fails */
+        if (nxfs_replaced(now, &file) && nxfs_barrier(nxfs) == VFS_OK) nxfs_free_replaced(nxfs, now, &file);
+        nxfs_file_take(now, &file);
+        node->size = now->inode.size;
     }
-    kfree(inode);
+    nxfs_chain_put(file.more);
     return done > 0 ? (int64_t)done : rc;
 }
 
 /* Set the length; blocks past it are freed once the inode is on the media
- * without them. */
+ * without them. A file in very many pieces can need a free block to shorten. */
 static int nxfs_vfs_truncate(vfs_node_t *node, uint64_t new_size) {
     nxfs_mount_t *nxfs = nxfs_of(node);
     if (!nxfs) return VFS_ERR_INVALID;
@@ -793,51 +1065,47 @@ static int nxfs_vfs_truncate(vfs_node_t *node, uint64_t new_size) {
     if (nxfs->flags & NXFS_MOUNT_RDONLY) return VFS_ERR_READ_ONLY;
     if (new_size > NXFS_MAX_BLOCKS * NXFS_BLOCK_SIZE) return VFS_ERR_FBIG;
     
-    nxfs_inode_t *now = (nxfs_inode_t *)node->private_data;
-    if (new_size == now->size) return VFS_OK;
+    nxfs_file_t *now = (nxfs_file_t *)node->private_data;
+    if (new_size == now->inode.size) return VFS_OK;
+    int shrunk = new_size < now->inode.size;
     
     /* Growing leaves a hole, which reads as zeros */
-    if (new_size > now->size) {
+    if (!shrunk) {
         int rc = nxfs_clear_tail(nxfs, now);
         if (rc != VFS_OK) return rc;
     }
     
-    nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
-    if (!inode) return VFS_ERR_NO_MEM;
-    nxfs_memcpy(inode, now, sizeof(*inode));
-    
-    struct { uint64_t start, count; } cut[NXFS_EXTENTS];
-    int cuts = 0;
-    uint64_t keep_blocks = (new_size + NXFS_BLOCK_SIZE - 1) / NXFS_BLOCK_SIZE;
-    for (int i = nxfs_extent_count(inode) - 1; i >= 0; i--) {
-        uint64_t first = inode->extents[i].logical_start;
-        uint64_t count = inode->extents[i].block_count;
-        uint64_t keep = first >= keep_blocks ? 0 : keep_blocks - first;
-        if (keep >= count) continue;
-        cut[cuts].start = inode->extents[i].start_block + keep;
-        cut[cuts++].count = count - keep;
-        inode->blocks -= inode->blocks < count - keep ? inode->blocks : count - keep;
-        if (keep) inode->extents[i].block_count = (uint32_t)keep;
-        else nxfs_drop_extent(inode, i);
+    nxfs_file_t file;
+    nxfs_file_copy(&file, now);
+    uint64_t keep = (new_size + NXFS_BLOCK_SIZE - 1) / NXFS_BLOCK_SIZE;
+    int rc = nxfs_cut_file(nxfs, &file, keep);
+    if (rc != VFS_OK) {
+        nxfs_drop_file(nxfs, &file);
+        return rc;
     }
-    int shrunk = new_size < inode->size;
-    inode->size = new_size;
-    
-    int rc = nxfs_write_inode(nxfs, node->inode, inode);
+    file.inode.size = new_size;
+    rc = nxfs_save(nxfs, node->inode, &file, 0);
     if (rc == VFS_OK) {
-        nxfs_memcpy(now, inode, sizeof(*inode));
+        nxfs_file_t old;
+        nxfs_file_copy(&old, now);
+        nxfs_file_take(now, &file);
         node->size = new_size;
         /* Before blocks are freed, or the end is cleared by a later change */
         if (shrunk) rc = nxfs_barrier(nxfs);
-        for (int i = 0; rc == VFS_OK && i < cuts; i++) rc = nxfs_free_blocks(nxfs, cut[i].start, cut[i].count);
+        if (rc == VFS_OK) {
+            rc = nxfs_free_from(nxfs, &old, keep);
+            if (nxfs_free_replaced(nxfs, &old, now) != VFS_OK) rc = VFS_ERR_IO;
+        }
+        nxfs_chain_put(old.more);
     }
-    kfree(inode);
+    nxfs_chain_put(file.more);
     return rc;
 }
 
 /* A lookup node is going away: free its inode copy (not the mount root's). */
 static void nxfs_vfs_release(vfs_node_t *node) {
     if (!node || !(node->flags & VFS_NODE_TRANSIENT)) return;
+    if (node->private_data) nxfs_chain_put(((nxfs_file_t *)node->private_data)->more);
     kfree(node->private_data);
     node->private_data = NULL;
 }
@@ -845,7 +1113,9 @@ static void nxfs_vfs_release(vfs_node_t *node) {
 /* Another open node of the same file was written or resized. */
 static void nxfs_vfs_refresh(vfs_node_t *dst, const vfs_node_t *src) {
     if (!dst->private_data || !src->private_data || dst->private_data == src->private_data) return;
-    nxfs_memcpy(dst->private_data, src->private_data, sizeof(nxfs_inode_t));
+    nxfs_file_t copy;
+    nxfs_file_copy(&copy, (const nxfs_file_t *)src->private_data);
+    nxfs_file_take((nxfs_file_t *)dst->private_data, &copy);
     dst->size = src->size;
 }
 
@@ -926,15 +1196,9 @@ static void nxfs_buf_remove(uint8_t *buf, int pos, int prev) {
 
 /* ============ Directories ============ */
 
-/* Block @n of a directory, or 0 after the last one. Counts the blocks it has,
+/* Block @n of a directory, or 0 after the last one. Goes by the blocks it has,
  * not its size, so a damaged size cannot cost time. */
-static uint64_t nxfs_dir_block(const nxfs_inode_t *dir, uint64_t n) {
-    for (int i = 0; i < NXFS_EXTENTS && dir->extents[i].block_count; i++) {
-        if (n < dir->extents[i].block_count) return dir->extents[i].start_block + n;
-        n -= dir->extents[i].block_count;
-    }
-    return 0;
-}
+static uint64_t nxfs_dir_block(const nxfs_file_t *dir, uint64_t n) { return nxfs_map(dir, n); }
 
 /* Bring a directory node up to date with the disk: it may have grown through
  * another node of the same directory */
@@ -942,16 +1206,16 @@ static int nxfs_dir_refresh(vfs_node_t *dir) {
     nxfs_mount_t *nxfs = nxfs_of(dir);
     if (!nxfs) return VFS_ERR_INVALID;
     if (dir->type != VFS_DIRECTORY) return VFS_ERR_NOT_DIR;
-    nxfs_inode_t *fresh = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
-    if (!fresh) return VFS_ERR_NO_MEM;
-    int rc = nxfs_read_inode(nxfs, dir->inode, fresh);
-    if (rc == VFS_OK && !(fresh->flags & NXFS_INODE_DIR)) rc = VFS_ERR_NOT_DIR;
-    if (rc == VFS_OK) {
-        nxfs_memcpy(dir->private_data, fresh, sizeof(*fresh));
-        dir->size = fresh->size;
+    nxfs_file_t fresh;
+    int rc = nxfs_open_file(nxfs, dir->inode, &fresh);
+    if (rc != VFS_OK) return rc;
+    if (!(fresh.inode.flags & NXFS_INODE_DIR)) {
+        nxfs_chain_put(fresh.more);
+        return VFS_ERR_NOT_DIR;
     }
-    kfree(fresh);
-    return rc;
+    nxfs_file_take((nxfs_file_t *)dir->private_data, &fresh);
+    dir->size = ((nxfs_file_t *)dir->private_data)->inode.size;
+    return VFS_OK;
 }
 
 /* Find @name: the block (left in @buf), and the position of its record and of
@@ -963,7 +1227,7 @@ static int nxfs_dir_find(vfs_node_t *dir, const char *name, uint8_t *buf, uint64
     uint32_t name_len = (uint32_t)nxfs_strlen(name);
     if (name_len == 0 || name_len > NXFS_NAME_MAX) return VFS_ERR_NOT_FOUND;
     
-    for (uint64_t n = 0; (*block = nxfs_dir_block((nxfs_inode_t *)dir->private_data, n)) != 0; n++) {
+    for (uint64_t n = 0; (*block = nxfs_dir_block((nxfs_file_t *)dir->private_data, n)) != 0; n++) {
         if (nxfs_load(nxfs, *block, buf) != VFS_OK) {
             serial_puts("[NXFS] ERROR: cannot read a directory block\n");
             return VFS_ERR_IO;
@@ -975,7 +1239,7 @@ static int nxfs_dir_find(vfs_node_t *dir, const char *name, uint8_t *buf, uint64
 }
 
 /* 1 = has entries besides . and .., 0 = empty, < 0 = VFS_ERR_* */
-static int nxfs_dir_in_use(nxfs_mount_t *nxfs, const nxfs_inode_t *dir, uint8_t *buf) {
+static int nxfs_dir_in_use(nxfs_mount_t *nxfs, const nxfs_file_t *dir, uint8_t *buf) {
     uint64_t block;
     for (uint64_t n = 0; (block = nxfs_dir_block(dir, n)) != 0; n++) {
         if (nxfs_load(nxfs, block, buf) != VFS_OK) return VFS_ERR_IO;
@@ -998,7 +1262,7 @@ static int nxfs_dir_in_use(nxfs_mount_t *nxfs, const nxfs_inode_t *dir, uint8_t 
  */
 static int nxfs_dir_add(vfs_node_t *dir, const char *name, uint64_t n, int is_dir, int *uncertain) {
     nxfs_mount_t *nxfs = nxfs_of(dir);
-    nxfs_inode_t *inode = (nxfs_inode_t *)dir->private_data;
+    nxfs_file_t *now = (nxfs_file_t *)dir->private_data;
     uint32_t name_len = (uint32_t)nxfs_strlen(name);
     *uncertain = 0;
     
@@ -1009,7 +1273,7 @@ static int nxfs_dir_add(vfs_node_t *dir, const char *name, uint64_t n, int is_di
     if (!buf) return VFS_ERR_NO_MEM;
     
     uint64_t block, last = 0, i;
-    for (i = 0; (block = nxfs_dir_block(inode, i)) != 0; i++) {
+    for (i = 0; (block = nxfs_dir_block(now, i)) != 0; i++) {
         last = block;
         rc = nxfs_load(nxfs, block, buf);
         if (rc != VFS_OK) {
@@ -1028,36 +1292,33 @@ static int nxfs_dir_add(vfs_node_t *dir, const char *name, uint64_t n, int is_di
     }
     
     /* Every block is full: add one */
-    rc = nxfs_alloc_block(nxfs, last ? last + 1 : 0, nxfs_chunk(inode), &block);
+    rc = nxfs_alloc_block(nxfs, last ? last + 1 : 0, nxfs_chunk(now), &block);
     if (rc != VFS_OK) {
         kfree(buf);
         return rc;
     }
-    nxfs_inode_t *grown = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
-    if (!grown) rc = VFS_ERR_NO_MEM;
-    if (rc == VFS_OK) {
-        nxfs_memcpy(grown, inode, sizeof(*grown));
-        nxfs_memset(buf, 0, NXFS_BLOCK_SIZE);
-        nxfs_buf_set(buf, 0, NXFS_BLOCK_SIZE, n, is_dir, name, name_len);
-        rc = nxfs_add_extent(grown, i, block);
-        if (rc == VFS_ERR_FBIG) rc = VFS_ERR_NO_SPACE;
-        if (rc == VFS_OK) rc = nxfs_store(nxfs, block, buf);
-        if (rc == VFS_OK) rc = nxfs_barrier(nxfs);
-    }
+    nxfs_file_t grown;
+    nxfs_file_copy(&grown, now);
+    nxfs_memset(buf, 0, NXFS_BLOCK_SIZE);
+    nxfs_buf_set(buf, 0, NXFS_BLOCK_SIZE, n, is_dir, name, name_len);
+    rc = nxfs_store(nxfs, block, buf);
+    kfree(buf);
+    if (rc == VFS_OK) rc = nxfs_add_extent(nxfs, &grown, i, block);
     if (rc != VFS_OK) {
         nxfs_free_blocks(nxfs, block, 1);
-    } else {
-        grown->size = (i + 1) * NXFS_BLOCK_SIZE;
-        rc = nxfs_write_inode(nxfs, dir->inode, grown);
-        if (rc == VFS_OK) {
-            nxfs_memcpy(inode, grown, sizeof(*grown));
-            dir->size = grown->size;
-        } else {
-            *uncertain = 1;
-        }
+        nxfs_drop_file(nxfs, &grown);
+        return rc == VFS_ERR_FBIG ? VFS_ERR_NO_SPACE : rc;
     }
-    kfree(grown);
-    kfree(buf);
+    grown.inode.size = (i + 1) * NXFS_BLOCK_SIZE;
+    rc = nxfs_save(nxfs, dir->inode, &grown, 1);
+    if (rc == VFS_OK) {
+        if (nxfs_replaced(now, &grown) && nxfs_barrier(nxfs) == VFS_OK) nxfs_free_replaced(nxfs, now, &grown);
+        nxfs_file_take(now, &grown);
+        dir->size = now->inode.size;
+    } else {
+        *uncertain = 1;
+    }
+    nxfs_chain_put(grown.more);
     return rc;
 }
 
@@ -1077,7 +1338,7 @@ static int nxfs_vfs_readdir(vfs_node_t *dir, vfs_dirent_t *entries,
     }
     
     uint64_t block;
-    for (uint64_t n = 0; *read < count && (block = nxfs_dir_block((nxfs_inode_t *)dir->private_data, n)) != 0; n++) {
+    for (uint64_t n = 0; *read < count && (block = nxfs_dir_block((nxfs_file_t *)dir->private_data, n)) != 0; n++) {
         rc = nxfs_load(nxfs, block, buf);
         if (rc != VFS_OK) {
             serial_puts("[NXFS] ERROR: readdir: cannot read a directory block\n");
@@ -1124,23 +1385,138 @@ static vfs_node_t *nxfs_vfs_finddir(vfs_node_t *dir, const char *name) {
     kfree(buf);
     if (n == 0) return NULL;
     
-    nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
+    nxfs_file_t *file = (nxfs_file_t *)kmalloc(sizeof(nxfs_file_t));
     vfs_node_t *node = (vfs_node_t *)kzalloc(sizeof(vfs_node_t));
-    if (!inode || !node || nxfs_read_inode(nxfs_of(dir), n, inode) != VFS_OK) {
-        kfree(inode);
+    if (!file || !node || nxfs_open_file(nxfs_of(dir), n, file) != VFS_OK) {
+        kfree(file);
         kfree(node);
         return NULL;
     }
     nxfs_strcpy(node->name, name, VFS_NAME_MAX + 1);
-    node->type = inode->flags & NXFS_INODE_DIR ? VFS_DIRECTORY : VFS_FILE;
+    node->type = file->inode.flags & NXFS_INODE_DIR ? VFS_DIRECTORY : VFS_FILE;
     node->inode = n;
     node->mount = dir->mount;
     node->parent = dir;
     node->ops = &nxfs_ops;
-    node->flags = VFS_NODE_TRANSIENT;   /* freed by vfs_node_put, the inode by release */
-    node->private_data = inode;
-    nxfs_fill_node(node, inode);
+    node->flags = VFS_NODE_TRANSIENT;   /* freed by vfs_node_put, the file by release */
+    node->private_data = file;
+    nxfs_fill_node(node, &file->inode);
     return node;
+}
+
+/* ============ Moves ============ */
+
+/* Point the .. of directory @n to its parent */
+static int nxfs_set_parent(nxfs_mount_t *nxfs, uint64_t n, uint64_t parent) {
+    nxfs_file_t file;
+    int rc = nxfs_open_file(nxfs, n, &file);
+    if (rc != VFS_OK) return rc;
+    uint64_t block = nxfs_dir_block(&file, 0);
+    nxfs_chain_put(file.more);
+    if (!(file.inode.flags & NXFS_INODE_DIR)) return VFS_ERR_NOT_DIR;
+    
+    uint8_t *buf = nxfs_buffer();
+    if (!buf) return VFS_ERR_NO_MEM;
+    rc = block ? nxfs_load(nxfs, block, buf) : VFS_ERR_IO;
+    int pos = rc == VFS_OK ? nxfs_buf_find(buf, "..", 2, NULL) : -1;
+    if (pos >= 0 && ((nxfs_dirent_t *)(buf + pos))->inode != parent) {
+        ((nxfs_dirent_t *)(buf + pos))->inode = parent;
+        rc = nxfs_store(nxfs, block, buf);
+    }
+    kfree(buf);
+    return rc;
+}
+
+/*
+ * Count the names of inode @n in directory @dir, or VFS_ERR_*. The first one
+ * that is not @keep (may be NULL) is left in @buf, with the positions of its
+ * record and of the one before it.
+ */
+static int nxfs_dir_names(nxfs_mount_t *nxfs, uint64_t dir, uint64_t n, const char *keep,
+                          uint8_t *buf, uint64_t *block, int *pos, int *prev) {
+    nxfs_file_t file;
+    int rc = nxfs_open_file(nxfs, dir, &file);
+    if (rc != VFS_OK) return rc;
+    if (!(file.inode.flags & NXFS_INODE_DIR)) rc = VFS_ERR_NOT_DIR;
+    uint8_t *look = nxfs_buffer();
+    if (rc == VFS_OK && !look) rc = VFS_ERR_NO_MEM;
+    
+    uint32_t keep_len = keep ? (uint32_t)nxfs_strlen(keep) : 0;
+    int count = 0;
+    uint64_t at, found = 0;
+    for (uint64_t i = 0; rc == VFS_OK && (at = nxfs_dir_block(&file, i)) != 0; i++) {
+        rc = nxfs_load(nxfs, at, look);
+        int before = -1;
+        uint32_t len;
+        for (uint32_t p = 0; rc == VFS_OK && (len = nxfs_record(look, p)) != 0; before = (int)p, p += len) {
+            const nxfs_dirent_t *de = (const nxfs_dirent_t *)(look + p);
+            uint32_t l = nxfs_record_name(de);
+            const char *c = (const char *)look + p + NXFS_DIRENT_HEAD;
+            if (de->inode != n || (l == 1 && c[0] == '.') || (l == 2 && c[0] == '.' && c[1] == '.')) continue;
+            count++;
+            uint32_t same = 0;
+            while (same < l && same < keep_len && c[same] == keep[same]) same++;
+            if (found || (keep && same == l && l == keep_len)) continue;
+            found = at;
+            nxfs_memcpy(buf, look, NXFS_BLOCK_SIZE);
+            *block = at;
+            *pos = (int)p;
+            *prev = before;
+        }
+    }
+    kfree(look);
+    nxfs_chain_put(file.more);
+    if (rc != VFS_OK) serial_puts("[NXFS] ERROR: cannot read a directory of an unfinished move\n");
+    return rc == VFS_OK ? count : rc;
+}
+
+/* Note a move, or that there is none. Version 1 has no place on the disk. */
+static int nxfs_note_move(nxfs_mount_t *nxfs, uint64_t n, uint64_t from, uint64_t to) {
+    nxfs_memset(&nxfs->move, 0, sizeof(nxfs->move));
+    if (n) {
+        nxfs->move.inode = n;
+        nxfs->move.from = from;
+        nxfs->move.to = to;
+        nxfs->move.checksum = nxfs_checksum(&nxfs->move, __builtin_offsetof(nxfs_move_t, checksum));
+    }
+    return nxfs->superblock.version >= 2 ? nxfs_update_superblock(nxfs) : VFS_OK;
+}
+
+/*
+ * End the noted move, if there is one: with two names, the one in the old
+ * directory goes (within one directory, the one that is not @keep). Ends a
+ * rename, and at mount one that a power cut stopped. Safe to stop and repeat:
+ * the note is cleared last. While it stands no name may be added or removed;
+ * two names of one file would let a delete free the file under the other.
+ */
+static int nxfs_settle(nxfs_mount_t *nxfs, const char *keep) {
+    nxfs_move_t m = nxfs->move;
+    if (m.inode == 0) return VFS_OK;
+    uint8_t *buf = nxfs_buffer();
+    if (!buf) return VFS_ERR_NO_MEM;
+    
+    uint64_t block = 0;
+    int pos = 0, prev = -1, rc = VFS_OK;
+    int there = m.from == m.to ? 0 : nxfs_dir_names(nxfs, m.to, m.inode, NULL, buf, &block, &pos, &prev);
+    int here = there < 0 ? there : nxfs_dir_names(nxfs, m.from, m.inode, keep, buf, &block, &pos, &prev);
+    if (here < 0) rc = here;
+    
+    /* No name at all: it was deleted after the move, before the note was cleared */
+    if (rc == VFS_OK && m.from != m.to && here + there > 0 && ((nxfs_dirent_t *)(buf + pos))->file_type == 2) {
+        rc = nxfs_set_parent(nxfs, m.inode, there ? m.to : m.from);
+    }
+    if (rc == VFS_OK && here > 0 && here + there > 1) {
+        nxfs_buf_remove(buf, pos, prev);
+        rc = nxfs_store(nxfs, block, buf);
+    }
+    kfree(buf);
+    if (rc == VFS_OK) rc = nxfs_barrier(nxfs);
+    if (rc == VFS_OK) rc = nxfs_note_move(nxfs, 0, 0, 0);
+    if (rc != VFS_OK) {
+        nxfs->move = m;
+        serial_puts("[NXFS] ERROR: a move is not finished; it is tried again before the next change\n");
+    }
+    return rc;
 }
 
 /* ============ File Creation/Deletion ============ */
@@ -1167,7 +1543,8 @@ static int nxfs_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type
     if (name[0] == '\0' || nxfs_strlen(name) > NXFS_NAME_MAX) return VFS_ERR_INVALID;
     int is_dir = type == VFS_DIRECTORY;
     
-    int rc = nxfs_exists(parent, name);
+    int rc = nxfs_settle(nxfs, NULL);
+    if (rc == VFS_OK) rc = nxfs_exists(parent, name);
     if (rc != 0) return rc > 0 ? VFS_ERR_EXIST : rc;
     
     uint64_t n = 0, block = 0;
@@ -1187,7 +1564,9 @@ static int nxfs_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type
         rc = buf ? nxfs_alloc_block(nxfs, 0, 1, &block) : VFS_ERR_NO_MEM;
         if (rc == VFS_OK) {
             inode->size = NXFS_BLOCK_SIZE;
-            rc = nxfs_add_extent(inode, 0, block);
+            inode->blocks = 1;
+            inode->extents[0].start_block = block;
+            inode->extents[0].block_count = 1;
             nxfs_memset(buf, 0, NXFS_BLOCK_SIZE);
             nxfs_buf_set(buf, 0, 32, n, 1, ".", 1);
             nxfs_buf_set(buf, 32, NXFS_BLOCK_SIZE - 32, parent->inode, 1, "..", 2);
@@ -1218,18 +1597,22 @@ static int nxfs_vfs_unlink(vfs_node_t *parent, const char *name) {
     if (!nxfs || !name) return VFS_ERR_INVALID;
     if (nxfs->flags & NXFS_MOUNT_RDONLY) return VFS_ERR_READ_ONLY;
     
-    nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
+    int rc = nxfs_settle(nxfs, NULL);
+    if (rc != VFS_OK) return rc;
+    
+    nxfs_file_t file;
+    file.more = NULL;
     uint8_t *buf = nxfs_buffer();
     uint8_t *content = nxfs_buffer();
     uint64_t block, n = 0;
     int pos, prev;
-    int rc = inode && buf && content ? nxfs_dir_find(parent, name, buf, &block, &pos, &prev) : VFS_ERR_NO_MEM;
+    rc = buf && content ? nxfs_dir_find(parent, name, buf, &block, &pos, &prev) : VFS_ERR_NO_MEM;
     if (rc == VFS_OK) {
         n = ((nxfs_dirent_t *)(buf + pos))->inode;
-        rc = nxfs_read_inode(nxfs, n, inode);
+        rc = nxfs_open_file(nxfs, n, &file);
     }
-    if (rc == VFS_OK && (inode->flags & NXFS_INODE_DIR)) {
-        int in_use = nxfs_dir_in_use(nxfs, inode, content);
+    if (rc == VFS_OK && (file.inode.flags & NXFS_INODE_DIR)) {
+        int in_use = nxfs_dir_in_use(nxfs, &file, content);
         if (in_use) rc = in_use > 0 ? VFS_ERR_NOT_EMPTY : in_use;
     }
     if (rc == VFS_OK) {
@@ -1242,15 +1625,15 @@ static int nxfs_vfs_unlink(vfs_node_t *parent, const char *name) {
     }
     if (rc == VFS_OK) {
         /* The file is gone; go on after an error, and report it */
-        for (int i = 0; i < NXFS_EXTENTS && inode->extents[i].block_count; i++) {
-            if (nxfs_free_blocks(nxfs, inode->extents[i].start_block, inode->extents[i].block_count) != VFS_OK) rc = VFS_ERR_IO;
-        }
+        static const nxfs_file_t nothing;
+        rc = nxfs_free_from(nxfs, &file, 0);
+        if (nxfs_free_replaced(nxfs, &file, &nothing) != VFS_OK) rc = VFS_ERR_IO;
         if (nxfs_free_inode(nxfs, n) != VFS_OK) rc = VFS_ERR_IO;
         if (nxfs_update_superblock(nxfs) != VFS_OK) rc = VFS_ERR_IO;
     }
     kfree(content);
     kfree(buf);
-    kfree(inode);
+    nxfs_chain_put(file.more);
     return rc;
 }
 
@@ -1259,7 +1642,7 @@ static int nxfs_vfs_unlink(vfs_node_t *parent, const char *name) {
  */
 static int nxfs_vfs_stat(vfs_node_t *node) {
     if (!node || !node->private_data) return VFS_ERR_INVALID;
-    nxfs_fill_node(node, (nxfs_inode_t *)node->private_data);
+    nxfs_fill_node(node, &((nxfs_file_t *)node->private_data)->inode);
     return VFS_OK;
 }
 
@@ -1267,15 +1650,16 @@ static int nxfs_vfs_stat(vfs_node_t *node) {
  * VFS_ERR_*. Follows the .. entries on the disk: a node from vfs_resolve does
  * not know its parent. */
 static int nxfs_is_within(nxfs_mount_t *nxfs, uint64_t dir, uint64_t n) {
-    nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
+    nxfs_file_t file;
     uint8_t *buf = nxfs_buffer();
-    int rc = inode && buf ? 0 : VFS_ERR_NO_MEM;
+    int rc = buf ? 0 : VFS_ERR_NO_MEM;
     
     /* A damaged volume can have a loop; no path is longer than the inodes */
     for (uint64_t steps = 0; rc == 0 && dir != nxfs->superblock.root_inode; steps++) {
         if (dir == n) { rc = 1; break; }
-        rc = steps < nxfs->superblock.total_inodes ? nxfs_read_inode(nxfs, dir, inode) : VFS_ERR_IO;
-        uint64_t block = rc == VFS_OK ? nxfs_dir_block(inode, 0) : 0;
+        rc = steps < nxfs->superblock.total_inodes ? nxfs_open_file(nxfs, dir, &file) : VFS_ERR_IO;
+        uint64_t block = rc == VFS_OK ? nxfs_dir_block(&file, 0) : 0;
+        if (rc == VFS_OK) nxfs_chain_put(file.more);
         if (rc == VFS_OK) rc = block ? nxfs_load(nxfs, block, buf) : VFS_ERR_IO;
         int pos = rc == VFS_OK ? nxfs_buf_find(buf, "..", 2, NULL) : -1;
         if (rc == VFS_OK && pos < 0) rc = VFS_ERR_IO;
@@ -1284,26 +1668,6 @@ static int nxfs_is_within(nxfs_mount_t *nxfs, uint64_t dir, uint64_t n) {
     }
     if (rc == 0 && dir == n) rc = 1;
     kfree(buf);
-    kfree(inode);
-    return rc;
-}
-
-/* Point the .. of directory @n to its new parent */
-static int nxfs_set_parent(nxfs_mount_t *nxfs, uint64_t n, uint64_t parent) {
-    nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
-    uint8_t *buf = nxfs_buffer();
-    int rc = inode && buf ? nxfs_read_inode(nxfs, n, inode) : VFS_ERR_NO_MEM;
-    if (rc == VFS_OK) {
-        uint64_t block = nxfs_dir_block(inode, 0);
-        rc = block ? nxfs_load(nxfs, block, buf) : VFS_ERR_IO;
-        int pos = rc == VFS_OK ? nxfs_buf_find(buf, "..", 2, NULL) : -1;
-        if (pos >= 0) {
-            ((nxfs_dirent_t *)(buf + pos))->inode = parent;
-            rc = nxfs_store(nxfs, block, buf);
-        }
-    }
-    kfree(buf);
-    kfree(inode);
     return rc;
 }
 
@@ -1311,8 +1675,9 @@ static int nxfs_set_parent(nxfs_mount_t *nxfs, uint64_t n, uint64_t parent) {
  * nxfs_vfs_rename - Move or rename a file/directory
  *
  * One write when both names fit the same directory block, so a power cut
- * leaves one of them. Otherwise the new name is on the media before the old
- * one goes: a power cut in between leaves both (never neither).
+ * leaves one of them. Otherwise the move is noted first, and the new name is
+ * on the media before the old one goes; after a power cut in between, the next
+ * mount removes the old one. (Version 1 has no note: both names stay.)
  */
 static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
                            vfs_node_t *new_parent, const char *new_name) {
@@ -1326,7 +1691,8 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
     if (!buf) return VFS_ERR_NO_MEM;
     uint64_t block;
     int pos, prev, uncertain;
-    int rc = nxfs_exists(new_parent, new_name);
+    int rc = nxfs_settle(nxfs, NULL);
+    if (rc == VFS_OK) rc = nxfs_exists(new_parent, new_name);
     if (rc > 0) rc = VFS_ERR_EXIST;
     if (rc == 0) rc = nxfs_dir_find(old_parent, old_name, buf, &block, &pos, &prev);
     if (rc != VFS_OK) {
@@ -1338,6 +1704,9 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
     
     /* A directory cannot go into itself: nothing would lead to it any more */
     int inside = is_dir ? nxfs_is_within(nxfs, new_parent->inode, n) : 0;
+    /* A damaged directory stays where it is: a move of it could not be ended.
+     * Its .. is right already, so this only reads. */
+    if (is_dir && !inside) inside = nxfs_set_parent(nxfs, n, old_parent->inode);
     if (inside) {
         kfree(buf);
         return inside > 0 ? VFS_ERR_INVALID : inside;
@@ -1353,34 +1722,20 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
         }
     }
     
-    rc = nxfs_dir_add(new_parent, new_name, n, is_dir, &uncertain);
-    int added = rc == VFS_OK || uncertain;
-    if (rc == VFS_OK) rc = nxfs_barrier(nxfs);
-    if (rc == VFS_OK && is_dir && old_parent->inode != new_parent->inode) {
-        rc = nxfs_set_parent(nxfs, n, new_parent->inode);
-    }
-    if (rc == VFS_OK) rc = nxfs_dir_find(old_parent, old_name, buf, &block, &pos, &prev);
-    if (rc == VFS_OK) {
-        nxfs_buf_remove(buf, pos, prev);
-        rc = nxfs_store(nxfs, block, buf);
-    }
-    if (rc != VFS_OK && added) {
-        /* Two names would share the file, and deleting one would free it under
-         * the other: take the new one back. First see that the old one is
-         * there: a write that failed may have reached the disk. */
-        int undo = nxfs_dir_find(old_parent, old_name, buf, &block, &pos, &prev);
-        if (undo == VFS_OK) undo = nxfs_dir_find(new_parent, new_name, buf, &block, &pos, &prev);
-        if (undo == VFS_OK) {
-            nxfs_buf_remove(buf, pos, prev);
-            undo = nxfs_store(nxfs, block, buf);
-        }
-        if (undo == VFS_OK && is_dir && old_parent->inode != new_parent->inode) {
-            undo = nxfs_set_parent(nxfs, n, old_parent->inode);
-        }
-        if (undo == VFS_OK || undo == VFS_ERR_NOT_FOUND) serial_puts("[NXFS] ERROR: rename failed; the file has one name\n");
-        else serial_puts("[NXFS] ERROR: rename failed halfway; there can be two names\n");
-    }
     kfree(buf);
+    
+    /* nxfs_dir_add puts the note on the media before it writes the name */
+    const char *keep = old_parent->inode == new_parent->inode ? new_name : NULL;
+    rc = nxfs_note_move(nxfs, n, old_parent->inode, new_parent->inode);
+    if (rc == VFS_OK) rc = nxfs_dir_add(new_parent, new_name, n, is_dir, &uncertain);
+    if (rc == VFS_OK) rc = nxfs_barrier(nxfs);
+    if (rc == VFS_OK) rc = nxfs_settle(nxfs, keep);
+    if (rc != VFS_OK) {
+        /* Try once more: a new name that did reach the disk is the file's
+         * name now, and then the move worked. */
+        if (nxfs_settle(nxfs, keep) == VFS_OK && nxfs_exists(new_parent, new_name) == 1) rc = VFS_OK;
+        else serial_puts("[NXFS] ERROR: rename failed\n");
+    }
     return rc;
 }
 
@@ -1388,21 +1743,19 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
 static int nxfs_set_attributes(vfs_node_t *node, uint32_t permissions, uint32_t uid, uint32_t gid) {
     nxfs_mount_t *nxfs = nxfs_of(node);
     if (nxfs->flags & NXFS_MOUNT_RDONLY) return VFS_ERR_READ_ONLY;
-    nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
-    if (!inode) return VFS_ERR_NO_MEM;
     /* From the disk: the node may be older than the last write to the file */
-    int rc = nxfs_read_inode(nxfs, node->inode, inode);
+    nxfs_file_t file;
+    int rc = nxfs_open_file(nxfs, node->inode, &file);
+    if (rc != VFS_OK) return rc;
+    file.inode.permissions = permissions;
+    file.inode.uid = uid;
+    file.inode.gid = gid;
+    rc = nxfs_write_inode(nxfs, node->inode, &file.inode);
     if (rc == VFS_OK) {
-        inode->permissions = permissions;
-        inode->uid = uid;
-        inode->gid = gid;
-        rc = nxfs_write_inode(nxfs, node->inode, inode);
+        nxfs_fill_node(node, &file.inode);
+        nxfs_file_take((nxfs_file_t *)node->private_data, &file);
     }
-    if (rc == VFS_OK) {
-        nxfs_memcpy(node->private_data, inode, sizeof(*inode));
-        nxfs_fill_node(node, inode);
-    }
-    kfree(inode);
+    nxfs_chain_put(file.more);
     return rc;
 }
 
@@ -1450,7 +1803,7 @@ static uint64_t nxfs_blocks_for(uint64_t items, uint64_t per_block) {
 static const char *nxfs_check_superblock(const nxfs_superblock_t *sb, uint64_t device_blocks) {
     if (sb->magic != NXFS_MAGIC) return "not an NXFS volume";
     if (sb->checksum != nxfs_checksum(sb, NXFS_SUPERBLOCK_SUMMED)) return "damaged superblock (checksum)";
-    if (sb->version != NXFS_VERSION) return "made by another version of NXFS";
+    if (sb->version < NXFS_VERSION_OLDEST || sb->version > NXFS_VERSION) return "made by another version of NXFS";
     if (sb->block_size != NXFS_BLOCK_SIZE) return "unsupported block size";
     if (sb->encryption_mode != NXFS_ENCRYPT_NONE) return "encrypted volumes are not supported";
     if (device_blocks && sb->total_blocks > device_blocks) return "larger than its disk or partition";
@@ -1464,6 +1817,12 @@ static const char *nxfs_check_superblock(const nxfs_superblock_t *sb, uint64_t d
         sb->inode_bitmap_block + nxfs_blocks_for(sb->total_inodes, NXFS_BITS) > sb->inode_table_block ||
         sb->inode_table_block + nxfs_blocks_for(sb->total_inodes, NXFS_INODES_PER_BLOCK) >= t ||
         sb->root_inode == 0 || sb->root_inode >= sb->total_inodes) return "damaged superblock (layout)";
+    
+    const nxfs_move_t *m = &sb->move;
+    if (sb->version >= 2 && (m->inode | m->from | m->to | m->checksum) != 0 &&
+        (m->checksum != nxfs_checksum(m, __builtin_offsetof(nxfs_move_t, checksum)) ||
+         m->inode == 0 || m->inode >= sb->total_inodes || m->from == 0 || m->from >= sb->total_inodes ||
+         m->to == 0 || m->to >= sb->total_inodes)) return "damaged superblock (move note)";
     return NULL;
 }
 
@@ -1501,9 +1860,9 @@ int nxfs_mount(vfs_mount_t *mount) {
     }
     
     nxfs_mount_t *nxfs = (nxfs_mount_t *)kzalloc(sizeof(nxfs_mount_t));
-    nxfs_inode_t *root_inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
+    nxfs_file_t *root_file = (nxfs_file_t *)kzalloc(sizeof(nxfs_file_t));
     vfs_node_t *root = (vfs_node_t *)kzalloc(sizeof(vfs_node_t));
-    int rc = nxfs && root_inode && root ? VFS_OK : VFS_ERR_NO_MEM;
+    int rc = nxfs && root_file && root ? VFS_OK : VFS_ERR_NO_MEM;
     
     if (rc == VFS_OK) {
         nxfs->device = mount->device;
@@ -1534,14 +1893,24 @@ int nxfs_mount(vfs_mount_t *mount) {
             sb->free_inodes = (uint64_t)inodes;
         }
     }
-    if (rc == VFS_OK) rc = nxfs_read_inode(nxfs, nxfs->superblock.root_inode, root_inode);
-    if (rc == VFS_OK && !(root_inode->flags & NXFS_INODE_DIR)) rc = VFS_ERR_NOT_DIR;
+    if (rc == VFS_OK) rc = nxfs_open_file(nxfs, nxfs->superblock.root_inode, root_file);
+    if (rc == VFS_OK && !(root_file->inode.flags & NXFS_INODE_DIR)) rc = VFS_ERR_NOT_DIR;
     if (rc != VFS_OK) {
         serial_puts("[NXFS] ERROR: mount failed\n");
         kfree(root);
-        kfree(root_inode);
+        if (root_file) nxfs_chain_put(root_file->more);
+        kfree(root_file);
         kfree(nxfs);
         return rc;
+    }
+    
+    if (nxfs->superblock.version >= 2 && nxfs->superblock.move.inode != 0) {
+        nxfs->move = nxfs->superblock.move;
+        if (nxfs->flags & NXFS_MOUNT_RDONLY) {
+            serial_puts("[NXFS] A move was cut off; not finished on a read-only mount, a file can have two names\n");
+        } else if (nxfs_settle(nxfs, NULL) == VFS_OK) {
+            serial_puts("[NXFS] Finished a move that was cut off\n");
+        }   /* else the volume can be read; names change only once it is settled */
     }
     
     nxfs_strcpy(root->name, "/", VFS_NAME_MAX);
@@ -1549,8 +1918,8 @@ int nxfs_mount(vfs_mount_t *mount) {
     root->inode = nxfs->superblock.root_inode;
     root->mount = mount;
     root->ops = &nxfs_ops;
-    root->private_data = root_inode;
-    nxfs_fill_node(root, root_inode);
+    root->private_data = root_file;
+    nxfs_fill_node(root, &root_file->inode);
     
     nxfs->root = root;
     mount->root = root;
@@ -1564,7 +1933,13 @@ int nxfs_unmount(vfs_mount_t *mount) {
     if (!mount) return VFS_ERR_INVALID;
     /* The volume goes away even when this fails; the error is logged and returned */
     int rc = nxfs_sync(mount);
-    kfree(mount->private_data);
+    nxfs_mount_t *nxfs = (nxfs_mount_t *)mount->private_data;
+    if (nxfs && nxfs->root && nxfs->root->private_data) {
+        nxfs_file_t *root = (nxfs_file_t *)nxfs->root->private_data;
+        nxfs_chain_put(root->more);
+        root->more = NULL;
+    }
+    kfree(nxfs);
     /* The root node stays allocated: an open handle may be the root itself.
      * Without private_data every call on such a handle is refused. */
     mount->private_data = NULL;
