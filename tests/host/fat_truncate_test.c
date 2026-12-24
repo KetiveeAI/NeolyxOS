@@ -81,6 +81,7 @@ static uint64_t free_blocks(void) {
 static uint64_t recount(void) {
     vfs_node_t *root = vfs_resolve("/");
     fat_mount_t *fat = root ? (fat_mount_t *)root->mount->private_data : NULL;
+    vfs_node_put(root);     /* the mount root: kept, but give back what was resolved */
     if (!fat) return ~0ull;
     fat->free_known = 0;
     return free_blocks();

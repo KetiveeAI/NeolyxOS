@@ -299,6 +299,22 @@ static vfs_mount_t *vfs_find_mount(const char *path) {
     return best;
 }
 
+/*
+ * Give back a node from vfs_resolve (see vfs.h). Only nodes a driver made
+ * for one lookup are freed, and only when no open file holds them; a mount
+ * root or a driver-owned node (ramfs) is left alone.
+ */
+void vfs_node_put(vfs_node_t *node) {
+    if (!node) return;
+    if (!(node->flags & VFS_NODE_TRANSIENT)) return;
+    if (node->ref_count != 0) return;           /* an open file holds it */
+    if (node->mount && node == node->mount->root) return;
+    if (node->ops && node->ops->release) node->ops->release(node);
+    node->ops = NULL;
+    node->private_data = NULL;
+    kfree(node);
+}
+
 vfs_node_t *vfs_resolve(const char *path) {
     if (!path || path[0] != '/') return NULL;
     
@@ -346,19 +362,29 @@ vfs_node_t *vfs_resolve(const char *path) {
         /* Look up component */
         if (node->type != VFS_DIRECTORY) {
             FS_DBG("[VFS_RESOLVE] Node is not a directory!\n");
+            vfs_node_put(node);
             return NULL;
         }
         
         if (!node->ops) {
             serial_puts("[VFS_RESOLVE] Node ops is NULL!\n");
+            vfs_node_put(node);
             return NULL;
         }
         if (!node->ops->finddir) {
             serial_puts("[VFS_RESOLVE] ops->finddir is NULL!\n");
+            vfs_node_put(node);
             return NULL;
         }
         
-        node = node->ops->finddir(node, component);
+        vfs_node_t *next = node->ops->finddir(node, component);
+        /* The directory walked through is done with: free it when the
+         * driver made it for this lookup. The child must not point at it. */
+        if (next && next->parent == node && (node->flags & VFS_NODE_TRANSIENT)) {
+            next->parent = NULL;
+        }
+        vfs_node_put(node);
+        node = next;
         if (!node) {
             FS_DBG("[VFS_RESOLVE] finddir returned NULL!\n");
             return NULL;
@@ -366,6 +392,7 @@ vfs_node_t *vfs_resolve(const char *path) {
         FS_DBG("[VFS_RESOLVE] Found component\n");
     }
     
+    if (node->flags & VFS_NODE_TRANSIENT) node->parent = NULL;
     return node;
 }
 
@@ -414,6 +441,7 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
     
     vfs_node_t *node = vfs_resolve(path);
     if (node && (mode & VFS_O_CREATE) && (mode & VFS_O_EXCL)) {
+        vfs_node_put(node);
         *err = VFS_ERR_EXIST;
         return NULL;
     }
@@ -442,6 +470,7 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
         serial_puts("[VFS_OPEN] cannot open a directory for writing: ");
         fs_log_path(path);
         serial_puts("\n");
+        vfs_node_put(node);
         *err = VFS_ERR_IS_DIR;
         return NULL;
     }
@@ -459,6 +488,7 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
         serial_puts("[VFS_OPEN] No free file handles: ");
         fs_log_path(path);
         serial_puts("\n");
+        vfs_node_put(node);
         *err = VFS_ERR_NFILE;
         return NULL;
     }
@@ -469,6 +499,7 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
             serial_puts("[VFS_OPEN] Filesystem open() failed: ");
             fs_log_path(path);
             serial_puts("\n");
+            vfs_node_put(node);
             *err = VFS_ERR_IO;
             return NULL;
         }
@@ -482,6 +513,7 @@ vfs_file_t *vfs_open_ex(const char *path, uint32_t mode, int *err) {
             serial_puts("\n");
             if (node->ops && node->ops->close) node->ops->close(node);
             vfs_refresh_open(node);
+            vfs_node_put(node);
             *err = VFS_ERR_IO;
             return NULL;
         }
@@ -515,9 +547,11 @@ int vfs_close(vfs_file_t *file) {
         file->node->ops->close(file->node);
     }
     
-    file->node->ref_count--;
+    vfs_node_t *node = file->node;
+    if (node->ref_count > 0) node->ref_count--;
     file->node = NULL;
     file->offset = 0;
+    vfs_node_put(node);     /* frees a per-lookup node no other handle holds */
     
     return VFS_OK;
 }
@@ -587,6 +621,7 @@ int vfs_statfs(const char *path, vfs_statfs_t *out) {
     vfs_node_t *node = vfs_resolve(path);
     if (!node) return VFS_ERR_NOT_FOUND;
     vfs_mount_t *m = node->mount ? node->mount : vfs_find_mount(path);
+    vfs_node_put(node);
     if (!m || !m->root || !m->fs_type) return VFS_ERR_NOT_FOUND;
     
     vfs_memset(out, 0, sizeof(*out));
@@ -625,11 +660,17 @@ int64_t vfs_seek(vfs_file_t *file, int64_t offset, int whence) {
 }
 
 int vfs_stat(const char *path, vfs_node_t *node) {
+    if (!node) return VFS_ERR_INVALID;
     vfs_node_t *found = vfs_resolve(path);
     if (!found) return VFS_ERR_NOT_FOUND;
     
-    /* Copy node info */
+    /* Copy node info; the pointers would outlive the node they belong to */
     *node = *found;
+    node->private_data = NULL;
+    node->parent = NULL;
+    node->ref_count = 0;
+    node->flags = 0;
+    vfs_node_put(found);
     return VFS_OK;
 }
 
@@ -638,13 +679,16 @@ int vfs_readdir(const char *path, vfs_dirent_t *entries, uint32_t count, uint32_
     if (sip_check_path(path, SIP_OP_READ) != 0) return VFS_ERR_PERM;
     vfs_node_t *dir = vfs_resolve(path);
     if (!dir) return VFS_ERR_NOT_FOUND;
-    if (dir->type != VFS_DIRECTORY) return VFS_ERR_NOT_DIR;
-    
-    if (!dir->ops || !dir->ops->readdir) {
-        return VFS_ERR_IO;
+    int rc;
+    if (dir->type != VFS_DIRECTORY) {
+        rc = VFS_ERR_NOT_DIR;
+    } else if (!dir->ops || !dir->ops->readdir) {
+        rc = VFS_ERR_IO;
+    } else {
+        rc = dir->ops->readdir(dir, entries, count, read);
     }
-    
-    return dir->ops->readdir(dir, entries, count, read);
+    vfs_node_put(dir);
+    return rc;
 }
 
 /*
@@ -681,7 +725,11 @@ int vfs_create(const char *path, vfs_type_t type, uint32_t perms) {
     if (!name[0] || name[0] == '/' || vfs_is_dot_name(name)) return VFS_ERR_INVALID;
     
     /* Existing entries are reported as such, not as a protection hit */
-    if (vfs_resolve(path)) return VFS_ERR_EXIST;
+    vfs_node_t *existing = vfs_resolve(path);
+    if (existing) {
+        vfs_node_put(existing);
+        return VFS_ERR_EXIST;
+    }
     
     /* SIP check before creating */
     if (sip_check_path(path, type == VFS_DIRECTORY ? SIP_OP_MKDIR : SIP_OP_CREATE) != 0) {
@@ -696,13 +744,18 @@ int vfs_create(const char *path, vfs_type_t type, uint32_t perms) {
     
     vfs_node_t *parent = vfs_resolve(parent_path);
     if (!parent) return VFS_ERR_NOT_FOUND;
-    if (parent->type != VFS_DIRECTORY) return VFS_ERR_NOT_DIR;
+    if (parent->type != VFS_DIRECTORY) {
+        vfs_node_put(parent);
+        return VFS_ERR_NOT_DIR;
+    }
     
     if (!parent->ops || !parent->ops->create) {
+        vfs_node_put(parent);
         return VFS_ERR_IO;
     }
     
     int rc = parent->ops->create(parent, name, type, perms);
+    vfs_node_put(parent);
     serial_puts(rc == VFS_OK ? "[VFS] Created: " : "[VFS] Create failed: ");
     fs_log_path(path);
     serial_puts("\n");
@@ -726,8 +779,11 @@ int vfs_unlink(const char *path) {
     
     vfs_node_t *node = vfs_resolve(path);
     if (!node) return VFS_ERR_NOT_FOUND;
-    if (node->mount && node == node->mount->root) return VFS_ERR_BUSY;   /* a mount point */
-    if (vfs_node_busy(node)) {
+    int is_root = node->mount && node == node->mount->root;     /* a mount point */
+    int busy = !is_root && vfs_node_busy(node);
+    vfs_node_put(node);
+    if (is_root) return VFS_ERR_BUSY;
+    if (busy) {
         serial_puts("[VFS] Delete refused, file is open: ");
         fs_log_path(path);
         serial_puts("\n");
@@ -741,10 +797,12 @@ int vfs_unlink(const char *path) {
     if (!parent) return VFS_ERR_NOT_FOUND;
     
     if (!parent->ops || !parent->ops->unlink) {
+        vfs_node_put(parent);
         return VFS_ERR_IO;
     }
     
     int rc = parent->ops->unlink(parent, name);
+    vfs_node_put(parent);
     serial_puts(rc == VFS_OK ? "[VFS] Deleted: " : "[VFS] Delete failed: ");
     fs_log_path(path);
     serial_puts("\n");
@@ -780,8 +838,12 @@ int vfs_rename(const char *old_path, const char *new_path) {
     
     vfs_node_t *node = vfs_resolve(old_path);
     if (!node) return VFS_ERR_NOT_FOUND;
-    if (node->mount && node == node->mount->root) return VFS_ERR_BUSY;
-    if (vfs_node_busy(node)) {
+    int is_root = node->mount && node == node->mount->root;
+    int busy = !is_root && vfs_node_busy(node);
+    vfs_mount_t *node_mount = node->mount;
+    vfs_node_put(node);
+    if (is_root) return VFS_ERR_BUSY;
+    if (busy) {
         serial_puts("[VFS] Rename refused, file is open: ");
         fs_log_path(old_path);
         serial_puts("\n");
@@ -794,18 +856,25 @@ int vfs_rename(const char *old_path, const char *new_path) {
     
     vfs_node_t *old_parent = vfs_resolve(old_dir);
     vfs_node_t *new_parent = vfs_resolve(new_dir);
-    if (!old_parent || !new_parent) return VFS_ERR_NOT_FOUND;
-    if (new_parent->type != VFS_DIRECTORY) return VFS_ERR_NOT_DIR;
-    
-    /* A rename never crosses volumes; callers copy and delete instead */
-    if (old_parent->mount != new_parent->mount || node->mount != old_parent->mount) {
-        return VFS_ERR_INVALID;
+    int pre = VFS_OK;                   /* refused before the driver is asked */
+    if (!old_parent || !new_parent) {
+        pre = VFS_ERR_NOT_FOUND;
+    } else if (new_parent->type != VFS_DIRECTORY) {
+        pre = VFS_ERR_NOT_DIR;
+    } else if (old_parent->mount != new_parent->mount || node_mount != old_parent->mount) {
+        /* A rename never crosses volumes; callers copy and delete instead */
+        pre = VFS_ERR_INVALID;
+    } else if (!old_parent->ops || !old_parent->ops->rename) {
+        pre = VFS_ERR_IO;
     }
-    if (!old_parent->ops || !old_parent->ops->rename) {
-        return VFS_ERR_IO;
+    int rc = pre;
+    if (pre == VFS_OK) {
+        rc = old_parent->ops->rename(old_parent, old_name, new_parent, new_name);
     }
+    vfs_node_put(old_parent);
+    vfs_node_put(new_parent);
+    if (pre != VFS_OK) return pre;
     
-    int rc = old_parent->ops->rename(old_parent, old_name, new_parent, new_name);
     serial_puts(rc == VFS_OK ? "[VFS] Renamed: " : "[VFS] Rename failed: ");
     fs_log_path(old_path);
     serial_puts(" -> ");
@@ -855,5 +924,7 @@ int vfs_makedirs(const char *path, uint32_t perms) {
     
     /* Return success if final directory exists or was created */
     vfs_node_t *check = vfs_resolve(path);
-    return check ? VFS_OK : VFS_ERR_NOT_FOUND;
+    if (!check) return VFS_ERR_NOT_FOUND;
+    vfs_node_put(check);
+    return VFS_OK;
 }
