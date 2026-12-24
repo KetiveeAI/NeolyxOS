@@ -1,8 +1,9 @@
 # Release trial, 2026-12-24
 
-Two full runs of `scripts/make_release.sh` to try the script and to check the
-RC1 list. **Neither is a candidate, and neither passed as a whole**, so the
-script wrote no image. Host: 20 CPUs, GCC 15.2.0, QEMU 10.2.1 with KVM, shared
+Three full runs of `scripts/make_release.sh` (A to C) and one low regression
+(D), to try the script and to check the RC1 list. **None of A to C passed as a
+whole**, so the script wrote no image and there is no candidate. **Run D
+passed.** Host: 20 CPUs, GCC 15.2.0, QEMU 10.2.1 with KVM, shared
 with other test VMs.
 
 | | Run A | Run B |
@@ -31,9 +32,29 @@ for one public site. 3100 lookups in a VM with a packet capture were all
 answered, so the answer was lost outside the VM; the test now asks again after
 a timeout.
 
-**Not covered:** everything merged after 92d46ac, above all the installer (#152,
-#153, #157), the desktop restart (#155, #156, #159) and memory protection step
-1 (#160); a regression on NXFS; virtio-gpu; real hardware.
+## Run C: bf9427c
+
+`main` at aa1a4a0 (#161) with the release documents and script. Everything passed
+except one part of the regression: both VM sizes, 90 host tests, notes, browser,
+Rescue, boot menu, Erase, Settings, setup (51 checks), power, power cut, removing
+an app, the desktop after a crash, and both store tests. The installer test
+stopped before it started, because it built a tool that #157 had removed (#162).
+
+## Run D: 12c6829, `scripts/regression.sh --profiles low`
+
+The kernel, loader and apps are those of `main` at 44b100e (#163).
+**Overall: PASS**: 92 host tests, 25 program runs, notes, browser, Rescue, boot
+menu, Erase and Start Over, installer, Settings.
+
+The run before it, on the same image, failed in one place: the Erase test waited
+for the log line "Overwriting" to cut the power. Rescue prints that line only
+when a turn of its work ends in that phase, so it can be missing although
+everything is erased. With the old line the scenario failed in 1 of 3 repeats
+(limit 120 s instead of 40). It now waits for the first filler file: 6 of 6
+passed, and run D.
+
+**Not covered:** `normal` with memory protection step 1 (#160); a regression and
+power cuts on NXFS; virtio-gpu; real hardware.
 
 **Known to fail at random:** `classtest` at 1 CPU, about 1 round in 6, because of
 ops #742. It passed in these runs.

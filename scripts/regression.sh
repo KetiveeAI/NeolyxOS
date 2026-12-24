@@ -44,7 +44,8 @@
 #   --skip   leave tests out, for example "nettest tlstest" on a host without
 #            outside DNS; skipped tests are listed in the report
 #   --wait-vm SEC  how long a step waits for other VMs to end (default: 900);
-#            after that the step fails
+#            after that the step fails. Given, it also waits that long for the
+#            two ports; without it a port in use ends the run at once
 # Exit status: 0 when everything passed, 1 otherwise.
 #
 # Copyright (c) 2025 KetiveeAI
@@ -60,6 +61,7 @@ SKIP_TESTS=""
 FS=fat
 NORMAL_MEM=4G
 WAIT_VM=900
+WAIT_PORT=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -69,7 +71,7 @@ while [ $# -gt 0 ]; do
         --skip)       [ $# -ge 2 ] || { echo "--skip needs test names" >&2; exit 2; }; SKIP_TESTS="$2"; shift 2 ;;
         --normal-mem) [ $# -ge 2 ] || { echo "--normal-mem needs a size" >&2; exit 2; }; NORMAL_MEM="$2"; shift 2 ;;
         --fs)         [ $# -ge 2 ] || { echo "--fs needs fat or nxfs" >&2; exit 2; }; FS="$2"; shift 2 ;;
-        --wait-vm)    [ $# -ge 2 ] || { echo "--wait-vm needs seconds" >&2; exit 2; }; WAIT_VM="$2"; shift 2 ;;
+        --wait-vm)    [ $# -ge 2 ] || { echo "--wait-vm needs seconds" >&2; exit 2; }; WAIT_VM="$2"; WAIT_PORT="$2"; shift 2 ;;
         -h|--help)    sed -n '2,/^# Copyright/p' "$0"; exit 0 ;;
         *)            echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -86,7 +88,12 @@ case "$FS" in fat|nxfs) ;; *) echo "unknown file system '$FS' (fat, nxfs)" >&2; 
 # certificates and other answers: stop before the build, not after it.
 wants() { case " $SKIP_TESTS " in *" $1 "*) return 1 ;; *) return 0 ;; esac; }
 need_port() {   # need_port PORT TEST
-    nc -z 127.0.0.1 "$1" 2>/dev/null || return 0
+    local t0=$SECONDS
+    while :; do
+        nc -z 127.0.0.1 "$1" 2>/dev/null || return 0
+        [ $((SECONDS - t0)) -lt "$WAIT_PORT" ] || break
+        sleep 2
+    done
     {
         echo "[REGRESSION] ERROR: port $1 on 127.0.0.1 is in use, and $2 needs it for this run's own server."
         ss -Hltnp "sport = :$1" 2>/dev/null | sed 's/^/[REGRESSION]   /'

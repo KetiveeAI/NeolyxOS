@@ -238,7 +238,9 @@ def main():
         q.stop("the image has no marker for the F2 menu (rebuild_image.sh)")
     jobs = [("erase", erase, False), ("larger", larger, False),
             ("files", cut_at(b"[ERASE] started", "files", 60), False),
-            ("space", cut_at(b"[ERASE] Overwriting", "space", 300), False),
+            # The first filler file. "[ERASE] Overwriting" is not always printed:
+            # Rescue names a phase only when a turn of its work ends in it.
+            ("space", cut_at(b"Opened for writing: /tmp/", "space", 300), False),
             ("accounts", cut_at(b"Opened for writing: /System/Security/", "accounts", 300, 3, b"Created: /Users/Shared"), False)]
     if a.only:
         jobs = [j for j in jobs if j[0] in a.only.split(",")]

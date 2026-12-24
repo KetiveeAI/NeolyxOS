@@ -47,17 +47,18 @@ to change only while no disk holds two such names.
 ## Results, 2026-12-24
 
 QEMU with KVM, an 800 MiB disk, format 2, one machine at a time. The `normal`
-profile ran with 2 GB instead of 4.
+profile ran with 2 GB instead of 4. All of it was measured before volumes could hold
+more than 65,536 files (#164); RECHECK
 
 | | NXFS at `/` | FAT |
 |---|---|---|
 | Start to the desktop | 12 s | 12 s |
 | Every test program, 1 CPU / 1 GB and 2 CPUs / 2 GB | pass, volume clean | pass |
 | Notes log, browser, Rescue, installing on another disk, Settings, Setup, power, Store, uninstall | pass | pass |
-| Boot menu without a password | RESULT_BM_NXFS | RESULT_BM_FAT |
-| Erase and Start Over | RESULT_ERASE_NXFS | pass |
+| Boot menu without a password | pass | pass |
+| Erase and Start Over | pass; it does not look into lost space (below) | pass |
 | App update with the power cut | pass at the three points that exist | pass at all five |
-| Power cuts during file work, on one disk | RESULT_CUTS | 15: no saved file lost or damaged, 531 clusters (265 KB) lost |
+| Power cuts during file work, on one disk | 106 in three runs: no saved file lost or damaged, 24 to 52 KB lost per run | 15: no saved file lost or damaged, 531 clusters (265 KB) lost |
 | Write 8 MB, 4 KB calls / 64 KB calls | 1.3 s / 0.3 s | 8.2 s / 6.2 s |
 | Read 8 MB | 0.08 s | 1.0 s |
 | Copy 24 MB | 2.8 s | 55.8 s |
@@ -73,8 +74,6 @@ was in its cache is simulated on the build machine only (`nxfs_test`, `*_nxfs_te
 - **Lost space is never collected**, a few KB per cut. It also keeps old file
   contents that Erase and Start Over cannot reach (ops #769, seen on a cut disk; FAT's
   lost clusters are the same).
-- **Files per volume.** 65,536 at most, whatever the size, until PR #164 is merged. A
-  disk keeps the limit it was made with (ops #766).
 - **No repair.** There are checksums for the superblock, the move note and the chain
   blocks, not for files, folders or the file table. `tools/nxfs check` finds damaged
   structures on the build machine; NeolyxOS has no such tool, and wrong bytes in a file
@@ -84,6 +83,6 @@ was in its cache is simulated on the build machine only (`nxfs_test`, `*_nxfs_te
 - **Letter case** is not decided (above).
 
 **Is it ready to hold people's files?** Good enough for the public beta when people are
-told to keep a copy elsewhere, once #164 is merged and it has run on real disks. Not
+told to keep a copy elsewhere, once it has run on real disks. Not
 yet as the only place for files somebody cannot lose: for that it also needs a repair
 tool, collected lost space and more power cuts on real drives.

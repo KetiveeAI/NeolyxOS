@@ -478,14 +478,17 @@ static int nxfs_alloc_inode(nxfs_mount_t *nxfs, uint64_t *out) {
     
     int rc = VFS_ERR_NO_SPACE;
     uint64_t total = nxfs->superblock.total_inodes;
-    for (uint64_t n = 0; n < total; n++) {
+    uint64_t first = nxfs->first_free_inode;
+    for (uint64_t n = first; n < total; n++) {
         uint32_t bit = (uint32_t)(n % NXFS_BITS);
         uint64_t at = nxfs->superblock.inode_bitmap_block + n / NXFS_BITS;
-        if (bit == 0 && nxfs_read_block(nxfs->device, at, buf) != 0) { rc = VFS_ERR_IO; break; }
+        if ((bit == 0 || n == first) && nxfs_read_block(nxfs->device, at, buf) != 0) { rc = VFS_ERR_IO; break; }
+        if (bit % 8 == 0 && buf[bit / 8] == 0xFF) { n += 7; continue; }
         if (n == 0 || (buf[bit / 8] & (1u << (bit % 8)))) continue;     /* inode 0 is reserved */
         buf[bit / 8] |= (uint8_t)(1u << (bit % 8));
         if (nxfs_write_block(nxfs->device, at, buf) != 0) { rc = VFS_ERR_IO; break; }
         if (nxfs->superblock.free_inodes > 0) nxfs->superblock.free_inodes--;
+        nxfs->first_free_inode = n + 1;
         *out = n;
         rc = VFS_OK;
         break;
@@ -506,8 +509,10 @@ static int nxfs_free_inode(nxfs_mount_t *nxfs, uint64_t n) {
         buf[bit / 8] &= (uint8_t)~(1u << (bit % 8));
         ok = nxfs_write_block(nxfs->device, at, buf) == 0;
     }
-    if (ok) nxfs->superblock.free_inodes++;
-    else serial_puts("[NXFS] ERROR: cannot free an inode; it is lost\n");
+    if (ok) {
+        nxfs->superblock.free_inodes++;
+        if (n < nxfs->first_free_inode) nxfs->first_free_inode = n;
+    } else serial_puts("[NXFS] ERROR: cannot free an inode; it is lost\n");
     kfree(buf);
     return ok ? VFS_OK : VFS_ERR_IO;
 }
@@ -2015,6 +2020,12 @@ void nxfs_init(void) {
 
 /* ============ NXFS Format ============ */
 
+/* Files and directories on a volume of 64 GB or more. It cannot be raised
+ * later, and the whole table (273 MB for this many) is written by a format. */
+#ifndef NXFS_FORMAT_MAX_INODES
+#define NXFS_FORMAT_MAX_INODES  (1024ULL * 1024)
+#endif
+
 /* Write @count blocks from @start with their first @bits bits set (a bitmap) */
 static int nxfs_format_bitmap(void *device, uint8_t *buf, uint64_t start, uint64_t count, uint64_t bits) {
     for (uint64_t b = 0; b < count; b++) {
@@ -2068,7 +2079,7 @@ int nxfs_format(void *device, uint64_t total_blocks, const char *volume_name,
     /* === Geometry === */
     uint64_t inodes = total_blocks / 16;            /* 1 inode per 16 blocks */
     if (inodes < 16) inodes = 16;
-    if (inodes > 65536) inodes = 65536;
+    if (inodes > NXFS_FORMAT_MAX_INODES) inodes = NXFS_FORMAT_MAX_INODES;
     uint64_t block_bitmap = 1;
     uint64_t inode_bitmap = block_bitmap + nxfs_blocks_for(total_blocks, NXFS_BITS);
     uint64_t inode_table = inode_bitmap + nxfs_blocks_for(inodes, NXFS_BITS);
