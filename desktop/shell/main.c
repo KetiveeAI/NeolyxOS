@@ -24,18 +24,17 @@ void _start(long argc, char **argv) {
     /* Framebuffer initialization verified - get FB info for desktop_init */
     fb_info_t fb;
     if (nx_fb_info(&fb) != 0 || fb.base_addr == 0) {
+        /* End instead of spinning: only a process that ends can be noticed
+         * (docs/kernel/proposals/desktop-crash-recovery.md) */
         nx_debug_print("[DESKTOP_MAIN] Failed to get FB info\n");
-        while (1) { __asm__ volatile("pause"); }
+        nx_exit(1);
     }
     
     /* Initialize desktop with 0 params = use syscall to get FB */
     nx_debug_print("[DESKTOP_MAIN] Calling desktop_init...\n");
     if (desktop_init(0, 0, 0, 0) < 0) {
         nx_debug_print("[DESKTOP_MAIN] desktop_init FAILED\n");
-        /* Failed - halt */
-        while (1) {
-            __asm__ volatile("pause");  /* Ring 3 safe */
-        }
+        nx_exit(1);
     }
     nx_debug_print("[DESKTOP_MAIN] desktop_init returned OK\n");
     nx_debug_print("[DESKTOP_MAIN] Calling desktop_run...\n");
@@ -43,11 +42,6 @@ void _start(long argc, char **argv) {
     /* Run desktop event loop - this polls mouse/keyboard input */
     desktop_run();
     
-    /* If we get here, desktop exited - shutdown */
-    nx_exit(0);
-    
-    /* Should never reach here */
-    while (1) {
-        __asm__ volatile("pause");  /* Ring 3 safe */
-    }
+    /* The loop has no end, so getting here is a failure */
+    nx_exit(1);
 }
