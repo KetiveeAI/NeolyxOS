@@ -27,8 +27,9 @@
 void nx_cursor_hw_sync(void);
 
 /*
- * nx_cursor_hide - No pointer until the next cursor.set. For the kernel's
- * text screen after the desktop ended (desktop_supervisor.c).
+ * nx_cursor_hide - No pointer until the next cursor.set, and the kernel arrow
+ * instead of a cursor.image picture. For the kernel's text screen after the
+ * desktop ended (desktop_supervisor.c).
  */
 void nx_cursor_hide(void);
 

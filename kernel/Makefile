@@ -366,7 +366,7 @@ boot_image.o: src/core/boot_image.c include/core/boot_image.h include/mm/addrspa
 restart_limit.o: src/core/restart_limit.c include/core/restart_limit.h
 	$(CC) $(CFLAGS) -c src/core/restart_limit.c -o restart_limit.o
 
-desktop_supervisor.o: src/core/desktop_supervisor.c include/core/desktop_supervisor.h include/core/process.h include/core/nx_cursor.h include/drivers/virtio_gpu.h include/video/bootlog.h
+desktop_supervisor.o: src/core/desktop_supervisor.c include/core/desktop_supervisor.h include/core/boot_image.h include/core/restart_limit.h include/core/process.h include/core/nx_cursor.h include/drivers/virtio_gpu.h include/video/bootlog.h
 	$(CC) $(CFLAGS) -c src/core/desktop_supervisor.c -o desktop_supervisor.o
 
 process.o: src/core/process.c include/core/nx_proc.h include/drivers/pit.h include/core/process.h include/core/nx_stream.h include/core/sched_queue.h include/core/kernel.h include/utils/log.h

@@ -137,6 +137,10 @@ int nx_cursor_software_box(uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y
 void nx_cursor_hide(void) {
     g_cursor_visible = 0;
     nx_cursor_hw_sync();
+    /* The picture of a desktop that is gone is nobody's any more */
+    if (g_hw == HW_CUSTOM && cur_define_arrow() == VIRTIO_OK) g_hw = HW_ARROW;
+    g_custom_lost = 0;
+    g_custom_pid = 0;
     if (g_hw != HW_NONE && virtio_gpu_cursor_move(g_cursor_x, g_cursor_y, 0) != VIRTIO_OK) {
         nx_cursor_hw_sync();        /* the driver fell back (logged) */
     }
