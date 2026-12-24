@@ -207,7 +207,8 @@ def cut_at(line, name, slow, notes=60, slower=None):
                     is_new(again, check, out, name)
         finally:
             again.kill()
-    scenario.prepare = lambda image, work: personal(image, work, notes, 300000)
+    # NXFS fills 300 KB in one step, too fast to see
+    scenario.prepare = lambda image, work: personal(image, work, notes, 6 << 20 if q.partitioned(image) else 300000)
     return scenario
 
 

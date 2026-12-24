@@ -163,7 +163,7 @@ def rescue(vm, out, check):
     a = answers(vm)
     q.log("rescue: " + str(a))
     check(a.pop("use the temporary folder", "") == "yes", "it can use the temporary folder")
-    check(len(a) == 9 and set(a.values()) == {"no"}, "it gets at no personal file and not at the account store's folder")
+    check(len(a) == 10 and set(a.values()) == {"no"}, "it gets at no personal file and not at the account store's folder")
     vm.kill()
     check(names(vm.image, NOTES) == sorted(NOTES + "/" + n for n in FILES), "nothing was added, moved or deleted")
     check(q.run("mtype", "-i", vm.image, NOTES + "/secret.txt") == FILES["secret.txt"], "the file is as it was")
@@ -176,7 +176,9 @@ def normal(vm, out, check):
     a = answers(vm)
     q.log("normal: " + str(a))
     check(a.pop("read beside the account store", "") == "no", "it does not get at the account store's folder")
-    check(len(a) == 9 and set(a.values()) == {"yes"}, "personal files are there for programs as usual")
+    if q.partitioned(vm.image):         # NXFS tells /users/ANA from /Users/ana
+        check(a.pop("read it in other letters", "") == "no", "NXFS finds a file only as it is spelled")
+    check(len(a) == (9 if q.partitioned(vm.image) else 10) and set(a.values()) == {"yes"}, "personal files are there for programs as usual")
 
 
 def second_disk(image, work):

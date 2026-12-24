@@ -76,8 +76,8 @@ CHECKS=$((CHECKS + 1)); [ "$before" = "$(outside)" ] || fail "wrote outside the 
 
 # Damage. break.py IMAGE KIND changes the raw blocks
 cat > break.py <<'PY'
-import struct, sys
-BS = 4096
+import struct, sys, zlib
+BS, NOTE = 4096, 240     # the note of a move is at byte 240 of the superblock
 f = open(sys.argv[1], "r+b")
 def rd(at, n): f.seek(at); return f.read(n)
 def wr(at, b): f.seek(at); f.write(b)
@@ -102,6 +102,15 @@ x, y = top["x"], top["y"]
 kind = sys.argv[2]
 if kind == "twice": wr(ino(y[0]) + 64, struct.pack("<Q", extent(x[0])[0]))
 elif kind == "two-names": wr(y[1], struct.pack("<Q", x[0]))
+elif kind in ("moving", "moving-elsewhere", "bad-note"):
+    # /x also in the folder /d, as a move cut off half way leaves it
+    d = top["d"][0]
+    last = [(n, i, at) for n, i, at in names(d)][-1]    # "..": split its record
+    rl, = struct.unpack("<H", rd(last[2] + 8, 2))
+    wr(last[2] + 8, struct.pack("<H", 16))
+    wr(last[2] + 16, struct.pack("<QHBB", x[0], rl - 16, 1, 1) + b"x")
+    note = struct.pack("<QQQ", x[0], 1, 1 if kind == "moving-elsewhere" else d)
+    wr(NOTE, note + struct.pack("<I", zlib.crc32(note, 0xFFFFFFFF) ^ (kind == "bad-note")))
 elif kind == "marked-free": bit(bmap, extent(x[0])[0], False)
 elif kind == "inode-free": bit(imap, x[0], False)
 elif kind == "lost-block": bit(bmap, total - 2, True)
@@ -121,6 +130,7 @@ truncate -s 8M ok.img
 echo one > x; echo two > y
 "$NXFS" put ok.img x /x
 "$NXFS" put ok.img y /y
+"$NXFS" mkdir ok.img /d
 want "before the damage" 0 "RESULT: CLEAN" "$NXFS" check ok.img
 broken() {
     cp ok.img bad.img
@@ -131,6 +141,12 @@ broken() {
 }
 broken twice       1 "used twice"
 broken two-names   1 "two names"
+broken moving      0 "RESULT: CLEAN"
+want "the next mount ends the move" 0 "" "$NXFS" ls bad.img /
+want "after it" 0 "RESULT: CLEAN" "$NXFS" check bad.img
+want "one name left" 0 "/d/x" "$NXFS" ls bad.img /d
+broken moving-elsewhere 1 "two names"
+broken bad-note    1 "note of an unfinished move is damaged"
 broken marked-free 1 "marked as free"
 broken inode-free  1 "is marked as free"
 broken lost-block  3 "LOST: 1 blocks (4 KB) and 0 inodes"

@@ -49,7 +49,8 @@ int main(void) {
     say("list /Users", can_list("/Users"));
     say("list a home folder", can_list("/Users/ana"));
     say("read a file", can_read(SECRET));
-    say("read it by another path", can_read("/tmp/../users/ANA/notes/secret.txt"));
+    say("read it in other letters", can_read("/tmp/../users/ANA/notes/secret.txt"));
+    say("read it through another folder", can_read("/tmp/../Users/ana/notes/secret.txt"));
     say("create a file", can_create(DIR_ "/new.txt"));
     say("make a folder", nxsys_mkdir(DIR_ "/folder", 0755) >= 0);
     say("rename a file", nxsys_rename(DIR_ "/other.txt", DIR_ "/moved.txt") >= 0);
