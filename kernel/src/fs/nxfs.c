@@ -849,6 +849,32 @@ static void nxfs_vfs_refresh(vfs_node_t *dst, const vfs_node_t *src) {
  * record_len bytes: 12 bytes of header, the name, and free space that a new
  * record can be split off from. Inode 0 marks a record that is all free.
  */
+static void nxfs_vfs_release(vfs_node_t *node);
+
+/* Free a node made by nxfs_vfs_finddir and the inode copy it owns. */
+static void nxfs_node_free(vfs_node_t *node) {
+    if (!node) return;
+    nxfs_vfs_release(node);
+    kfree(node);
+}
+
+static vfs_operations_t nxfs_ops = {
+    .open = nxfs_vfs_open,
+    .close = nxfs_vfs_close,
+    .read = nxfs_vfs_read,
+    .write = nxfs_vfs_write,
+    .readdir = nxfs_vfs_readdir,
+    .finddir = nxfs_vfs_finddir,
+    .create = nxfs_vfs_create,
+    .unlink = nxfs_vfs_unlink,
+    .rename = nxfs_vfs_rename,
+    .truncate = nxfs_vfs_truncate,
+    .stat = nxfs_vfs_stat,
+    .chmod = nxfs_vfs_chmod,
+    .chown = nxfs_vfs_chown,
+    .refresh = nxfs_vfs_refresh,
+    .release = nxfs_vfs_release,
+};
 
 static uint32_t nxfs_align4(uint32_t n) { return (n + 3) & ~3u; }
 
@@ -925,6 +951,32 @@ static uint64_t nxfs_dir_block(const nxfs_inode_t *dir, uint64_t n) {
     for (int i = 0; i < NXFS_EXTENTS && dir->extents[i].block_count; i++) {
         if (n < dir->extents[i].block_count) return dir->extents[i].start_block + n;
         n -= dir->extents[i].block_count;
+    
+    for (uint32_t i = 0; i < read; i++) {
+        if (nxfs_strcmp(entries[i].name, name) == 0) {
+            /* Found - load inode and create vnode */
+            nxfs_mount_t *nxfs = (nxfs_mount_t *)dir->mount->private_data;
+            nxfs_inode_t *inode = nxfs_read_inode(nxfs, entries[i].inode);
+            if (!inode) return NULL;
+            
+            vfs_node_t *node = (vfs_node_t *)kzalloc(sizeof(vfs_node_t));
+            if (!node) { kfree(inode); return NULL; }
+            
+            nxfs_strcpy(node->name, name, VFS_NAME_MAX);
+            node->type = entries[i].type;
+            node->size = inode->size;
+            node->inode = entries[i].inode;
+            node->permissions = inode->permissions;
+            node->uid = inode->uid;
+            node->gid = inode->gid;
+            node->mount = dir->mount;
+            node->parent = dir;
+            node->ops = &nxfs_ops;
+            node->flags = VFS_NODE_TRANSIENT;   /* freed by vfs_node_put, inode by release */
+            node->private_data = inode;
+            
+            return node;
+        }
     }
     return 0;
 }
@@ -963,6 +1015,22 @@ static int nxfs_dir_find(vfs_node_t *dir, const char *name, uint8_t *buf, uint64
         }
         *pos = nxfs_buf_find(buf, name, name_len, prev);
         if (*pos >= 0) return VFS_OK;
+/**
+ * nxfs_vfs_create - Create a file or directory
+ */
+static int nxfs_vfs_create(vfs_node_t *parent, const char *name, vfs_type_t type, uint32_t perms) {
+    if (!parent || !name) return VFS_ERR_INVALID;
+    if (parent->type != VFS_DIRECTORY) return VFS_ERR_NOT_DIR;
+    if (nxfs_strlen(name) > NXFS_NAME_MAX) return VFS_ERR_INVALID;
+    
+    nxfs_mount_t *nxfs = (nxfs_mount_t *)parent->mount->private_data;
+    nxfs_inode_t *parent_inode = (nxfs_inode_t *)parent->private_data;
+    
+    /* Check if already exists */
+    vfs_node_t *existing = nxfs_vfs_finddir(parent, name);
+    if (existing) {
+        nxfs_node_free(existing);
+        return VFS_ERR_EXIST;
     }
     return VFS_ERR_NOT_FOUND;
 }
@@ -1272,6 +1340,18 @@ static int nxfs_set_parent(nxfs_mount_t *nxfs, uint64_t n, uint64_t parent) {
     kfree(buf);
     kfree(inode);
     return rc;
+/* A lookup node is going away: free its inode copy (not the mount root's). */
+static void nxfs_vfs_release(vfs_node_t *node) {
+    if (!node || !(node->flags & VFS_NODE_TRANSIENT)) return;
+    if (node->private_data) kfree(node->private_data);
+    node->private_data = NULL;
+}
+
+/* Another open node of the same file was written or resized. */
+static void nxfs_vfs_refresh(vfs_node_t *dst, const vfs_node_t *src) {
+    if (!dst->private_data || !src->private_data || dst->private_data == src->private_data) return;
+    nxfs_memcpy(dst->private_data, src->private_data, sizeof(nxfs_inode_t));
+    dst->size = src->size;
 }
 
 /**

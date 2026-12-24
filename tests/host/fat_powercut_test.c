@@ -74,7 +74,13 @@ static int is_file(const char *path, int id, uint32_t size) {
     return 1;
 }
 
-static int exists(const char *path) { return vfs_resolve(path) != NULL; }
+/* Does @path exist? Gives the lookup's node back (vfs_resolve's contract). */
+static int exists(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    int found = n != NULL;
+    vfs_node_put(n);
+    return found;
+}
 
 /* ============ The volume after a cut ============ */
 

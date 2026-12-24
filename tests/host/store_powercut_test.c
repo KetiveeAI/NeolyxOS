@@ -40,14 +40,29 @@ static void start(void) {
     (void)nxstore_load(&st, &FS, t_alloc, free, NXSTORE_ROOTS_DIR, NXSTORE_IMAGE_DIR, NXSTORE_LIBRARY_DIR, 1, T0);
 }
 
+/* Does @path exist? Gives the lookup's node back (vfs_resolve's contract). */
+static int path_exists(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    int found = n != NULL;
+    vfs_node_put(n);
+    return found;
+}
+
+/* fsync the volume @path lives on */
+static void sync_path(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    vfs_sync_node(n);
+    vfs_node_put(n);
+}
+
 static int leftovers(void) {
     static const char *const names[3] = { NXSTORE_KEYS_NAME, NXSTORE_CATALOGUE_NAME, NXSTORE_STATE_NAME };
     char p[128];
     for (int i = 0; i < 3; i++) {
         snprintf(p, sizeof(p), "%s/%s.new", NXSTORE_LIBRARY_DIR, names[i]);
-        if (vfs_resolve(p)) return 1;
+        if (path_exists(p)) return 1;
         snprintf(p, sizeof(p), "%s/%s.old", NXSTORE_LIBRARY_DIR, names[i]);
-        if (vfs_resolve(p)) return 1;
+        if (path_exists(p)) return 1;
     }
     return 0;
 }
@@ -100,7 +115,7 @@ static void run(const char *what, int first, int reordered) {
         CHECK(nxstore_accept_keys(&st, keys1.b, keys1.len, T0, err) == NXSTORE_OK &&
               nxstore_accept_catalogue(&st, cat1.b, cat1.len, T0, err) == NXSTORE_OK, "%s: first lists: %s", what, err);
     }
-    vfs_sync_node(vfs_resolve("/Library"));
+    sync_path("/Library");
     disk_mark();
 
     main_log.n = 0;

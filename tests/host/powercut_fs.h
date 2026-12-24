@@ -14,7 +14,9 @@
 static int cb_kind(void *ctx, const char *path) {
     (void)ctx;
     vfs_node_t *n = vfs_resolve(path);
-    return !n ? NXINSTALL_KIND_NONE : n->type == VFS_DIRECTORY ? NXINSTALL_KIND_DIR : NXINSTALL_KIND_FILE;
+    int kind = !n ? NXINSTALL_KIND_NONE : n->type == VFS_DIRECTORY ? NXINSTALL_KIND_DIR : NXINSTALL_KIND_FILE;
+    vfs_node_put(n);
+    return kind;
 }
 static int cb_mkdir(void *ctx, const char *path) {
     (void)ctx;
@@ -37,9 +39,11 @@ static int cb_rename(void *ctx, const char *from, const char *to) {
 static int cb_remove_tree(void *ctx, const char *path) {
     vfs_node_t *n = vfs_resolve(path);
     if (!n) return 0;
+    int is_dir = n->type == VFS_DIRECTORY;
+    vfs_node_put(n);
     int r = vfs_unlink(path);
     if (r == VFS_OK) return 0;
-    if (n->type != VFS_DIRECTORY || r != VFS_ERR_NOT_EMPTY) return -1;
+    if (!is_dir || r != VFS_ERR_NOT_EMPTY) return -1;
     for (;;) {
         static vfs_dirent_t e[64];
         uint32_t count = 0;
