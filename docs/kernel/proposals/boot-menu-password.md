@@ -78,8 +78,7 @@ system to the chosen disk and starting from it. **Until then nobody who
 forgets the password can get the computer back without a new disk image.**
 
 **Since 2026-12-24** the installer copies the system and checks every file
-(`installer.md`, part B); the menu entry comes back when the test on a running
-system passes.
+(`installer.md`, part B); the menu offers it again, under Options.
 
 ## Step 2: tools in Rescue, after signing in
 
@@ -116,8 +115,8 @@ recovery key, and moving existing disks. Steps 1 and 2 stay useful with it.
 
 - `scripts/qemu_boot_menu_test.py`: the menu has neither tool; the program
   `personaltest` gets at nothing under `/Users` in Rescue and at everything
-  after a normal start; Install changes no disk. The installer itself is
-  tested by `tests/host/install_core_test.c`.
+  after a normal start; Install changes no disk until ERASE was typed. The installer itself is
+  tested by `scripts/qemu_install_test.py` and `tests/host/install_core_test.c`.
 - `tests/host/sip_test.c`: the Rescue rule, also after failed starts.
   `tests/host/install_confirm_test.c`: the typed word.
 - Step 2: right, wrong and too many passwords in Rescue; a damaged account

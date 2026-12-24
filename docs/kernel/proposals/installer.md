@@ -29,7 +29,7 @@ Both are part of the public beta (freeze 2027-01-31, RC1 2027-02-14, beta
 
 | Finding | How it was checked |
 | --- | --- |
-| The installer copies to the disk it runs from; the chosen one stays empty | `scripts/qemu_boot_menu_test.py --installer` (PR #135) |
+| The installer copies to the disk it runs from; the chosen one stays empty | `scripts/qemu_boot_menu_test.py --installer` (PR #135; since replaced by `scripts/qemu_install_test.py`) |
 | **The kernel cannot use a partitioned disk.** It mounts AHCI port 0 from sector 0. With the files on a GPT disk the desktop starts, but there is no `/` at all: no apps, no accounts, nothing can be saved | QEMU, 2026-12-23: "ESP mount failed", "No root filesystem mounted" |
 | **The installer's EFI partition cannot be started.** 200 MB with 4 KB clusters is about 51,000 clusters; FAT32 needs at least 65,525. The firmware does not find the loader, and our kernel would read it as FAT16 | QEMU, 2026-12-23: the same files start with 512-byte clusters and not with 4 KB ones, with and without partitions |
 | The loader (`BOOTX64.EFI`), apps, fonts, certificates and keys are not copied | `installer_copy_files()` |
@@ -112,7 +112,7 @@ and result remain. Encryption, file system, wipe and usage choices go until
 they are real. The disk in use is still refused. The end screen says to remove
 the old disk, because the firmware may otherwise start from it.
 
-**Built** (B2 to B4, menu entry still off): `kernel/src/core/install_core.c` does
+**Built** (B2 to B4; the menu offers it under Options): `kernel/src/core/install_core.c` does
 the work, `kernel/src/storage/gpt_write.c` writes the table,
 `kernel/src/core/installer.c` is the wizard. The order on the disk, so that a
 half-finished one never starts: the old tables are cleared, both volumes made,

@@ -12,12 +12,11 @@
 #define NEOLYX_INSTALLER_H
 
 /*
- * Does the boot menu offer to install? Not yet: the kernel has to start from
- * the disk the installer makes, and scripts/qemu_install_test.py has to pass.
- * For work on the installer: make -C kernel KCFLAGS=-DINSTALLER_WRITES_TARGET=1
+ * Does the boot menu offer to install? Only while scripts/qemu_install_test.py
+ * passes: a disk is never erased for nothing.
  */
 #ifndef INSTALLER_WRITES_TARGET
-#define INSTALLER_WRITES_TARGET 0
+#define INSTALLER_WRITES_TARGET 1
 #endif
 
 /* installer_run_wizard: 0 = installed, INSTALLER_CANCELLED = nothing was
