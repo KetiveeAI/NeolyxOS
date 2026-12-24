@@ -192,7 +192,7 @@ def run_all(source, out, scenarios):
                 bad.append(what)
             return ok
         # Disks next to the results: /tmp may be memory with a quota, and a full
-        # one looks like a broken drive. The monitor socket needs a short path.
+        # one looks like a broken drive.
         work = tempfile.mkdtemp(prefix="nx-browser-")
         disks = tempfile.mkdtemp(prefix="disk-", dir=out)
         vm = None

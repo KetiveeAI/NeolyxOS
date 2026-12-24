@@ -399,8 +399,17 @@ static void check_local_server(void) {
 static void check_site(const char *host) {
     static uint8_t addrs[NX_RESOLVE_MAX_ADDRS][4];
     static fetch_result res;
-    int64_t n = sc5(SYS_NET_RESOLVE, (int64_t)host, str_len(host), (int64_t)addrs,
-                    NX_RESOLVE_MAX_ADDRS, 8000);
+    int64_t n = 0;
+    /* This is about TLS. The host's DNS can leave a query unanswered, so ask
+     * again after a timeout, and only then; the resolver itself is nettest's. */
+    for (int i = 1; i <= 3; i++) {
+        n = sc5(SYS_NET_RESOLVE, (int64_t)host, str_len(host), (int64_t)addrs,
+                NX_RESOLVE_MAX_ADDRS, 8000);
+        if (n != -110) break;       /* -ETIMEDOUT */
+        out_str("[TLSTEST]   no DNS answer for "); out_str(host);
+        out_str(", try "); out_dec(i); out_str(" of 3");
+        flush();
+    }
     if (n < 1) {
         verdict(0, 1);
         out_str("site "); out_str(host); out_str(": resolve failed "); out_dec(n);
