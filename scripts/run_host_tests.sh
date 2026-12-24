@@ -222,6 +222,9 @@ run_test lock_flow_test -- -std=gnu11 -O2 -Wall -Wextra -Idesktop/include -Ilib/
     tests/host/lock_flow_test.c desktop/shell/lock_flow.c desktop/lib/nxaccount.c desktop/lib/nxpassword.c \
     lib/nxcrypto/src/util.c lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/hash.c \
     lib/nxcrypto/src/hmac.c lib/nxcrypto/src/pbkdf2.c
+run_test desktop_restart_test -- -std=gnu11 -O1 -Wall -Wextra -idirafter kernel/include -Ilib/nxcrypto/include \
+    tests/host/desktop_restart_test.c kernel/src/core/restart_limit.c kernel/src/core/boot_image.c \
+    lib/nxcrypto/src/sha256.c lib/nxcrypto/src/util.c
 run_test boot_menu_test -- -std=gnu11 -O1 -Wall -Wextra -iquote kernel/include \
     tests/host/boot_menu_test.c kernel/src/video/boot_menu.c
 run_test erase_test -- -std=gnu11 -O1 -Wall -Wextra -Idesktop/include \

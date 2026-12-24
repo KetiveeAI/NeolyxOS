@@ -113,6 +113,7 @@ obj-y += nx_pty.o
 obj-y += nx_spawn.o
 obj-y += nx_procinfo.o
 obj-y += boot_image.o
+obj-y += restart_limit.o
 obj-y += elf.o
 obj-y += runtime.o
 obj-y += stubs.o
@@ -355,7 +356,10 @@ nx_syscall.o: src/core/nx_syscall.c include/core/nx_proc.h include/core/nx_abi.h
 	$(CC) $(CFLAGS) -c src/core/nx_syscall.c -o nx_syscall.o
 
 boot_image.o: src/core/boot_image.c include/core/boot_image.h include/mm/addrspace.h
-	$(CC) $(CFLAGS) -c src/core/boot_image.c -o boot_image.o
+	$(CC) $(CFLAGS) -I../lib/nxcrypto/include -c src/core/boot_image.c -o boot_image.o
+
+restart_limit.o: src/core/restart_limit.c include/core/restart_limit.h
+	$(CC) $(CFLAGS) -c src/core/restart_limit.c -o restart_limit.o
 
 process.o: src/core/process.c include/core/nx_proc.h include/drivers/pit.h include/core/process.h include/core/nx_stream.h include/core/sched_queue.h include/core/kernel.h include/utils/log.h
 	$(CC) $(CFLAGS) -c src/core/process.c -o process.o

@@ -1,9 +1,10 @@
 # Proposal: getting the desktop back after it crashes or hangs
 
 Status: **approved by the project owner on 2026-12-24, all nine decisions as
-recommended. Step 1 is implemented; the desktop is not restarted yet.** Each
-step in "Steps" is its own pull request. A throwaway prototype was built to test the approach and is not
-in the repository; "What the prototype showed" lists its results.
+recommended. Steps 1 and 2 are implemented; the desktop is not restarted
+yet.** Each step in "Steps" is its own pull request. A throwaway prototype
+was built to test the approach and is not in the repository; "What the
+prototype showed" lists its results.
 Weak point 4 in `docs/security/weak-points-2026-11-30.md`, ops #184.
 Checked against `main` at c9955f9 (2026-12-24).
 
