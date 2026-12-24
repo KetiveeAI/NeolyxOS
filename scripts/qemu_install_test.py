@@ -113,7 +113,9 @@ def geometry(disk):
 
 def nxfs(tool, disk, what, path):
     first, count = geometry(disk)
-    r = subprocess.run([tool, what, disk, str(first), str(count), path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    to = ["-"] if what == "get" else []         # a file goes to standard output
+    r = subprocess.run([tool, "-o", str(first * 512), "-s", str(count * 512), what, disk, path] + to,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return r.returncode, r.stdout
 
 
@@ -130,7 +132,7 @@ def check_disk(tool, disk, work):
     rc, apps = nxfs(tool, disk, "ls", "/apps")
     check(rc == 0 and b"Notes" in apps, "the system partition holds the apps")
     rc, users = nxfs(tool, disk, "ls", "/Users")
-    rc2, _ = nxfs(tool, disk, "cat", "/System/Config/setup_complete.nlc")
+    rc2, _ = nxfs(tool, disk, "get", "/System/Config/setup_complete.nlc")
     check(rc == 0 and b"ana" not in users and rc2 != 0, "no personal files and no settings were copied")
 
 
@@ -288,7 +290,7 @@ def setup(disk, out, tool):
         time.sleep(3)
     finally:
         vm.kill()
-    rc, text = nxfs(tool, disk, "cat", "/Users/Documents/Notes/%s.txt" % NOTE)
+    rc, text = nxfs(tool, disk, "get", "/Users/Documents/Notes/%s.txt" % NOTE)
     check(rc == 0 and NOTE.encode() in text, "it is on the disk")
 
 
@@ -333,7 +335,7 @@ def main():
     a = ap.parse_args()
     if not os.path.isfile(a.image):
         q.stop("image not found: " + a.image)
-    for tool in ("sgdisk", "fsck.fat", "mcopy", "mdir", "gcc", "qemu-system-x86_64"):
+    for tool in ("sgdisk", "fsck.fat", "mcopy", "mdir", "gcc", "make", "qemu-system-x86_64"):
         if not shutil.which(tool):
             q.stop("'%s' not found" % tool)
     out = os.path.abspath(a.out)
@@ -341,9 +343,8 @@ def main():
     # Not below /tmp, which may be memory
     disks = tempfile.mkdtemp(prefix="disk-", dir=out)
     try:
-        tool = os.path.join(disks, "nxfs_image")
-        q.run("gcc", "-std=gnu11", "-O2", "-w", "-idirafter", "kernel/include", "tools/nxfs_image/nxfs_image.c",
-              "kernel/src/fs/nxfs.c", "kernel/src/fs/vfs.c", "-o", tool, cwd=q.ROOT)
+        q.run("make", "-s", "-C", "tools/nxfs", cwd=q.ROOT)
+        tool = os.path.join(q.ROOT, "tools/nxfs/build/nxfs")
         image = b.make_image(a.image, disks, "install-disk.img", False)
         disk = os.path.join(disks, "new.img")
         with open(disk, "wb") as f:
