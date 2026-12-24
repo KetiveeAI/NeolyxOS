@@ -260,7 +260,7 @@ from=$(lines)
 key ctrl-f; type_text users; key ret 2
 wait_for "('Settings') exited" 10 "$from"; check settings_crashed $?
 sleep 2
-! grep -aqE 'KERNEL PANIC|PID 1 .*(crash|exited)' "$SERIAL"; check desktop_survived $?
+! grep -aqE "KERNEL PANIC|Process [0-9]+ \\('desktop'\\) exited" "$SERIAL"; check desktop_survived $?
 from=$(lines); click 657 757
 wait_for "$OPEN" 20 "$from"; check opens_after_crash $?
 sleep 1; shot after_crash.ppm

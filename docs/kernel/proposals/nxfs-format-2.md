@@ -1,8 +1,9 @@
 # Proposal: NXFS disk format, version 2
 
-Status: **waits for the owner's decision. Nothing here is built.** Written on
-2026-12-24, after the driver bugs that need no format change were fixed
-(ops #724). Those fixes keep format version 1: the disk layout is the same.
+Status: **1 and 2 are built (ops #740); 3 waits.** The owner approved the
+recommendations on 2026-12-24. Before that, the driver bugs that need no format
+change were fixed in version 1 (ops #724). What was built is in "The format as
+built" below; the sections before it are the proposal.
 
 ## Summary
 
@@ -55,6 +56,49 @@ plan for a forgotten password. XTS hides data but does not detect tampering.
 The prompt and recovery touch boot and accounts, so this needs its own
 proposal, once the system can run from NXFS.
 
+## The format as built
+
+`kernel/include/fs/nxfs.h` has the structures. Everything not named here is as
+in version 1.
+
+**The move note**: 32 bytes at byte 240 of the superblock: the inode that
+moves, the directory it leaves, the one it goes to, and a checksum of these.
+Zeros when no move is going on. The superblock's own checksum still covers only
+the bytes before 236.
+
+A move writes the note, flushes, adds the new name, flushes, then *settles*:
+point the directory's `..` to its new parent, remove the old name, flush, clear
+the note. Mount runs the same step when it finds a note. It can be cut off and
+repeated at any point. After a disk error the next change of names runs it
+first, and is refused while it fails. A read-only mount writes nothing, so a
+file can show two names there. A volume whose note is damaged is refused, like
+one with a damaged superblock.
+
+A rename inside one directory uses the note only when the new name does not fit
+the block that has the old one.
+
+**Chain blocks**: `extent_tree` in the inode leads to the first one.
+
+| Bytes | |
+| --- | --- |
+| 0-3 | Checksum of the rest |
+| 4-5 | 0x5458 |
+| 6-7 | Extents used, 1 to 255 |
+| 8-15 | Next chain block, or 0 |
+| 16-4095 | 255 extents, as in the inode |
+
+- The inode has the newest extents. When its 12 are full, they move to the
+  first chain block, or to a new one in front of it. So a growing file writes a
+  chain block once every 12 pieces. Extents are in no order.
+- A chain block is never changed while an inode leads to it. The changed one is
+  written to a free block and flushed, the inode switches over, and the old one
+  is freed after another flush.
+- At most 128 chain blocks: about 32,000 pieces, and 512 KB of memory for an open
+  file. Past that a write gives "file too large".
+- Shortening a file that stays in more than 12 pieces can need a free block. On
+  a completely full disk it is refused with "no space" and changes nothing.
+  Shortening to 12 pieces or fewer, and deleting, always work.
+
 ## Compatibility
 
 - New volumes get version 2. The driver keeps reading and writing version 1.
@@ -64,14 +108,16 @@ proposal, once the system can run from NXFS.
 
 ## Tests
 
-`tests/host/nxfs_test.c` already has the case for 1 (`cut_move`, its only known
-bug): the fix is done when it passes with power cut at every write, also during
-the repair. For 2: the `too_many_pieces` case, plus random work on small,
-scattered disks.
+`tests/host/nxfs_test.c`, 109 cases. For 1: a power cut after every write of a
+move of a file, of a directory and of a long rename, with and without a drive
+cache, and again after every write of the repair at mount; every write failing
+once; damaged and stale notes; read-only mounts. For 2: files and directories
+in up to 1100 pieces, grown and shortened with every block accounted for, the
+longest chain, damaged chains, full disks, random work, and memory running out
+at every allocation. Version 1 volumes run the basic cases and the random work.
 
-## Decisions for the owner
+## Decisions
 
-1. Build version 2 with 1A and 2? Recommended: **yes, before anything
-   installs NXFS**.
-2. Leave encrypted volumes refused until they have their own proposal?
-   Recommended: **yes**.
+1. Build version 2 with 1A and 2: **yes** (owner, 2026-12-24).
+2. Leave encrypted volumes refused until they have their own proposal: **yes**
+   (owner, 2026-12-24).

@@ -26,7 +26,8 @@
 /* ============ NXFS Constants ============ */
 
 #define NXFS_MAGIC              0x4E584653      /* "NXFS" */
-#define NXFS_VERSION            1
+#define NXFS_VERSION        2       /* New volumes. 2 added the move note and chain blocks */
+#define NXFS_VERSION_OLDEST 1       /* Still read and written, as version 1 */
 #define NXFS_BLOCK_SIZE         4096
 #define NXFS_NAME_MAX           255
 
@@ -50,6 +51,16 @@
 #define NXFS_MOUNT_ENCRYPTED    0x0002
 
 /* ============ On-Disk Structures ============ */
+
+/* Version 2: written before a name moves to another directory block and
+ * cleared after it, so that mount can finish a move that was cut off */
+typedef struct {
+    uint64_t inode;                 /* What moves; 0: nothing does */
+    uint64_t from;                  /* Inode of the directory it leaves */
+    uint64_t to;                    /* Inode of the directory it goes to */
+    uint32_t checksum;              /* Of the fields before it */
+    uint32_t zero;
+} __attribute__((packed)) nxfs_move_t;
 
 /* Superblock - block 0 */
 typedef struct {
@@ -81,12 +92,36 @@ typedef struct {
     char     uuid[16];              /* Volume UUID */
     
     uint32_t checksum;              /* Superblock checksum */
-    uint8_t  reserved[3856];        /* Pad to 4096 bytes */
+    nxfs_move_t move;               /* Version 2: the move going on, or zeros */
+    uint8_t  reserved[3824];        /* Pad to 4096 bytes */
 } __attribute__((packed)) nxfs_superblock_t;
 
-/* The checksum covers everything before it */
+/* The checksum covers everything before it; the move note has its own */
 #define NXFS_SUPERBLOCK_SUMMED  __builtin_offsetof(nxfs_superblock_t, checksum)
 _Static_assert(sizeof(nxfs_superblock_t) == NXFS_BLOCK_SIZE, "the superblock is one block");
+/* A disk writes whole sectors: a power cut cannot leave half of these fields */
+_Static_assert(__builtin_offsetof(nxfs_superblock_t, reserved) <= 512, "the superblock's fields fit one sector");
+
+/* A piece of a file: blocks that follow each other on the disk */
+typedef struct {
+    uint64_t start_block;           /* Starting block */
+    uint32_t block_count;           /* Number of blocks */
+    uint32_t logical_start;         /* Logical block offset */
+} __attribute__((packed)) nxfs_extent_t;
+
+/* Version 2: a block with extents that do not fit the inode. It is never
+ * changed once an inode leads to it; a change is written to another block. */
+#define NXFS_CHAIN_MAGIC    0x5458  /* "XT" */
+#define NXFS_CHAIN_EXTENTS  255
+typedef struct {
+    uint32_t checksum;              /* Of everything after it */
+    uint16_t magic;                 /* NXFS_CHAIN_MAGIC */
+    uint16_t count;                 /* Extents used, at least 1 */
+    uint64_t next;                  /* Next such block of the file, or 0 */
+    nxfs_extent_t extents[NXFS_CHAIN_EXTENTS];
+} __attribute__((packed)) nxfs_chain_block_t;
+
+_Static_assert(sizeof(nxfs_chain_block_t) == NXFS_BLOCK_SIZE, "a chain block is one block");
 
 /* Inode - 272 bytes, 15 to a block */
 typedef struct {
@@ -105,14 +140,10 @@ typedef struct {
     uint32_t link_count;            /* Hard link count */
     uint32_t checksum;              /* Data checksum */
     
-    /* Extent-based allocation (up to 12 extents inline) */
-    struct {
-        uint64_t start_block;       /* Starting block */
-        uint32_t block_count;       /* Number of blocks */
-        uint32_t logical_start;     /* Logical block offset */
-    } extents[12];
+    /* The newest extents, in no order; the first empty one ends the list */
+    nxfs_extent_t extents[12];
     
-    uint64_t extent_tree;           /* Block of extent tree (if > 12 extents) */
+    uint64_t extent_tree;           /* Version 2: first block with more extents, or 0 */
     
     uint8_t  reserved[8];
 } __attribute__((packed)) nxfs_inode_t;
@@ -131,6 +162,22 @@ typedef struct {
 
 /* ============ In-Memory Structures ============ */
 
+/* A chain block in memory. As on the disk, it does not change once it is
+ * saved, so open nodes of a file and changed copies of it share it. */
+typedef struct nxfs_chain {
+    struct nxfs_chain *next;
+    uint64_t at;                    /* Its block on the disk */
+    uint32_t refs;                  /* Files and chain blocks that point to it */
+    uint32_t unsaved;               /* Not on the disk yet */
+    nxfs_chain_block_t disk;
+} nxfs_chain_t;
+
+/* A file or directory: private_data of its nodes */
+typedef struct {
+    nxfs_inode_t inode;
+    nxfs_chain_t *more;             /* Extents beyond the inode's own, or NULL */
+} nxfs_file_t;
+
 /* NXFS mount info */
 typedef struct {
     nxfs_superblock_t superblock;
@@ -139,6 +186,7 @@ typedef struct {
     uint64_t first_free;            /* No block below this one is free */
     vfs_node_t *root;               /* Root directory vnode */
     uint32_t flags;                 /* Mount flags */
+    nxfs_move_t move;               /* A move that is not finished, or zeros */
     
     /* Encryption state */
     int encrypted;

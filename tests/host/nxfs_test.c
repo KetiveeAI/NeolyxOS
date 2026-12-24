@@ -82,6 +82,7 @@ static uint32_t writes_done;
 static uint32_t fail_write_at;          /* this write fails; 0 = none */
 static enum { AND_ALL_LATER, ONLY_THIS, ONLY_THIS_BUT_IT_LANDS } fail_how;
 static int fail_reads;
+static uint64_t bad_block;              /* cannot be read; 0 = none */
 static int unplugged;                   /* writes go nowhere */
 
 typedef struct { uint64_t block; uint8_t data[BS]; } wr_t;
@@ -99,7 +100,7 @@ static void note_stack(void) {
 
 static int d_read(void *device, uint64_t block, void *buffer) {
     note_stack();
-    if (device != &dev || fail_reads) return -1;
+    if (device != &dev || fail_reads || (bad_block && block == bad_block)) return -1;
     if (block >= disk_blocks) { out_of_range++; return -1; }
     memcpy(buffer, disk + block * BS, BS);
     return 0;
@@ -190,12 +191,14 @@ static void make_dir(uint64_t n, uint64_t parent, uint64_t block) {
 
 /* An empty volume whose root holds the empty directories a and b. Working in
  * them keeps a case about files independent of how names are added to root. */
+static uint32_t version = NXFS_VERSION;     /* of the volumes made here */
+
 static void make_volume(uint64_t blocks, uint64_t inodes) {
     new_disk(blocks);
     uint64_t table = (inodes + IPB - 1) / IPB;
     nxfs_superblock_t *s = sb();
     s->magic = NXFS_MAGIC;
-    s->version = NXFS_VERSION;
+    s->version = version;
     s->block_size = BS;
     s->total_blocks = blocks;
     s->total_inodes = inodes;
@@ -240,7 +243,7 @@ static void volume(void) { make_volume(512, 64); remount(); }
 
 /* ============ Files ============ */
 
-static uint8_t io[600 * BS];
+static uint8_t io[1200 * BS];
 
 /* Set by a case that leaves a hole at the end of a file, which is valid */
 static int holes_ok;
@@ -326,31 +329,68 @@ static uint32_t names(const char *path, vfs_dirent_t *e, uint32_t max) {
 
 static uint8_t *owner;                  /* inode that has the block */
 static int twins;                       /* inodes with two names */
+static uint32_t parent_of[70000];       /* directory with the (first) name of an inode */
+
+typedef struct { nxfs_extent_t *e; uint32_t n, chain; } pieces_t;
+
+/* All extents of inode @n, from the inode and its chain. @who, if not 0, gets
+ * the chain blocks. "" or what is wrong. */
+static const char *pieces_of(uint64_t n, uint8_t who, pieces_t *p) {
+    const nxfs_inode_t *i = ino(n);
+    p->e = malloc(12 * sizeof(*p->e));
+    for (p->n = 0; p->n < 12 && i->extents[p->n].block_count; p->n++) p->e[p->n] = i->extents[p->n];
+    p->chain = 0;
+    if (sb()->version < 2) return i->extent_tree ? "a version 1 file has a chain block" : "";
+    for (uint64_t at = i->extent_tree; at; p->chain++) {
+        if (at >= sb()->total_blocks) return "a chain block is past the end";
+        const nxfs_chain_block_t *c = (const nxfs_chain_block_t *)(disk + at * BS);
+        if (c->magic != NXFS_CHAIN_MAGIC || c->checksum != crc((const uint8_t *)c + 4, BS - 4)) return "a chain block is damaged";
+        if (c->count == 0 || c->count > NXFS_CHAIN_EXTENTS) return "a chain block has a wrong count";
+        if (who) {
+            if (!bit(sb()->block_bitmap_block, at)) return "a chain block is marked free";
+            if (owner[at]) return "a chain block is used twice";
+            owner[at] = who;
+        }
+        p->e = realloc(p->e, (p->n + c->count) * sizeof(*p->e));
+        memcpy(p->e + p->n, c->extents, c->count * sizeof(*p->e));
+        p->n += c->count;
+        at = c->next;
+    }
+    return "";
+}
 
 /* Every inode and block in use is marked as used, and no block has two owners */
 static const char *sound_dir(uint64_t dir, int depth, uint8_t *seen) {
     static char why[160];
     if (depth > 6) return "directories nested without end";
-    for (int x = 0; x < 12 && ino(dir)->extents[x].block_count; x++) {
-        for (uint32_t b = 0; b < ino(dir)->extents[x].block_count; b++) {
-            uint8_t *block = disk + (ino(dir)->extents[x].start_block + b) * BS;
+    pieces_t in, of;
+    const char *w = pieces_of(dir, 0, &in);
+    if (*w) return w;
+    for (uint32_t x = 0; x < in.n; x++) {
+        for (uint32_t b = 0; b < in.e[x].block_count; b++) {
+            uint8_t *block = disk + (in.e[x].start_block + b) * BS;
             for (uint32_t pos = 0; pos + 12 < BS; ) {
                 nxfs_dirent_t *d = (nxfs_dirent_t *)(block + pos);
                 if (d->record_len == 0) break;
                 uint64_t n = d->inode;
-                int dots = x == 0 && b == 0 && (pos == 0 || pos == 32);     /* . and .. */
+                int dots = in.e[x].logical_start + b == 0 && (pos == 0 || pos == 32);     /* . and .. */
+                if (dots && depth && n != (pos ? parent_of[dir] : dir)) return "a directory's . or .. is wrong";
                 pos += d->record_len;
                 if (n == 0 || dots) continue;
                 if (n >= sb()->total_inodes) return "a name points past the inode table";
                 if (!bit(sb()->inode_bitmap_block, n)) return "a file's inode is marked free";
                 if (seen[n]) { twins++; continue; }
                 seen[n] = 1;
+                parent_of[n] = (uint32_t)dir;
                 nxfs_inode_t *i = ino(n);
                 uint64_t held = 0;
-                for (int e = 0; e < 12 && i->extents[e].block_count; e++) {
-                    for (uint32_t k = 0; k < i->extents[e].block_count; k++, held++) {
-                        uint64_t p = i->extents[e].start_block + k;
+                w = pieces_of(n, (uint8_t)n, &of);
+                if (*w) return w;
+                for (uint32_t e = 0; e < of.n; e++) {
+                    for (uint32_t k = 0; k < of.e[e].block_count; k++, held++) {
+                        uint64_t p = of.e[e].start_block + k;
                         if (p >= sb()->total_blocks) return "a file has a block past the end";
+                        if (((uint64_t)of.e[e].logical_start + k) * BS >= i->size) return "a file has a block behind its end";
                         if (!bit(sb()->block_bitmap_block, p)) {
                             snprintf(why, sizeof(why), "block %llu of inode %llu is marked free",
                                      (unsigned long long)p, (unsigned long long)n);
@@ -360,14 +400,17 @@ static const char *sound_dir(uint64_t dir, int depth, uint8_t *seen) {
                         owner[p] = (uint8_t)n;
                     }
                 }
+                free(of.e);
+                if (i->blocks != held) return "a file's count of blocks is wrong";
                 if (i->size > held * BS && !holes_ok) return "a file is longer than its blocks";
                 if (i->flags & NXFS_INODE_DIR) {
-                    const char *w = sound_dir(n, depth + 1, seen);
+                    w = sound_dir(n, depth + 1, seen);
                     if (*w) return w;
                 }
             }
         }
     }
+    free(in.e);
     return "";
 }
 
@@ -761,10 +804,23 @@ static int op_shorten(void) { return resize("/b/f", BS); }
 static int op_shorten_mid(void) { return resize("/b/f", BS + 700); }
 static int op_gap(void) { holes_ok = 1; return put("/b/f", 2, 0, 0) || resize("/b/f", 2 * BS + 50) || resize("/b/f", 5 * BS) ? -1 : 0; }
 
+static int op_more(void), op_fewer(void), op_few(void), op_none(void), op_delete(void), op_mkdir(void);
+static int op_move(void), op_rename(void), op_move_dir(void), op_rename_far(void);
+static int moves(int (*op)(void)) { return op == op_move || op == op_rename || op == op_move_dir || op == op_rename_far; }
+#define LONG_G "/b/ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+
 /* After a cut or failed change of length: what is in the file is what was
  * written there, or zeros past the point it had been cut to */
 static const char *old_or_new(int (*op)(void)) {
-    if (op != op_shorten && op != op_shorten_mid && op != op_append && op != op_gap) return "";
+    if (op == op_delete || op == op_mkdir || op == op_write) return "";
+    if (moves(op)) {
+        /* One name, and all of it behind that */
+        const char *from = op == op_move_dir ? "/b/e/x" : "/b/f";
+        const char *to = op == op_move_dir ? "/a/d/e/x" : op == op_move ? "/a/d/m" : op == op_rename ? "/b/g" : LONG_G;
+        if (twins) return "the file has two names";
+        if (path_exists(from) == path_exists(to)) return path_exists(to) ? "both names are there" : "the file is gone";
+        return look(path_exists(to) ? to : from, 2, 3 * BS);
+    }
     vfs_node_t *n = vfs_resolve("/b/f");
     if (!n) return "the file is gone";
     uint64_t size = n->size;
@@ -781,6 +837,14 @@ static const char *old_or_new(int (*op)(void)) {
     }
     return "";
 }
+/* On scattered space: 30 pieces to 45, then fewer */
+static int op_more(void) { return put("/b/f", 2, 30 * BS, 15 * BS) == 15 * BS ? 0 : -1; }
+static int op_fewer(void) { return resize("/b/f", 20 * BS + 99); }
+static int op_few(void) { return resize("/b/f", 9 * BS); }
+static int op_none(void) { return resize("/b/f", 0); }
+/* The new name goes to another block: of another directory, or of the same */
+static int op_move_dir(void) { return vfs_rename("/b/e", "/a/d/e"); }
+static int op_rename_far(void) { return vfs_rename("/b/f", LONG_G); }
 static int op_delete(void) { return vfs_unlink("/b/f"); }
 static int op_move(void) { return vfs_rename("/b/f", "/a/d/m"); }
 static int op_rename(void) { return vfs_rename("/b/f", "/b/g"); }
@@ -800,18 +864,42 @@ static void still_good(const char *op, uint32_t k) {
     CHECK(!*w, "%s %u, then more writes: %s", op, k, w);
 }
 
+/* Leave only single free blocks, each next to a used one */
+static void scatter(void) {
+    for (uint64_t b = 1; b < sb()->total_blocks; b += 2) set_bit(sb()->block_bitmap_block, b);
+}
+
 /* /a/d, /a/keep and, when wanted, /b/f with 3 blocks. Returns a copy of the disk */
+enum { NO_FILE, A_FILE, A_DIR, FULL_DIR, PIECES };
 static uint8_t *prepare(int with_file) {
     volume();
     CHECK(vfs_create("/a/d", VFS_DIRECTORY, 0755) == VFS_OK, "setup");
     STORE("/a/keep", 3, KEEP);
-    if (with_file) STORE("/b/f", 2, 3 * BS);
+    if (with_file == PIECES) {
+        scatter();
+        STORE("/b/f", 2, 30 * BS);
+        CHECK(version < 2 || ino(inode_of("/b/f"))->extent_tree, "test: not in many pieces");
+    } else if (with_file == A_DIR) {
+        CHECK(vfs_create("/b/e", VFS_DIRECTORY, 0755) == VFS_OK, "setup");
+        STORE("/b/e/x", 2, 3 * BS);
+    } else if (with_file) STORE("/b/f", 2, 3 * BS);
+    if (with_file == FULL_DIR) {
+        char p[256] = "/b/";
+        memset(p + 3, 'n', 240);
+        for (int i = 0; i < 15; i++) {
+            p[3] = (char)('A' + i);
+            CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "setup: name %d", i);
+        }
+        CHECK(ino(3)->size == BS, "test: the directory has grown already");
+    }
     vfs_sync_all(NULL);
     uint8_t *image = malloc(disk_blocks * BS);
     memcpy(image, disk, disk_blocks * BS);
     return image;
 }
 
+static int unplug;                      /* restart after the error, instead of going on */
+static int write_errors_v1;             /* two names are possible after a restart */
 static void write_errors(int (*op)(void), int with_file) {
     uint8_t *image = prepare(with_file);
     writes_done = 0;
@@ -826,16 +914,23 @@ static void write_errors(int (*op)(void), int with_file) {
         fail_write_at = k;
         int rc = op();
         fail_write_at = 0;
-        CHECK(rc != 0, "write %u of %u failed and success was reported", k, total);
+        /* A move is tried again after an error; then it must have worked. A
+         * write whose data is saved succeeded, even if an old chain block could
+         * not be freed after that. */
+        CHECK(rc != 0 || (moves(op) && op != op_rename) || (op == op_more && ino(inode_of("/b/f"))->size == 45 * BS),
+              "write %u of %u failed and success was reported", k, total);
+        if (moves(op) && !unplug) {
+            /* Go on without a restart: the next change ends the move first */
+            CHECK(vfs_create("/a/next", VFS_FILE, 0644) == VFS_OK, "write %u of %u failed, and then a new file", k, total);
+            CHECK(!*sound() && twins == 0, "write %u of %u failed (kind %d): %s, %d with two names, without a restart",
+                  k, total, (int)fail_how, sound(), twins);
+        }
         remount();
         const char *w = sound();
         CHECK(!*w, "write %u of %u failed (kind %d): %s", k, total, (int)fail_how, w);
-        w = old_or_new(op);
+        w = write_errors_v1 ? "" : old_or_new(op);
         CHECK(!*w, "write %u of %u failed (kind %d): %s", k, total, (int)fail_how, w);
-        if (op == op_move) {
-            CHECK(twins == 0 || fail_how == AND_ALL_LATER, "write %u of %u failed (kind %d): the file has two names", k, total, (int)fail_how);
-            CHECK(!*look("/b/f", 2, 3 * BS) || !*look("/a/d/m", 2, 3 * BS), "write %u of %u failed (kind %d): the moved file is gone", k, total, (int)fail_how);
-        }
+        CHECK(rc != 0 || !moves(op) || !path_exists(op == op_move_dir ? "/b/e" : "/b/f"), "write %u: success, but the old name is there", k);
         still_good("failed write", k);
     }
 }
@@ -847,47 +942,106 @@ static void t_err_shorten_mid(void) { write_errors(op_shorten_mid, 1); }
 static void t_err_gap(void) { write_errors(op_gap, 1); }
 static void t_err_delete(void) { write_errors(op_delete, 1); }
 static void t_err_rename(void) { write_errors(op_rename, 1); }
-static void t_err_move(void) { write_errors(op_move, 1); }
+static void both(int (*op)(void), int with_file) {
+    unplug = 0;
+    write_errors(op, with_file);
+    unplug = 1;
+    write_errors(op, with_file);
+}
+static void t_err_move(void) { both(op_move, 1); }
+static void t_err_move_dir(void) { both(op_move_dir, A_DIR); }
+static void t_err_rename_far(void) { both(op_rename_far, FULL_DIR); }
+static void t_err_more(void) { write_errors(op_more, PIECES); }
+static void t_err_fewer(void) { write_errors(op_fewer, PIECES); }
+static void t_err_few(void) { write_errors(op_few, PIECES); }
+static void t_err_none(void) { write_errors(op_none, PIECES); }
+static void t_err_delete_pieces(void) { write_errors(op_delete, PIECES); }
 static void t_err_mkdir(void) { write_errors(op_mkdir, 0); }
 
 /* ============ Cases: power cuts ============ */
 
-/*
- * The power goes after each write of the operation. @reorder: the drive has a
- * cache and had stored any part of what came after the last flush.
- */
-static void cuts(int (*op)(void), int with_file, int reorder) {
-    uint8_t *image = prepare(with_file);
-    wlog = malloc(LOG_MAX * sizeof(*wlog));
-    recording = 1;
-    CHECK(op() == 0, "the operation fails");
-    recording = 0;
-    uint32_t rng = 12345, n = wlog_n;
-    for (uint32_t k = 0; k <= n; k++) {
-        for (int round = 0; round < (reorder ? 12 : 1); round++) {
-            memcpy(disk, image, disk_blocks * BS);
-            uint32_t safe = 0;
-            for (uint32_t i = 0; i < k; i++) if (wlog[i].block == FLUSH_MARK) safe = i + 1;
-            for (uint32_t i = 0; i < k; i++) {
-                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
-                int keep = !reorder || i < safe || (round == 0 ? i == k - 1 : round == 1 ? i != safe : (rng & 1) != 0);
-                if (wlog[i].block != FLUSH_MARK && keep) memcpy(disk + wlog[i].block * BS, wlog[i].data, BS);
-            }
-            remount();
-            const char *w = sound();
-            CHECK(!*w, "power cut after write %u of %u%s: %s", k, n, reorder ? ", reordered" : "", w);
-            CHECK(twins == 0, "power cut after write %u of %u: the file has two names", k, n);
-            CHECK(op != op_rename || look("/b/f", 2, 3 * BS)[0] == 0 || look("/b/g", 2, 3 * BS)[0] == 0,
-                  "power cut after write %u of %u: the renamed file is gone", k, n);
-            CHECK(op != op_move || look("/b/f", 2, 3 * BS)[0] == 0 || look("/a/d/m", 2, 3 * BS)[0] == 0,
-                  "power cut after write %u of %u: the moved file is gone", k, n);
-            w = old_or_new(op);
-            CHECK(!*w, "power cut after write %u of %u: %s", k, n, w);
-            still_good("power cut", k);
-        }
+static uint32_t cut_rng = 12345;
+
+/* @disk becomes @image and the first @k writes of @log. @round < 0: all of
+ * them. Else the drive has a cache, and had stored any part of what came after
+ * the last flush. */
+static void cut_at(const uint8_t *image, const wr_t *log, uint32_t k, int round) {
+    memcpy(disk, image, disk_blocks * BS);
+    uint32_t safe = 0;
+    for (uint32_t i = 0; i < k; i++) if (log[i].block == FLUSH_MARK) safe = i + 1;
+    for (uint32_t i = 0; i < k; i++) {
+        cut_rng ^= cut_rng << 13; cut_rng ^= cut_rng >> 17; cut_rng ^= cut_rng << 5;
+        int keep = round < 0 || i < safe || (round == 0 ? i == k - 1 : round == 1 ? i != safe : (cut_rng & 1) != 0);
+        if (log[i].block != FLUSH_MARK && keep) memcpy(disk + log[i].block * BS, log[i].data, BS);
     }
 }
 
+/* Run and record */
+static wr_t *record(int (*run)(void), uint32_t *n) {
+    wlog = malloc(LOG_MAX * sizeof(*wlog));
+    wlog_n = 0;
+    recording = 1;
+    CHECK(run() == 0, "the operation fails");
+    recording = 0;
+    *n = wlog_n;
+    return wlog;
+}
+
+/* The power goes after each write of the operation, and when the next mount
+ * then writes, after each write of that */
+static uint32_t repairs;
+static void cuts(int (*op)(void), int with_file, int reorder) {
+    uint8_t *image = prepare(with_file), *broken = malloc(disk_blocks * BS);
+    uint32_t n, m;
+    wr_t *log = record(op, &n);
+    CHECK(old_or_new(op)[0] == 0 && sound()[0] == 0, "after the operation");
+    CHECK(!moves(op) || !path_exists(op == op_move_dir ? "/b/e" : "/b/f"), "the operation left the old name");
+    int rounds = reorder ? 12 : 1;
+    for (uint32_t k = 0; k <= n; k++) {
+        for (int round = 0; round < rounds; round++) {
+            cut_at(image, log, k, reorder ? round : -1);
+            memcpy(broken, disk, disk_blocks * BS);
+            wr_t *fix = record(mount_now, &m);
+            if (m) repairs++;
+            for (uint32_t c = 0; c <= m; c++) {
+                for (int r = 0; r < (c && c < m ? rounds : 1); r++) {
+                    if (c < m) {
+                        cut_at(broken, fix, c, reorder ? r : -1);
+                        remount();
+                    } else if (m) {
+                        cut_at(broken, fix, m, -1);
+                        remount();
+                    }
+                    const char *w = sound();
+                    CHECK(!*w, "power cut after write %u of %u, then %u of %u: %s", k, n, c, m, w);
+                    w = old_or_new(op);
+                    CHECK(!*w, "power cut after write %u of %u, then %u of %u: %s", k, n, c, m, w);
+                    still_good("power cut", k);
+                }
+            }
+            free(fix);
+        }
+    }
+    CHECK(version < 2 || repairs || !moves(op) || op == op_rename, "test: no mount had anything to finish");
+    free(log);
+    free(broken);
+    free(image);
+}
+
+static void t_cut_move_dir(void) { cuts(op_move_dir, A_DIR, 0); }
+static void t_cut_rename_far(void) { cuts(op_rename_far, FULL_DIR, 0); }
+static void t_cache_move(void) { cuts(op_move, 1, 1); }
+static void t_cache_move_dir(void) { cuts(op_move_dir, A_DIR, 1); }
+static void t_cache_rename_far(void) { cuts(op_rename_far, FULL_DIR, 1); }
+static void t_cut_more(void) { cuts(op_more, PIECES, 0); }
+static void t_cut_fewer(void) { cuts(op_fewer, PIECES, 0); }
+static void t_cut_few(void) { cuts(op_few, PIECES, 0); }
+static void t_cut_none(void) { cuts(op_none, PIECES, 0); }
+static void t_cut_delete_pieces(void) { cuts(op_delete, PIECES, 0); }
+static void t_cache_more(void) { cuts(op_more, PIECES, 1); }
+static void t_cache_fewer(void) { cuts(op_fewer, PIECES, 1); }
+static void t_cache_few(void) { cuts(op_few, PIECES, 1); }
+static void t_cache_delete_pieces(void) { cuts(op_delete, PIECES, 1); }
 static void t_cut_write(void) { cuts(op_write, 0, 0); }
 static void t_cut_append(void) { cuts(op_append, 1, 0); }
 static void t_cut_shorten(void) { cuts(op_shorten, 1, 0); }
@@ -988,10 +1142,13 @@ static void t_side_by_side(void) {
     HOLDS("/a/f", 1, 500 * BS, "first");
     HOLDS("/b/g", 2, 500 * BS, "second");
     SOUND("side by side");
+    pieces_t p;
+    CHECK(!*pieces_of(inode_of("/a/f"), 0, &p) && p.n <= 12, "the first is in %u pieces", p.n);
 }
 
-/* Too many pieces for the inode: refused, and nothing already stored is lost */
+/* Version 1, too many pieces for the inode: refused, and nothing already stored is lost */
 static void t_too_many_pieces(void) {
+    version = 1;
     volume();
     int64_t r = 0;
     int i;
@@ -1009,6 +1166,222 @@ static void t_too_many_pieces(void) {
     uint64_t before = clear_bits();
     CHECK(resize("/a/f", 3 * 35 * BS) == VFS_OK, "shorten a file whose pieces are not in order");
     CHECK(clear_bits() == before + 6, "%llu blocks freed, not 6", (unsigned long long)(clear_bits() - before));
+}
+
+static uint64_t lost_from;
+static uint64_t used(void) { return disk_blocks - clear_bits(); }
+
+/* Version 2: any number of pieces, grown, shortened and deleted without a
+ * block lost */
+static void t_scattered(void) {
+    make_volume(3000, 64);
+    scatter();
+    remount();
+    static const uint64_t n[] = { 12, 13, 24, 25, 252, 264, 265, 276, 600, 1100 };
+    for (int i = 0; i < 10; i++) {
+        lost_from = used();
+        STORE("/a/f", 1, n[i] * BS);
+        remount();
+        HOLDS("/a/f", 1, n[i] * BS, "after a restart");
+        SOUND("scattered");
+        pieces_t p;
+        CHECK(!*pieces_of(inode_of("/a/f"), 0, &p) && p.n == n[i], "%llu blocks are %u pieces", (unsigned long long)n[i], p.n);
+        CHECK(p.chain == (n[i] <= 12 ? 0 : (n[i] - 13) / 252 + 1), "%llu pieces in %u chain blocks", (unsigned long long)n[i], p.chain);
+        CHECK(used() == lost_from + n[i] + p.chain, "blocks lost by writing");
+        for (uint64_t to = n[i]; to > 0; to = to * 2 / 3) {
+            CHECK(resize("/a/f", to * BS - 9) == VFS_OK, "shorten to %llu blocks", (unsigned long long)to);
+            HOLDS("/a/f", 1, to * BS - 9, "shortened");
+            SOUND("shortened");
+            CHECK(!*pieces_of(inode_of("/a/f"), 0, &p) && p.n == to, "%u pieces, not %llu", p.n, (unsigned long long)to);
+            CHECK(used() == lost_from + to + p.chain, "blocks lost by shortening to %llu", (unsigned long long)to);
+            CHECK(free_now() == clear_bits(), "free count");
+        }
+        CHECK(put("/a/f", 1, 0, 40 * BS) == 40 * BS, "grow again");
+        HOLDS("/a/f", 1, 40 * BS, "grown again");
+        CHECK(vfs_unlink("/a/f") == VFS_OK && used() == lost_from, "blocks lost by deleting");
+    }
+}
+
+/* Pieces written in any order, through two open files at a time */
+static void t_scattered_order(void) {
+    make_volume(3000, 64);
+    scatter();
+    remount();
+    enum { N = 500 };
+    CHECK(put("/a/f", 1, 0, 0) == 0, "create");
+    vfs_file_t *f[2] = { vfs_open("/a/f", VFS_O_RDWR), vfs_open("/a/f", VFS_O_RDWR) };
+    CHECK(f[0] && f[1], "open twice");
+    for (uint64_t i = 0; i < N; i++) {
+        uint64_t at = i * 211 % N * BS;
+        for (int k = 0; k < BS; k++) io[k] = pattern(1, at + (uint64_t)k);
+        vfs_seek(f[i & 1], (int64_t)at, VFS_SEEK_SET);
+        CHECK(vfs_write(f[i & 1], io, BS) == BS, "write %llu", (unsigned long long)i);
+    }
+    vfs_close(f[0]);
+    vfs_seek(f[1], 77 * BS, VFS_SEEK_SET);
+    CHECK(vfs_read(f[1], io, BS) == BS && io[9] == pattern(1, 77 * BS + 9), "read through the other handle");
+    vfs_close(f[1]);
+    remount();
+    HOLDS("/a/f", 1, N * BS, "after a restart");
+    SOUND("any order");
+}
+
+/* A directory in more than 12 pieces */
+static void t_scattered_dir(void) {
+    make_volume(1000, 400);
+    scatter();
+    remount();
+    char p[256] = "/a/";
+    memset(p + 3, 'n', 240);
+    uint64_t before = used();
+    for (int i = 0; i < 330; i++) {
+        p[3] = (char)('A' + i % 26); p[4] = (char)('A' + i / 26);
+        CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "name %d", i);
+    }
+    CHECK(ino(2)->extent_tree && ino(2)->blocks > 20, "test: the directory is in %llu pieces", (unsigned long long)ino(2)->blocks);
+    remount();
+    SOUND("large directory");
+    for (int i = 0; i < 330; i++) {
+        p[3] = (char)('A' + i % 26); p[4] = (char)('A' + i / 26);
+        CHECK(path_exists(p) && vfs_unlink(p) == VFS_OK, "find and delete name %d", i);
+    }
+    CHECK(vfs_rename("/a", "/b/a") == VFS_OK && vfs_unlink("/b/a") == VFS_OK, "move and delete the directory");
+    CHECK(used() == before - 1, "blocks lost");
+}
+
+/* A chain as long as the driver allows: usable, and refused one piece further */
+static void t_longest_chain(void) {
+    for (int extra = 0; extra < 2; extra++) {
+        make_volume(1000, 64);
+        remount();
+        STORE("/a/f", 1, BS);
+        uint64_t n = inode_of("/a/f"), data = ino(n)->extents[0].start_block, at = 500;
+        uint32_t lb = 0;
+        for (int i = 0; i < 12; i++) ino(n)->extents[i] = (nxfs_extent_t){ data, 1, 2 * lb++ };
+        ino(n)->extent_tree = at;
+        for (int i = 0; i < 128 + extra; i++, at++) {
+            nxfs_chain_block_t *c = (nxfs_chain_block_t *)(disk + at * BS);
+            c->magic = NXFS_CHAIN_MAGIC;
+            c->count = NXFS_CHAIN_EXTENTS;
+            for (int k = 0; k < NXFS_CHAIN_EXTENTS; k++) c->extents[k] = (nxfs_extent_t){ data, 1, 2 * lb++ };
+            c->next = i == 127 + extra ? 0 : at + 1;
+            c->checksum = crc((uint8_t *)c + 4, BS - 4);
+            set_bit(sb()->block_bitmap_block, at);
+        }
+        ino(n)->blocks = lb;
+        ino(n)->size = (2ull * lb + 10) * BS;
+        remount();
+        vfs_file_t *f = vfs_open("/a/f", VFS_O_RDWR);
+        CHECK((f == NULL) == extra, "%d chain blocks: %s", 128 + extra, f ? "opened" : "refused");
+        if (!f) return;
+        vfs_seek(f, (int64_t)(2ull * (lb - 1) * BS), VFS_SEEK_SET);
+        CHECK(vfs_read(f, io, BS) == BS && io[9] == pattern(1, 9), "the last piece");
+        uint64_t before = used();
+        vfs_seek(f, (int64_t)((2ull * lb + 5) * BS), VFS_SEEK_SET);
+        CHECK(vfs_write(f, io, BS) == VFS_ERR_FBIG && used() == before, "one piece too many");
+        vfs_close(f);
+    }
+}
+
+/* A chain that is damaged: the file cannot be opened, the rest can be used */
+static void t_damaged_chain(void) {
+    uint8_t *image = prepare(PIECES);
+    uint64_t n = inode_of("/b/f"), at = ino(n)->extent_tree;
+    for (int kind = 0; kind < 8; kind++) {
+        memcpy(disk, image, disk_blocks * BS);
+        nxfs_chain_block_t *c = (nxfs_chain_block_t *)(disk + at * BS);
+        if (kind == 0) c->next = at;                            /* a loop */
+        if (kind == 1) c->count = 0;
+        if (kind == 2) c->count = 256;
+        if (kind == 3) c->magic++;
+        if (kind == 4) c->extents[3].start_block = 1;           /* the bitmap */
+        if (kind == 5) c->next = disk_blocks;
+        if (kind == 6) c->extents[2].block_count = 0;
+        c->checksum = crc((uint8_t *)c + 4, BS - 4) ^ (kind == 7);
+        remount();
+        CHECK(vfs_open("/b/f", VFS_O_RDWR) == NULL, "damage %d was not noticed", kind);
+        CHECK(vfs_unlink("/b/f") != VFS_OK, "damage %d: deleted", kind);
+        HOLDS("/a/keep", 3, KEEP, "the other file");
+        CHECK(put("/a/new", 4, 0, 5 * BS) == 5 * BS, "damage %d: a new file", kind);
+        uint32_t got;
+        vfs_dirent_t e[8];
+        CHECK(vfs_readdir("/b", e, 8, &got) == VFS_OK && got == 3, "damage %d: listing", kind);
+    }
+}
+
+/* Shortening on a full disk: possible whenever the rest fits the inode */
+static void t_shorten_full(void) {
+    make_volume(400, 64);
+    scatter();
+    remount();
+    int64_t r = put("/a/f", 1, 0, 400 * BS);
+    CHECK(r > 100 * BS && r % BS == 0 && clear_bits() <= 1, "%lld bytes, %llu blocks left", (long long)r, (unsigned long long)clear_bits());
+    HOLDS("/a/f", 1, (uint64_t)r, "a full disk");
+    SOUND("a full disk");
+    while (clear_bits()) for (uint64_t b = 0; b < 400; b++) set_bit(sb()->block_bitmap_block, b);
+    int rc = resize("/a/f", 60 * BS);
+    CHECK(rc == VFS_ERR_NO_SPACE, "shortening without a block for the new chain gave %d", rc);
+    HOLDS("/a/f", 1, (uint64_t)r, "after the refusal");
+    CHECK(resize("/a/f", 12 * BS) == VFS_OK, "shorten to 12 pieces");
+    HOLDS("/a/f", 1, 12 * BS, "shortened");
+    CHECK(clear_bits() == (uint64_t)r / BS - 12 + ((uint64_t)r / BS - 13) / 252 + 1, "blocks lost");
+    SOUND("shortened");
+}
+
+/* A move that was cut off, on a read-only mount: nothing is written, the file
+ * can be read; the next normal mount ends the move */
+static void t_read_only_move(void) {
+    uint8_t *image = prepare(A_FILE);
+    uint32_t n;
+    int seen = 0;
+    wr_t *log = record(op_move, &n);
+    for (uint32_t k = 0; k <= n; k++) {
+        cut_at(image, log, k, -1);
+        unplugged = 1;
+        vfs_unmount("/");
+        unplugged = 0;
+        CHECK(vfs_mount("/", &dev, "nxfs", NXFS_MOUNT_RDONLY) == VFS_OK, "mount read-only");
+        writes_done = 0;
+        CHECK(!*look("/b/f", 2, 3 * BS) || !*look("/a/d/m", 2, 3 * BS), "the file is gone");
+        CHECK(vfs_unlink("/b/f") != VFS_OK && vfs_rename("/a/d/m", "/a/x") != VFS_OK, "a change was accepted");
+        vfs_sync_all(NULL);
+        CHECK(writes_done == 0, "the disk was written");
+        sound();
+        seen += twins;
+        remount();
+        SOUND("ended");
+        CHECK(twins == 0 && sb()->move.inode == 0, "the move was not ended");
+    }
+    CHECK(seen > 0, "test: there never were two names");
+}
+
+/* A note that is damaged, or leads nowhere */
+static void t_damaged_note(void) {
+    uint8_t *image = prepare(A_FILE);
+    nxfs_move_t *m = &sb()->move;
+    uint64_t f = inode_of("/b/f");
+    const nxfs_move_t bad[] = { { f, 3, 99999, 0, 0 }, { 99999, 3, 2, 0, 0 }, { f, 0, 2, 0, 0 }, { 0, 3, 2, 0, 0 }, { f, 3, 2, 0, 0 } };
+    for (int i = 0; i < 5; i++) {
+        memcpy(disk, image, disk_blocks * BS);
+        *m = bad[i];
+        m->checksum = crc((uint8_t *)m, 24) ^ (i == 4);
+        CHECK(mount_now() != VFS_OK, "bad note %d was accepted", i);
+    }
+    /* Inodes that are no directories: the volume can be read, names stay */
+    memcpy(disk, image, disk_blocks * BS);
+    *m = (nxfs_move_t){ f, f, 2, 0, 0 };
+    m->checksum = crc((uint8_t *)m, 24);
+    remount();
+    HOLDS("/b/f", 2, 3 * BS, "with a note that cannot be ended");
+    CHECK(vfs_unlink("/b/f") != VFS_OK && vfs_create("/b/x", VFS_FILE, 0644) != VFS_OK, "a name was changed");
+    /* A file that is in neither directory: deleted since */
+    memcpy(disk, image, disk_blocks * BS);
+    *m = (nxfs_move_t){ f, 1, 2, 0, 0 };
+    m->checksum = crc((uint8_t *)m, 24);
+    remount();
+    CHECK(m->inode == 0, "the note is still there");
+    HOLDS("/b/f", 2, 3 * BS, "a stale note");
+    SOUND("a stale note");
 }
 
 static void t_move_dir(void) {
@@ -1058,26 +1431,48 @@ static int everything(void) {
     return bad;
 }
 
+/* The same for a file in many pieces, on scattered space */
+static int everything_scattered(void) {
+    int bad = 0;
+    bad += put("/a/f", 1, 0, 40 * BS) != 40 * BS;
+    vfs_file_t *f = vfs_open("/a/f", VFS_O_RDONLY);
+    bad += put("/a/f", 1, 40 * BS, 13 * BS) != 13 * BS;
+    bad += !f || vfs_read(f, io, 53 * BS) <= 0;
+    if (f) vfs_close(f);
+    bad += resize("/a/f", 30 * BS) != VFS_OK;
+    bad += vfs_rename("/a/f", "/b/f") != VFS_OK;
+    bad += resize("/b/f", 3 * BS) != VFS_OK;
+    bad += put("/b/f", 1, 3 * BS, 20 * BS) != 20 * BS;
+    bad += vfs_unlink("/b/f") != VFS_OK;
+    return bad;
+}
+
 /* No call keeps memory */
 static void t_memory(void) {
     volume();
     int64_t before = live;
     for (int i = 0; i < 3; i++) CHECK(everything() == 0, "round %d", i);
     CHECK(live == before, "%lld blocks of memory lost", (long long)(live - before));
+    if (version < 2) return;
+    scatter();
+    for (int i = 0; i < 3; i++) CHECK(everything_scattered() == 0, "scattered, round %d", i);
+    CHECK(live == before, "%lld blocks of memory lost by scattered files", (long long)(live - before));
 }
 
 /* Each allocation fails in turn: the volume stays sound and no memory is lost */
-static void t_no_memory(void) {
+static void no_memory(int (*run)(void), int scattered) {
     volume();
+    if (scattered) scatter();
     int64_t start = allocs;
-    CHECK(everything() == 0, "test: a call failed");
+    CHECK(run() == 0, "test: a call failed");
     int64_t total = allocs - start;
     for (int64_t k = 1; k <= total; k++) {
         free(disk);
         volume();
+        if (scattered) scatter();
         int64_t before = live;
         fail_alloc_at = allocs + k;
-        everything();
+        run();
         fail_alloc_at = 0;
         CHECK(live == before, "allocation %lld failed: %lld blocks of memory lost", (long long)k, (long long)(live - before));
         remount();
@@ -1085,6 +1480,8 @@ static void t_no_memory(void) {
         CHECK(!*w, "allocation %lld of %lld failed: %s", (long long)k, (long long)total, w);
     }
 }
+static void t_no_memory(void) { no_memory(everything, 0); }
+static void t_no_memory_scattered(void) { no_memory(everything_scattered, 1); }
 
 /* A clean unmount leaves the right counts on the disk, and reports a failure */
 static void t_unmount(void) {
@@ -1132,9 +1529,10 @@ static void t_random_work(void) {
     static int in_b[FILES];
     char path[FILES][300];
     int full = 0, pieces = 0;
-    for (int seed = 1; seed <= 6; seed++) {
+    for (int seed = 1; seed <= 9; seed++) {
         rng_state = (uint32_t)seed * 7919;
-        make_volume(seed % 2 ? 90 : 700, 40);
+        make_volume(seed % 2 ? 90 : seed == 8 ? 340 : 700, 40);
+        if (seed > 6) scatter();
         remount();
         uint64_t empty = clear_bits();
         for (int i = 0; i < FILES; i++) {
@@ -1158,6 +1556,7 @@ static void t_random_work(void) {
                 int64_t r = put(path[i], step, at, n);
                 if (r == VFS_ERR_NO_SPACE) full++;
                 if (r == VFS_ERR_FBIG) pieces++;
+                CHECK(version < 2 || r != VFS_ERR_FBIG, "seed %d step %d: too many pieces", seed, step);
                 CHECK(r > 0 || r == VFS_ERR_NO_SPACE || r == VFS_ERR_FBIG, "seed %d step %d: write gave %lld", seed, step, (long long)r);
                 if (size[i] < 0 && path_exists(path[i])) size[i] = 0;
                 if (r > 0) {
@@ -1169,7 +1568,9 @@ static void t_random_work(void) {
                 CHECK(!path_exists(path[i]), "seed %d step %d: a deleted file is back", seed, step);
             } else if (what < 70) {
                 int64_t to = rnd(4) ? rnd((uint32_t)size[i] + 1) : rnd(FMAX);
-                CHECK(resize(path[i], (uint64_t)to) == VFS_OK, "seed %d step %d: resize", seed, step);
+                int rc = resize(path[i], (uint64_t)to);
+                if (rc == VFS_ERR_NO_SPACE && seed > 6 && free_now() < 3) continue;     /* no block for the chain */
+                CHECK(rc == VFS_OK, "seed %d step %d: resize gave %d", seed, step, rc);
                 if (to > size[i]) memset(want[i] + size[i], 0, (size_t)(to - size[i]));
                 size[i] = to;
             } else if (what < 82) {
@@ -1194,6 +1595,9 @@ static void t_random_work(void) {
             }
         }
         remount();
+        holes_ok = 1;
+        SOUND("random work");
+        CHECK(twins == 0, "two names");
         CHECK(free_now() == clear_bits(), "free count");
         for (int i = 0; i < FILES; i++) {
             char name[256];
@@ -1209,7 +1613,9 @@ static void t_random_work(void) {
             vfs_close(f);
             CHECK(vfs_unlink(path[i]) == VFS_OK, "seed %d: delete file %d", seed, i);
         }
-        uint64_t dirs = ino(2)->blocks + ino(3)->blocks - 2;    /* a and b keep the blocks they grew by */
+        pieces_t a, b;                                          /* a and b keep the blocks they grew by */
+        CHECK(!*pieces_of(2, 0, &a) && !*pieces_of(3, 0, &b), "directories");
+        uint64_t dirs = ino(2)->blocks + ino(3)->blocks - 2 + a.chain + b.chain;
         CHECK(clear_bits() + dirs == empty, "seed %d: %lld blocks lost", seed, (long long)(empty - dirs - clear_bits()));
         free(disk);
     }
@@ -1231,6 +1637,10 @@ static void t_damaged_disk(void) {
         p[5] = (char)('A' + i);
         CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "name %d", i);
     }
+    scatter();
+    STORE("/a/s", 5, 30 * BS);
+    uint64_t chain = ino(inode_of("/a/s"))->extent_tree;
+    CHECK(chain, "test: no chain");
     uint8_t *image = malloc(disk_blocks * BS);
     memcpy(image, disk, disk_blocks * BS);
     uint64_t full = ino(inode_of("/b/d"))->extents[0].start_block;
@@ -1250,6 +1660,17 @@ static void t_damaged_disk(void) {
             while (skip-- && (len = disk[full * BS + at + 8] + 256u * disk[full * BS + at + 9]) && at + len < BS) at += len;
             disk[full * BS + at + 8 + rnd(3)] = (uint8_t)rnd(256);
         }
+        if (rnd(2)) {
+            nxfs_chain_block_t *c = (nxfs_chain_block_t *)(disk + chain * BS);
+            disk[chain * BS + 4 + rnd(rnd(2) ? 12 : 420)] = (uint8_t)rnd(256);
+            if (rnd(4) == 0) c->next = rnd(200);
+            if (rnd(8)) c->checksum = crc((uint8_t *)c + 4, BS - 4);
+        }
+        if (rnd(3) == 0) {
+            nxfs_move_t *m = &sb()->move;
+            *m = (nxfs_move_t){ rnd(16), rnd(12), rnd(12), 0, 0 };
+            if (rnd(8)) m->checksum = crc((uint8_t *)m, 24);
+        }
         if (rnd(4)) sb()->checksum = crc(disk, SB_SUMMED);      /* get past the checksum */
         if (mount_now() != VFS_OK) continue;
         mounted++;
@@ -1268,12 +1689,110 @@ static void t_damaged_disk(void) {
             p[6 + rnd(190)] = 'x';
             vfs_create(p, VFS_FILE, 0644);
         }
+        look("/a/s", 5, 30 * BS);
+        put("/a/s", 5, 30 * BS, 14 * BS);
+        resize("/a/s", rnd(44) * BS);
+        vfs_unlink("/a/s");
         vfs_unlink("/a/f");
         vfs_unlink("/b/d/h");
         vfs_unlink("/b/d");
     }
     CHECK(mounted > 1000, "test: only %llu damaged volumes were mounted", (unsigned long long)mounted);
 }
+
+/* ============ Cases: version 1 ============ */
+
+/* The same when the first of two chain blocks still fits: it is given back */
+static void t_shorten_full_two(void) {
+    make_volume(1400, 64);
+    scatter();
+    remount();
+    enum { N = 600 };
+    for (uint64_t i = 0; i < N; i++) {                          /* every chain block has pieces from all over */
+        uint64_t at = i * 211 % N;
+        CHECK(put("/a/f", 1, at * BS, BS) == BS, "write %llu", (unsigned long long)i);
+    }
+    HOLDS("/a/f", 1, N * BS, "written");
+    for (uint64_t b = 0; b < 1400 && clear_bits() > 1; b++) set_bit(sb()->block_bitmap_block, b);
+    remount();
+    uint64_t before = used();
+    CHECK(resize("/a/f", (N - 9) * BS) == VFS_ERR_NO_SPACE, "shortened with one free block");
+    CHECK(used() == before && free_now() == 1, "blocks lost");
+    HOLDS("/a/f", 1, N * BS, "after the refusal");
+    SOUND("after the refusal");
+}
+
+/* A rename whose new name goes to an earlier block than the old one */
+static void t_rename_back(void) {
+    volume();
+    char p[256] = "/b/", q[256] = "/b/";
+    memset(p + 3, 'n', 240);
+    memset(q + 3, 'q', 250);
+    for (int i = 0; i < 32; i++) {
+        p[3] = (char)('A' + i);
+        CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "name %d", i);
+    }
+    p[3] = 'C'; CHECK(vfs_unlink(p) == VFS_OK, "delete");
+    p[3] = 'D'; CHECK(vfs_unlink(p) == VFS_OK, "delete");       /* room in the first block */
+    p[3] = 'A' + 20;
+    uint64_t n = inode_of(p);
+    CHECK(vfs_rename(p, q) == VFS_OK, "rename");
+    CHECK(!path_exists(p) && inode_of(q) == n, "the wrong name was removed");
+    SOUND("renamed");
+    CHECK(twins == 0 && sb()->move.inode == 0, "two names");
+}
+
+/* A root directory in many pieces; mounting keeps no more memory for it */
+static void t_scattered_root(void) {
+    make_volume(1000, 400);
+    remount();
+    int64_t before = live;
+    remount();
+    int64_t kept = live - before;                               /* the old root node, see nxfs_unmount */
+    scatter();
+    char p[256] = "/";
+    memset(p + 1, 'n', 240);
+    for (int i = 0; i < 230; i++) {
+        p[1] = (char)('A' + i % 26); p[2] = (char)('A' + i / 26);
+        CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "name %d", i);
+    }
+    CHECK(ino(1)->extent_tree, "test: the root is not in many pieces");
+    remount();
+    SOUND("root directory");
+    CHECK(path_exists(p), "the last name");
+    before = live;
+    remount();
+    CHECK(live - before == kept, "%lld blocks of memory lost by mounting", (long long)(live - before - kept));
+}
+
+/* A directory that cannot be read stays where it is, and holds up nothing else */
+static void t_move_unreadable_dir(void) {
+    prepare(A_DIR);
+    bad_block = ino(inode_of("/b/e"))->extents[0].start_block;
+    CHECK(vfs_rename("/b/e", "/a/d/e") != VFS_OK, "moved");
+    CHECK(path_exists("/b/e") && !path_exists("/a/d/e"), "names");
+    CHECK(vfs_create("/b/z", VFS_FILE, 0644) == VFS_OK, "a new file");
+    bad_block = 0;
+    remount();
+    CHECK(!*look("/b/e/x", 2, 3 * BS), "its file");
+    SOUND("after the refusal");
+}
+
+/* Version 1 volumes work as before and stay version 1 */
+static void t_version_1(void) {
+    version = 1;
+    t_file(); t_move(); t_move_dir(); t_rename(); t_delete(); t_full_disk(); t_memory(); t_resize();
+    CHECK(sb()->version == 1, "the version changed");
+    prepare(A_FILE);
+    uint32_t n;
+    wr_t *log = record(op_move, &n);
+    CHECK(vfs_create("/b/z", VFS_FILE, 0644) == VFS_OK, "create");
+    for (uint32_t k = 0; k < n; k++)
+        for (int i = 240; i < BS && log[k].block == 0; i++) CHECK(log[k].data[i] == 0, "byte %d of the superblock was written", i);
+    for (int i = 240; i < BS; i++) CHECK(disk[i] == 0, "byte %d of the superblock was written", i);
+}
+static void t_version_1_err_move(void) { version = 1; unplug = 0; write_errors_v1 = 1; write_errors(op_move, 1); }
+static void t_version_1_random(void) { version = 1; t_random_work(); }
 
 /* ============ Cases: encryption ============ */
 
@@ -1346,8 +1865,7 @@ static const case_t cases[] = {
     { T(cut_append), NULL },
     { T(cut_shorten), NULL },
     { T(cut_delete), NULL },
-    { T(cut_move),
-      "a move between directories is two writes, and the format has no mark to end it at the next mount" },
+    { T(cut_move), NULL },
     { T(cut_mkdir), NULL },
     { T(cache_write), NULL },
     { T(cache_append), NULL },
@@ -1371,6 +1889,43 @@ static const case_t cases[] = {
     { T(attributes), NULL },
     { T(memory), NULL },
     { T(no_memory), NULL },
+    { T(err_move_dir), NULL },
+    { T(err_rename_far), NULL },
+    { T(err_more), NULL },
+    { T(err_fewer), NULL },
+    { T(err_few), NULL },
+    { T(err_none), NULL },
+    { T(err_delete_pieces), NULL },
+    { T(cut_move_dir), NULL },
+    { T(cut_rename_far), NULL },
+    { T(cache_move), NULL },
+    { T(cache_move_dir), NULL },
+    { T(cache_rename_far), NULL },
+    { T(cut_more), NULL },
+    { T(cut_fewer), NULL },
+    { T(cut_few), NULL },
+    { T(cut_none), NULL },
+    { T(cut_delete_pieces), NULL },
+    { T(cache_more), NULL },
+    { T(cache_fewer), NULL },
+    { T(cache_few), NULL },
+    { T(cache_delete_pieces), NULL },
+    { T(scattered), NULL },
+    { T(scattered_order), NULL },
+    { T(scattered_dir), NULL },
+    { T(longest_chain), NULL },
+    { T(damaged_chain), NULL },
+    { T(shorten_full), NULL },
+    { T(version_1), NULL },
+    { T(version_1_err_move), NULL },
+    { T(version_1_random), NULL },
+    { T(read_only_move), NULL },
+    { T(damaged_note), NULL },
+    { T(no_memory_scattered), NULL },
+    { T(shorten_full_two), NULL },
+    { T(rename_back), NULL },
+    { T(scattered_root), NULL },
+    { T(move_unreadable_dir), NULL },
     { T(unmount), NULL },
     { T(read_only), NULL },
     { T(random_work), NULL },
