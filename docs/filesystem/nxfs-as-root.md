@@ -44,3 +44,46 @@ to change only while no disk holds two such names.
 - Host tests: `fs_parity_test`, `nxfs_tool_test`, and the install, removal and Store list
   tests with the power cut after every block write (`*_nxfs_test`).
 
+## Results, 2026-12-24
+
+QEMU with KVM, an 800 MiB disk, format 2, one machine at a time. The `normal`
+profile ran with 2 GB instead of 4.
+
+| | NXFS at `/` | FAT |
+|---|---|---|
+| Start to the desktop | 12 s | 12 s |
+| Every test program, 1 CPU / 1 GB and 2 CPUs / 2 GB | pass, volume clean | pass |
+| Notes log, browser, Rescue, installing on another disk, Settings, Setup, power, Store, uninstall | pass | pass |
+| Boot menu without a password | RESULT_BM_NXFS | RESULT_BM_FAT |
+| Erase and Start Over | RESULT_ERASE_NXFS | pass |
+| App update with the power cut | pass at the three points that exist | pass at all five |
+| Power cuts during file work, on one disk | RESULT_CUTS | 15: no saved file lost or damaged, 531 clusters (265 KB) lost |
+| Write 8 MB, 4 KB calls / 64 KB calls | 1.3 s / 0.3 s | 8.2 s / 6.2 s |
+| Read 8 MB | 0.08 s | 1.0 s |
+| Copy 24 MB | 2.8 s | 55.8 s |
+| Write 200 small files / delete them | 1.0 s / 0.6 s | 1.2 s / 0.8 s |
+| Pointer behind during the copy, at worst | 0.03 s | 6.6 s (ops #764) |
+
+Killing QEMU stops the disk between two writes. A drive that loses or reorders what
+was in its cache is simulated on the build machine only (`nxfs_test`, `*_nxfs_test`).
+
+## Not good enough yet
+
+- **Not tested on a real disk.** Everything above is QEMU and a disk in memory.
+- **Lost space is never collected**, a few KB per cut. It also keeps old file
+  contents that Erase and Start Over cannot reach (ops #769, seen on a cut disk; FAT's
+  lost clusters are the same).
+- **Files per volume.** 65,536 at most, whatever the size, until PR #164 is merged. A
+  disk keeps the limit it was made with (ops #766).
+- **No repair.** There are checksums for the superblock, the move note and the chain
+  blocks, not for files, folders or the file table. `tools/nxfs check` finds damaged
+  structures on the build machine; NeolyxOS has no such tool, and wrong bytes in a file
+  are not noticed.
+- **No file times**, so nothing can be sorted by date or synchronised. FAT has none
+  here either.
+- **Letter case** is not decided (above).
+
+**Is it ready to hold people's files?** Good enough for the public beta when people are
+told to keep a copy elsewhere, once #164 is merged and it has run on real disks. Not
+yet as the only place for files somebody cannot lose: for that it also needs a repair
+tool, collected lost space and more power cuts on real drives.
