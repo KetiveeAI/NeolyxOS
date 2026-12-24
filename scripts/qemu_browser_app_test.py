@@ -166,7 +166,7 @@ def boot_menu(vm, out, check):
         return
     vm.cmd("screendump " + os.path.join(out, "menu.ppm"), 0.3)
     pick(vm, 3)
-    for key in ("down", "down", "ret"):
+    for key in ("down", "down", "down", "ret"):    # Messages, Install, Firmware, Help
         vm.key(key, 0.2)
     check(b"[MENU] Options" in vm.text() and b"[MENU] Help" in vm.text(), "it follows every arrow key")
     vm.key("esc", 0.3)
