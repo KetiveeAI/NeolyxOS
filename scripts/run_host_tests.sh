@@ -215,6 +215,17 @@ run_test app_remove_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -
     desktop/lib/nxpolicy.c kernel/src/fs/fat.c kernel/src/fs/vfs.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c \
     sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c \
     lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
+# The three above on NXFS, where an installed system keeps its apps
+NXFS_CUT="-std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -DPOWERCUT_NXFS -idirafter kernel/include -Idesktop/include
+    -Isdk/nxpkg -Ilib/nxcrypto/include kernel/src/fs/nxfs.c kernel/src/fs/vfs.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c
+    sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c
+    lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c"
+# shellcheck disable=SC2086
+run_test store_powercut_nxfs_test -- $NXFS_CUT tests/host/store_powercut_test.c sdk/nxpkg/nxstore.c sdk/nxpkg/nxcatalogue.c
+# shellcheck disable=SC2086
+run_test install_powercut_nxfs_test -- $NXFS_CUT tests/host/install_powercut_test.c
+# shellcheck disable=SC2086
+run_test app_remove_nxfs_test -- $NXFS_CUT tests/host/app_remove_test.c desktop/shell/app_remove.c desktop/lib/nxpolicy.c
 run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
 run_test nxaccount_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include -Ilib/nxcrypto/include \

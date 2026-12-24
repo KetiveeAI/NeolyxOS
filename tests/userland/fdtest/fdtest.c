@@ -579,12 +579,15 @@ static void test_ftruncate(void) {
     check(r == -EBADF, "ftruncate: negative fd refused", r);
     fd = open_path(TMP_FILE, O_WRONLY);
     r = sc2(SYS_FTRUNCATE, fd, (int64_t)0x100000000LL);
-    check(r == -EFBIG && fd_size(fd) == 6, "ftruncate: above 4 GB on FAT32 is -EFBIG", r);
-    r = sc2(SYS_FTRUNCATE, fd, -1);
-    check((r == -EFBIG || r == -EINVAL) && fd_size(fd) == 6, "ftruncate: huge length refused", r);
+    /* FAT32 has no larger files. NXFS has, but no test disk has the room */
     statfs_t s;
     s.size = sizeof(s);
-    if (sc2(SYS_STATFS, (int64_t)"/tmp", (int64_t)&s) == 0) {
+    int64_t r2 = sc2(SYS_STATFS, (int64_t)"/tmp", (int64_t)&s);
+    int64_t want = r2 == 0 && streq(s.fs_type, "nxfs") ? -ENOSPC : -EFBIG;
+    check(r == want && fd_size(fd) == 6, "ftruncate: 4 GB is -EFBIG on FAT32, -ENOSPC on NXFS", r);
+    r = sc2(SYS_FTRUNCATE, fd, -1);
+    check((r == -EFBIG || r == -EINVAL) && fd_size(fd) == 6, "ftruncate: huge length refused", r);
+    if (r2 == 0) {
         uint64_t more = (s.free_blocks + 10) * s.block_size;
         if (more < 0xFFFFFFFFull) {
             r = sc2(SYS_FTRUNCATE, fd, (int64_t)more);
@@ -603,7 +606,7 @@ static void test_statfs(void) {
     int64_t r = sc2(SYS_STATFS, (int64_t)"/tmp", (int64_t)&s);
     check(r == 0 && s.size == 112 && s.version == 1, "statfs: filled", r);
     if (r != 0) return;
-    check(streq(s.fs_type, "fat32") && streq(s.mount_path, "/"), "statfs: fat32 mounted at /", 0);
+    check((streq(s.fs_type, "fat32") || streq(s.fs_type, "nxfs")) && streq(s.mount_path, "/"), "statfs: fat32 or nxfs mounted at /", 0);
     check(s.block_size >= 512 && s.total_blocks > 0 && s.free_blocks <= s.total_blocks && !(s.flags & STATFS_READONLY),
           "statfs: sizes", (int64_t)s.free_blocks);
 

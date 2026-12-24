@@ -22,6 +22,8 @@
  * The recovery itself is cut at every write too, and disk errors (a write
  * or a flush that fails) are injected at every step.
  *
+ * Built with POWERCUT_NXFS the same runs on NXFS (powercut_disk.h).
+ *
  * Copyright (c) 2025-2026 KetiveeAI
  */
 
@@ -270,8 +272,8 @@ static void run_cuts(const char *what, int updating, int reordered) {
 int main(int argc, char **argv) {
     verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
     arena = malloc(ARENA_SIZE);
-    disk = calloc(SECTORS_MAX, 512);
-    saved = calloc(SECTORS_MAX, 512);
+    disk = calloc(SECTORS_MAX, UNIT);
+    saved = calloc(SECTORS_MAX, UNIT);
     is_dirty = calloc(SECTORS_MAX, 1);
     main_log.w = malloc(sizeof(wr_t) * LOG_MAX);
     rec_log.w = malloc(sizeof(wr_t) * LOG_MAX);
@@ -281,8 +283,8 @@ int main(int argc, char **argv) {
     }
     make_version(&old_v, "1.0.0", 0x11);
     make_version(&new_v, "2.0.0", 0x22);
-    static const uint32_t sizes[2] = { 1, 4 };
-    for (int i = 0; i < 2; i++) {
+    static const uint32_t sizes[] = CLUSTER_SIZES;
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
         spc = sizes[i];
         for (int reordered = 0; reordered < 2; reordered++) {
             run_cuts("first install", 0, reordered);

@@ -189,8 +189,8 @@ int main(int argc, char **argv) {
     (void)argv;
     verbose = argc > 1;
     arena = malloc(ARENA_SIZE);
-    disk = calloc(SECTORS_MAX, 512);
-    saved = calloc(SECTORS_MAX, 512);
+    disk = calloc(SECTORS_MAX, UNIT);
+    saved = calloc(SECTORS_MAX, UNIT);
     is_dirty = calloc(SECTORS_MAX, 1);
     nx_disk = calloc(NX_BLOCKS, NXFS_BLOCK_SIZE);
     if (!arena || !disk || !saved || !is_dirty || !nx_disk) { printf("RESULT: FAIL (no memory)\n"); return 1; }
