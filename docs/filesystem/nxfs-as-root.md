@@ -47,8 +47,10 @@ to change only while no disk holds two such names.
 ## Results, 2026-12-24
 
 QEMU with KVM, an 800 MiB disk, format 2, one machine at a time. The `normal`
-profile ran with 2 GB instead of 4. All of it was measured before volumes could hold
-more than 65,536 files (#164); RECHECK
+profile ran with 2 GB instead of 4. The table was measured before #164 (more files per
+volume). With it, `regression.sh --fs nxfs --profiles low`, 8 more power cuts and Erase
+and Start Over on FAT pass; the 2 CPU profile, the Store scripts and the times were not
+repeated.
 
 | | NXFS at `/` | FAT |
 |---|---|---|
@@ -72,8 +74,8 @@ was in its cache is simulated on the build machine only (`nxfs_test`, `*_nxfs_te
 
 - **Not tested on a real disk.** Everything above is QEMU and a disk in memory.
 - **Lost space is never collected**, a few KB per cut. It also keeps old file
-  contents that Erase and Start Over cannot reach (ops #769, seen on a cut disk; FAT's
-  lost clusters are the same).
+  contents that Erase and Start Over does not overwrite (ops #769; FAT loses clusters
+  in the same way). PR #166 changes this and is not part of these results.
 - **No repair.** There are checksums for the superblock, the move note and the chain
   blocks, not for files, folders or the file table. `tools/nxfs check` finds damaged
   structures on the build machine; NeolyxOS has no such tool, and wrong bytes in a file
