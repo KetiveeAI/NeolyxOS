@@ -51,6 +51,9 @@ if [ ! -f bin/neolyx-desktop ]; then
     exit 1
 fi
 echo "      Desktop built: bin/neolyx-desktop"
+# shellcheck source=scripts/lib/no_test_desktop.sh
+. ../scripts/lib/no_test_desktop.sh
+refuse_test_desktop bin/neolyx-desktop || exit 1
 
 # Step 2: Verify entry point
 echo "[2/5] Verifying ELF entry point..."
