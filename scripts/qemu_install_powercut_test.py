@@ -54,6 +54,7 @@ READY = b"[DESKTOP] Initial render complete"
 APP, STAGING, PREVIOUS = "CutTest.app", ".staging-CutTest.app", ".previous-CutTest.app"
 POINTS = {"staging": 1, "moving-old": 1, "between": 1, "moving-new": 1, "cleanup": 2}
 STAGING_WRITES = 200        # disk writes a second while files are staged
+STAGING_WRITES_NXFS = 20    # which needs far fewer for the same files
 # Screen positions at 1280x800: "Install" of the only package in the
 # Installer's window, and "Install" in the desktop's dialog.
 INSTALLER_BUTTON, DIALOG_BUTTON = (370, 187), (568, 433)
@@ -314,7 +315,7 @@ class Vm:
             return "no confirm dialog"
         time.sleep(1.5)
         # At full speed the whole install is over before the first look
-        self.write_limit(STAGING_WRITES)
+        self.write_limit(STAGING_WRITES_NXFS if partitioned(self.image) else STAGING_WRITES)
         self.click(*DIALOG_BUTTON)
         if not self.wait(b"confirmed by the user", 15):
             return "the dialog's Install button was not hit"

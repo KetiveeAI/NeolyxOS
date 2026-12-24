@@ -113,7 +113,8 @@ def geometry(disk):
 
 def nxfs(tool, disk, what, path):
     first, count = geometry(disk)
-    r = subprocess.run([tool, what, disk, str(first), str(count), path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    where = [tool, "-o", str(first * 512), "-s", str(count * 512)]
+    r = subprocess.run(where + (["get", disk, path, "-"] if what == "cat" else [what, disk] + ([path] if path else [])), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return r.returncode, r.stdout
 
 
@@ -127,6 +128,8 @@ def check_disk(tool, disk, work):
     check(all(f in files for f in ("BOOTX64.EFI", "KERNEL.BIN", "DESKTOP.ELF")) and "BOOTX64.NEW" not in files,
           "it holds the loader, the kernel and the desktop")
     os.remove(esp)
+    rc, said = nxfs(tool, disk, "check", None)
+    check(rc == 0, "tools/nxfs finds no damage and no lost space on the system partition")
     rc, apps = nxfs(tool, disk, "ls", "/apps")
     check(rc == 0 and b"Notes" in apps, "the system partition holds the apps")
     rc, users = nxfs(tool, disk, "ls", "/Users")
@@ -341,9 +344,8 @@ def main():
     # Not below /tmp, which may be memory
     disks = tempfile.mkdtemp(prefix="disk-", dir=out)
     try:
-        tool = os.path.join(disks, "nxfs_image")
-        q.run("gcc", "-std=gnu11", "-O2", "-w", "-idirafter", "kernel/include", "tools/nxfs_image/nxfs_image.c",
-              "kernel/src/fs/nxfs.c", "kernel/src/fs/vfs.c", "-o", tool, cwd=q.ROOT)
+        tool = os.path.join(q.ROOT, "tools/nxfs/build/nxfs")
+        q.run("make", "-s", "-C", os.path.join(q.ROOT, "tools/nxfs"))
         image = b.make_image(a.image, disks, "install-disk.img", False)
         disk = os.path.join(disks, "new.img")
         with open(disk, "wb") as f:

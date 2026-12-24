@@ -80,6 +80,10 @@ def volume_state(image, out):
         return not line.startswith(("RESULT: CLEAN", "RESULT: LOST SPACE")), \
             line[8:] + "".join(", " + l.split(" are ")[0][6:] for l in said.splitlines() if l.startswith("LOST: "))
     bad = [w for w in ("share clusters", "Bad", "bad cluster", "Truncat", "does point to", "Start cluster", "Contains a free") if w in said]
+    # "cluster chain length is > N": clusters added before the size was written,
+    # so only space is lost; a chain shorter than its file has no ">"
+    if "Truncat" in bad and not re.search(r"cluster chain length is [^>]", said):
+        bad.remove("Truncat")
     lost = re.search(r"Reclaimed (\d+) unused", said)
     return bool(bad), ", ".join(bad) or ("lost %s clusters" % lost[1] if lost else "clean")
 

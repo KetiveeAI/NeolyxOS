@@ -193,7 +193,7 @@ static void work(uint32_t start) {
 
         /* A folder that comes and goes */
         if (rnd(4) == 0) {
-            need(sc3(SYS_MKDIR, (int64_t)(ROOT "/a/A folder with a long name"), 0755, 0), "FAIL mkdir");
+            make_dir(ROOT "/a/A folder with a long name");      /* there after a cut in between */
             need(sc3(SYS_RMDIR, (int64_t)(ROOT "/a/A folder with a long name"), 0, 0), "FAIL rmdir");
         }
 
