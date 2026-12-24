@@ -1,0 +1,227 @@
+/*
+ * NeolyxOS - What the kernel does when the desktop process ends
+ *
+ * See include/core/desktop_supervisor.h.
+ *
+ * The kernel is not preemptible and this is a kernel thread, so nothing else
+ * runs between two of its sleeps. That makes "is it down? no: sleep" safe,
+ * and ending all apps in one pass complete: none can start another one.
+ *
+ * Copyright (c) 2026 KetiveeAI
+ */
+
+#include "core/desktop_supervisor.h"
+#include "core/acpi_power.h"
+#include "core/nx_cursor.h"
+#include "core/process.h"
+#include "drivers/virtio_gpu.h"
+#include "fs/vfs.h"
+#include "video/bootlog.h"
+
+extern void serial_puts(const char *s);
+extern uint64_t pit_get_ticks(void);        /* milliseconds */
+extern int keyboard_get_event(uint8_t *scancode, uint8_t *ascii, uint8_t *pressed);
+extern int mouse_get_event(int16_t *dx, int16_t *dy, int8_t *dz, uint8_t *buttons);
+extern uint64_t g_framebuffer_addr;
+extern uint32_t g_framebuffer_width, g_framebuffer_height, g_framebuffer_pitch;
+
+#define TAG "[DESKTOPD] "
+
+#define APPS_GRACE_MS   3000u   /* for apps to save and exit by themselves */
+#define KEYS_QUIET_MS   1000u   /* no key for this long: typing has stopped */
+#define KEYS_IGNORE_MS  3000u   /* but keys count again after this, whatever comes */
+#define POLL_MS         20u
+#define IDLE_MS         60000u  /* woken when the desktop ends */
+#define SCAN_R          0x13u
+#define EXIT_ENDED      143     /* like the terminate request: 128 + 15 */
+
+/* At most 78 characters: the text screen has 79 columns at 640 pixels */
+#define TEXT_CLOSING    "The desktop stopped. Apps are closing."
+#define TEXT_STOPPED    "The desktop stopped. Press R to restart the computer."
+#define TEXT_NOT_SAVED  "Some files could not be saved. Press R again to restart anyway."
+
+static const process_t *g_desktop;      /* NULL once it has ended */
+static process_t *g_thread;
+static volatile int g_down;
+static int g_exit_code;
+static uint64_t g_down_at;
+
+static void put_dec(uint64_t v) {
+    char buf[21];
+    int i = 20;
+    buf[i] = '\0';
+    do { buf[--i] = (char)('0' + v % 10); v /= 10; } while (v && i > 0);
+    serial_puts(&buf[i]);
+}
+
+static void log_num(const char *before, uint64_t v, const char *after) {
+    serial_puts(TAG);
+    serial_puts(before);
+    put_dec(v);
+    serial_puts(after);
+    serial_puts("\n");
+}
+
+void desktop_supervisor_process_ended(const process_t *proc, int exit_code) {
+    if (!proc || proc != g_desktop) return;
+    g_desktop = NULL;       /* the slot may be used again for another process */
+    g_exit_code = exit_code;
+    g_down_at = pit_get_ticks();
+    g_down = 1;
+    process_wake_sleeper(g_thread);
+}
+
+/*
+ * One line of text on an otherwise empty screen. The last picture of the
+ * desktop, which may show personal content, is gone after this.
+ */
+static void show_text(const char *text) {
+    nx_cursor_hide();
+
+    if (!g_framebuffer_addr || !g_framebuffer_width || !g_framebuffer_height ||
+        (uint64_t)g_framebuffer_pitch < (uint64_t)g_framebuffer_width * 4u) {
+        serial_puts(TAG "WARNING: no framebuffer, the text cannot be shown\n");
+        return;
+    }
+    /* The text screen clears the picture itself, but it does nothing when it
+     * was not given the framebuffer at start-up */
+    for (uint32_t y = 0; y < g_framebuffer_height; y++) {
+        volatile uint32_t *row = (volatile uint32_t *)(uintptr_t)
+            (g_framebuffer_addr + (uint64_t)y * g_framebuffer_pitch);
+        for (uint32_t x = 0; x < g_framebuffer_width; x++) row[x] = 0;
+    }
+    bootlog_show_summary(text, NULL, 0);
+
+    /* With virtio-gpu the screen shows its own memory, not the framebuffer */
+    uint32_t pitch = 0;
+    uint8_t *target = virtio_gpu_display_target(&pitch);
+    if (!target || (uint64_t)pitch < (uint64_t)g_framebuffer_width * 4u) return;
+    for (uint32_t y = 0; y < g_framebuffer_height; y++) {
+        const volatile uint32_t *from = (const volatile uint32_t *)(uintptr_t)
+            (g_framebuffer_addr + (uint64_t)y * g_framebuffer_pitch);
+        uint32_t *to = (uint32_t *)(void *)(target + (uint64_t)y * pitch);
+        for (uint32_t x = 0; x < g_framebuffer_width; x++) to[x] = from[x];
+    }
+    virtio_gpu_bbox_t all;
+    virtio_gpu_bbox_reset(&all);
+    virtio_gpu_bbox_add(&all, 0, 0, g_framebuffer_width, g_framebuffer_height);
+    /* On failure the driver goes back to the framebuffer and copies its
+     * memory there: the same text (logged by the driver) */
+    (void)virtio_gpu_display_flush(&all);
+}
+
+static int is_live_app(const process_t *p) {
+    return p && (p->flags & PROC_FLAG_USER) &&
+           p->state != PROC_STATE_ZOMBIE && p->state != PROC_STATE_DEAD;
+}
+
+static uint32_t count_apps(void) {
+    uint32_t n = 0;
+    for (uint32_t pid = 1; pid < MAX_PROCESSES; pid++) {
+        if (is_live_app(process_get(pid))) n++;
+    }
+    return n;
+}
+
+/* Apps see that the window server is gone. Wait for them, then end the rest. */
+static void close_apps(void) {
+    uint32_t before = count_apps();
+    while (count_apps() > 0 && pit_get_ticks() - g_down_at < APPS_GRACE_MS) {
+        process_sleep(POLL_MS);
+    }
+
+    uint32_t ended = 0, failed = 0;
+    for (uint32_t pid = 1; pid < MAX_PROCESSES; pid++) {
+        process_t *p = process_get(pid);
+        if (!is_live_app(p)) continue;
+        if (process_end(p, EXIT_ENDED) == 0) ended++; else failed++;
+    }
+    log_num("apps running when the desktop ended: ", before, "");
+    log_num("apps ended after the wait: ", ended, "");
+    if (failed) log_num("ERROR: apps that could not be ended: ", failed, "");
+}
+
+/* Take all waiting input. Returns how many keys were pressed; *r is set to 1
+ * when R was one of them. */
+static uint32_t take_input(int *r) {
+    uint8_t scancode, ascii, pressed, buttons;
+    int16_t dx, dy;
+    int8_t dz;
+    uint32_t keys = 0;
+    while (keyboard_get_event(&scancode, &ascii, &pressed) == 0) {
+        if (!pressed) continue;
+        keys++;
+        if (scancode == SCAN_R && r) *r = 1;
+    }
+    while (mouse_get_event(&dx, &dy, &dz, &buttons) == 0) { }
+    return keys;
+}
+
+/* Somebody may be typing: an "r" meant for a document must not restart the
+ * computer. Nothing counts until the keys were quiet for a moment. */
+static void ignore_typing(void) {
+    uint64_t start = pit_get_ticks(), last = start;
+    uint32_t dropped = 0;
+    for (;;) {
+        uint32_t n = take_input(NULL);
+        uint64_t now = pit_get_ticks();
+        if (n) { dropped += n; last = now; }
+        if (now - last >= KEYS_QUIET_MS || now - start >= KEYS_IGNORE_MS) break;
+        process_sleep(POLL_MS);
+    }
+    log_num("keys ignored: ", dropped, "");
+}
+
+static void wait_for_r(void) {
+    for (;;) {
+        int r = 0;
+        (void)take_input(&r);
+        if (r) return;
+        process_sleep(POLL_MS);
+    }
+}
+
+/* Never returns: only R leaves this screen, and never by itself */
+static void stop_screen(void) {
+    show_text(TEXT_STOPPED);
+    ignore_typing();
+    serial_puts(TAG "waiting for R\n");
+    wait_for_r();
+
+    serial_puts(TAG "R pressed: saving files\n");
+    if (vfs_sync_all(NULL) != VFS_OK) {
+        serial_puts(TAG "ERROR: not everything could be saved; asking again\n");
+        show_text(TEXT_NOT_SAVED);
+        ignore_typing();
+        wait_for_r();
+    }
+    serial_puts(TAG "restarting the computer\n");
+    acpi_power_reset();     /* does not return */
+}
+
+static void desktopd(void *arg) {
+    (void)arg;
+    while (!g_down) process_sleep(IDLE_MS);
+
+    log_num("the desktop ended with code ", (uint64_t)(uint32_t)g_exit_code, "");
+    show_text(TEXT_CLOSING);
+    close_apps();
+    stop_screen();
+}
+
+int desktop_supervisor_start(uint32_t pid) {
+    const process_t *desktop = process_get(pid);
+    if (!desktop) {
+        serial_puts(TAG "ERROR: no desktop process to watch\n");
+        return -1;
+    }
+    int32_t tid = process_create_thread("desktopd", desktopd, NULL);
+    if (tid <= 0) {
+        serial_puts(TAG "ERROR: no thread; a crash of the desktop will not be handled\n");
+        return -1;
+    }
+    g_thread = process_get((uint32_t)tid);
+    g_desktop = desktop;
+    log_num("watching the desktop, PID ", pid, "");
+    return 0;
+}

@@ -29,6 +29,7 @@
 #include <video/bootlog.h>
 #include <core/boot_logfile.h>
 #include <core/boot_image.h>
+#include <core/desktop_supervisor.h>
 
 /* ============ Framebuffer Globals for Syscalls ============ */
 /* 
@@ -481,6 +482,8 @@ void nx_kernel_start(void) {
             if (desktop_pid > 0) {
                 svc_set_state(desktop_svc_id, SVC_STATE_RUNNING);
                 serial_puts("[KERNEL] Desktop service state: RUNNING\n");
+                /* Failure is logged there: the desktop runs without it */
+                (void)desktop_supervisor_start((uint32_t)desktop_pid);
                 /* Leave this boot's log on the boot volume for machines
                  * without a serial port (\EFI\NEOLYX\boot.log) */
                 if (desktop_argc == 1) {

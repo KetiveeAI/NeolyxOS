@@ -134,6 +134,14 @@ int nx_cursor_software_box(uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y
     return 1;
 }
 
+void nx_cursor_hide(void) {
+    g_cursor_visible = 0;
+    nx_cursor_hw_sync();
+    if (g_hw != HW_NONE && virtio_gpu_cursor_move(g_cursor_x, g_cursor_y, 0) != VIRTIO_OK) {
+        nx_cursor_hw_sync();        /* the driver fell back (logged) */
+    }
+}
+
 /* int cursor.set(int x, int y, int visible), system processes only: 0, or
  * NX_CURSOR_SOFTWARE once a cursor.image picture was lost to a fallback */
 int64_t sys_cursor_set_impl(uint64_t x, uint64_t y, uint64_t visible, uint64_t a4, uint64_t a5) {

@@ -4087,7 +4087,31 @@ static int key_to_focused_window(uint8_t scancode, uint8_t pressed) {
     return 0;
 }
 
+#ifdef DESKTOP_CRASH_TEST
+/*
+ * Test build only (EXTRA_CFLAGS=-DDESKTOP_CRASH_TEST), for
+ * scripts/qemu_desktop_crash_test.py: F9 writes to address 0, F10 never
+ * returns, F11 exits. The build scripts refuse to put this desktop on an
+ * image unless DESKTOP_CRASH_TEST=1 is set; they look for "[CRASHTEST]".
+ */
+static void desktop_crash_test_key(uint8_t scancode) {
+    if (scancode == 0x43) {
+        serial_puts("[CRASHTEST] writing to address 0\n");
+        *(volatile uint32_t *)0 = 1;
+    } else if (scancode == 0x44) {
+        serial_puts("[CRASHTEST] endless loop\n");
+        for (;;) __asm__ volatile("pause");
+    } else if (scancode == 0x57) {
+        serial_puts("[CRASHTEST] exit\n");
+        nx_exit(3);
+    }
+}
+#endif
+
 void desktop_handle_key(uint8_t scancode, uint8_t pressed) {
+#ifdef DESKTOP_CRASH_TEST
+    if (pressed) desktop_crash_test_key(scancode);
+#endif
 #ifdef DESKTOP_MEM_SELFTEST
     if (scancode == 0x58 && pressed) {         /* F12 */
         desktop_mem_selftest();
