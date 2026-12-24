@@ -475,9 +475,12 @@ syscall_msr_init:
     wrmsr
     
     # IA32_FMASK (0xC0000084) = RFLAGS mask
-    # Clear IF, TF, DF on syscall entry (CRITICAL for interrupt safety)
+    # Clear IF, TF, DF on syscall entry (CRITICAL for interrupt safety), and
+    # AC: a program can set it, and with SMAP it would open program memory
+    # to the kernel for the whole call. SYSRET gives the program its own
+    # RFLAGS back.
     mov $0xC0000084, %ecx
-    mov $0x0700, %eax           # Mask IF (0x200), TF (0x100), DF (0x400)
+    mov $0x40700, %eax          # Mask IF (0x200), TF (0x100), DF (0x400), AC (0x40000)
     xor %edx, %edx
     wrmsr
     

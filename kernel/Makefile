@@ -75,6 +75,7 @@ obj-y += idt.o
 obj-y += isr.o
 obj-y += isr_handler.o
 obj-y += paging.o
+obj-y += cpu_protect.o
 obj-y += arch.o
 obj-y += bsp.o
 
@@ -299,10 +300,13 @@ idt.o: src/arch/x86_64/idt.c
 isr.o: src/arch/x86_64/isr.S
 	$(AS) --64 -o isr.o src/arch/x86_64/isr.S
 
-isr_handler.o: src/arch/x86_64/isr_handler.c
+isr_handler.o: src/arch/x86_64/isr_handler.c include/arch/x86_64/page_entry.h
 	$(CC) $(CFLAGS) -c src/arch/x86_64/isr_handler.c -o isr_handler.o
 
-paging.o: src/arch/x86_64/paging.c include/mm/pmm.h
+cpu_protect.o: src/arch/x86_64/cpu_protect.c include/arch/x86_64/cpu_protect.h
+	$(CC) $(CFLAGS) -c src/arch/x86_64/cpu_protect.c -o cpu_protect.o
+
+paging.o: src/arch/x86_64/paging.c include/mm/pmm.h include/arch/x86_64/page_entry.h
 	$(CC) $(CFLAGS) -c src/arch/x86_64/paging.c -o paging.o
 
 arch.o: src/arch/x86_64/arch.S

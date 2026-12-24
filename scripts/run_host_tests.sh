@@ -313,6 +313,7 @@ run_test pmm_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include
 # RAM above 4 GB: the PMM ranges and the page tables built from them (D7)
 run_test pmm_high_test -- -std=c11 -O1 -Wall -Wextra -DPMM_HOST_TEST -Ikernel/include -no-pie \
     -Wl,--defsym=_kernel_end=0x200000 tests/host/pmm_high_test.c
+run_test page_entry_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/page_entry_test.c
 run_test install_confirm_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/install_confirm_test.c kernel/src/core/install_confirm.c
 run_test sip_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/sip_test.c
@@ -375,6 +376,8 @@ run_script() {
 run_script nxstore_tool_test
 # The NXFS image tool: round trips, partitions, and damage "check" must see
 run_script nxfs_tool_test
+# The check for writable and executable memory refuses each kind of bad file
+run_script elf_segments_test
 # nxlibc: printf, scanf, strtod, math, malloc, stdio, time and ABI checks
 run_suite nxlibc_tests -C sdk/libc check-host
 
