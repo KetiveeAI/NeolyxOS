@@ -204,7 +204,7 @@ def run_all(source, out, scenarios):
             vm.work = work
             scenario(vm, out, check)
             check(b"[SESSION]" not in vm.text() and b"KERNEL EXCEPTION" not in vm.text() and
-                  b"Process 1 ('desktop') exited" not in vm.text(), "no browser session in the kernel, no crash")
+                  b"('desktop') exited" not in vm.text(), "no browser session in the kernel, no crash")
         except BaseException as e:      # a stopped VM must fail the test, not hide in a thread
             check(False, "stopped: %r" % e)
         finally:

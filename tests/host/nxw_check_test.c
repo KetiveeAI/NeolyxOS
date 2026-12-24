@@ -227,7 +227,7 @@ int main(void) {
     CO(5, 4, 0); TG(1, 0, 0, 4);
     check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EPERM, "Task Manager's own window refused");
     CO(5, 1, 0); TG(1, 0, 0, 1);
-    check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EPERM, "a window of PID 1 refused");
+    check(nxw_close_other_check(1, 4, &co, &t, &why) == 0, "an app that happens to be PID 1 is like any other");
     CO(5, 9, 0); TG(1, 0, 1, 9);
     check(nxw_close_other_check(1, 4, &co, &t, &why) == -NXW_EBADF, "window already closing refused");
     TG(1, 0, 0, 9);

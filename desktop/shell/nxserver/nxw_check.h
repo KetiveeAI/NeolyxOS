@@ -115,8 +115,8 @@ typedef struct {
 /*
  * The whole WINDOW_CLOSE_OTHER decision, in this order: caller (EPERM),
  * flags (EINVAL), window exists (EBADF), desktop window (EPERM), owner still
- * m->pid (EBADF), the caller's own window or PID 1's (EPERM), already
- * closing (EBADF). 0 when the close may go ahead. *why (may be NULL) gets a
+ * m->pid (EBADF), the caller's own window (EPERM), already closing
+ * (EBADF). 0 when the close may go ahead. *why (may be NULL) gets a
  * short reason for the log on refusal.
  */
 int nxw_close_other_check(int caller_is_task_manager, uint32_t caller_pid,

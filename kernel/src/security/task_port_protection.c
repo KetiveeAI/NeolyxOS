@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "core/process.h"
 
 /* Forward declarations */
 extern void serial_puts(const char *s);
@@ -363,8 +364,13 @@ int task_port_revoke_access(uint32_t inspector_pid, uint32_t target_pid)
  */
 bool task_port_has_capability(uint32_t pid)
 {
-    /* PID 0 and 1 (kernel/init) always have capability */
-    if (pid == 0 || pid == 1) {
+    /* The kernel and system processes always have the capability. A PID says
+     * nothing: PID 1 can be any program once its first owner has ended. */
+    if (pid == 0) {
+        return true;
+    }
+    const process_t *proc = process_get(pid);
+    if (proc && (proc->flags & PROC_FLAG_SYSTEM)) {
         return true;
     }
     
