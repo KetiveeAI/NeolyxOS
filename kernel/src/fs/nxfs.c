@@ -859,6 +859,7 @@ static int nxfs_save(nxfs_mount_t *nxfs, uint64_t n, nxfs_file_t *file, int new_
     }
     if (rc == VFS_OK && new_data) rc = nxfs_barrier(nxfs);
     if (rc == VFS_OK) rc = nxfs_write_inode(nxfs, n, &file->inode);
+    if (rc != VFS_OK) nxfs->save_failed = 1;
     for (nxfs_chain_t *c = file->more; rc == VFS_OK && c && c->unsaved; c = c->next) c->unsaved = 0;
     return rc;
 }
@@ -1993,6 +1994,248 @@ static int nxfs_statfs(vfs_mount_t *mount, vfs_statfs_t *out) {
     return VFS_OK;
 }
 
+/* ============ Lost Space ============ */
+
+/*
+ * A power cut or a disk error can leave blocks and inodes that are marked as
+ * used and that no name leads to. They cost space, and what is in them stays
+ * on the disk. nxfs_reclaim() frees them, so that Erase and Start Over can
+ * write over them.
+ *
+ * It looks at a window of the volume at a time, so memory does not grow with
+ * the disk. Every window first follows all names from the root. What none of
+ * them reaches is free, if every directory and inode could be read and makes
+ * sense; else nothing in the window is changed. So a window needs nothing from
+ * the ones before it, and the volume may change between two of them.
+ */
+#define NXFS_WINDOW_MAX     (1024u * 1024)              /* bytes, a bit per block: 32 GB */
+#define NXFS_WINDOW_MIN     (64u * 1024)                /* multiples of a bitmap block */
+
+typedef struct {
+    nxfs_mount_t *nxfs;
+    uint64_t from, end;             /* The window, in blocks */
+    uint8_t *owned;                 /* A bit per block of the window */
+    uint8_t *named;                 /* A bit per inode */
+    uint8_t *todo;                  /* Directories that are not read yet */
+    uint8_t *buf;
+} nxfs_walk_t;
+
+static int nxfs_walk_damaged(const char *what) {
+    serial_puts("[NXFS] Lost space is not looked for, the volume is damaged: ");
+    serial_puts(what);
+    serial_puts("\n");
+    return VFS_ERR_IO;
+}
+
+/* Set bit @n; 0 when it was set */
+static int nxfs_bit_set(uint8_t *bits, uint64_t n) {
+    uint8_t mask = (uint8_t)(1u << (n % 8));
+    if (bits[n / 8] & mask) return 0;
+    bits[n / 8] |= mask;
+    return 1;
+}
+
+/* The volume holds @count blocks from @start for something */
+static int nxfs_walk_own(nxfs_walk_t *w, uint64_t start, uint64_t count) {
+    uint64_t end = start + count;
+    if (start < w->from) start = w->from;
+    if (end > w->end) end = w->end;
+    for (uint64_t b = start; b < end; b++) {
+        if (!nxfs_bit_set(w->owned, b - w->from)) return nxfs_walk_damaged("a block has two owners");
+    }
+    return VFS_OK;
+}
+
+static int nxfs_walk_extents(nxfs_walk_t *w, const nxfs_extent_t *e, int n, uint64_t *blocks) {
+    int rc = VFS_OK;
+    for (int i = 0; rc == VFS_OK && i < n; i++) {
+        *blocks += e[i].block_count;
+        rc = nxfs_walk_own(w, e[i].start_block, e[i].block_count);
+    }
+    return rc;
+}
+
+/* A name leads to inode @n: it and its blocks are in use */
+static int nxfs_walk_inode(nxfs_walk_t *w, uint64_t n, int is_dir) {
+    if (n == 0 || n >= w->nxfs->superblock.total_inodes) return nxfs_walk_damaged("a name without an inode");
+    if (!nxfs_bit_set(w->named, n)) return nxfs_walk_damaged("an inode has two names");
+    
+    nxfs_file_t file;
+    int rc = nxfs_open_file(w->nxfs, n, &file);
+    if (rc != VFS_OK) return rc;
+    uint64_t blocks = 0;
+    rc = nxfs_walk_extents(w, file.inode.extents, nxfs_extent_count(&file.inode), &blocks);
+    for (const nxfs_chain_t *c = file.more; rc == VFS_OK && c; c = c->next) {
+        rc = nxfs_walk_own(w, c->at, 1);
+        if (rc == VFS_OK) rc = nxfs_walk_extents(w, c->disk.extents, c->disk.count, &blocks);
+    }
+    if (rc == VFS_OK && !(file.inode.flags & NXFS_INODE_DIR) != !is_dir) {
+        rc = nxfs_walk_damaged("a name and its inode differ in type");
+    }
+    nxfs_chain_put(file.more);
+    if (rc == VFS_OK && is_dir) nxfs_bit_set(w->todo, n);
+    return rc;
+}
+
+/* All names in directory @n. Stricter than a lookup: a record that is skipped
+ * here would cost the files behind it. */
+static int nxfs_walk_dir(nxfs_walk_t *w, uint64_t n) {
+    nxfs_file_t dir;
+    int rc = nxfs_open_file(w->nxfs, n, &dir);
+    if (rc != VFS_OK) return rc;
+    uint64_t blocks = 0, seen = 0, block;
+    for (int i = 0; i < nxfs_extent_count(&dir.inode); i++) blocks += dir.inode.extents[i].block_count;
+    for (const nxfs_chain_t *c = dir.more; c; c = c->next) {
+        for (int i = 0; i < c->disk.count; i++) blocks += c->disk.extents[i].block_count;
+    }
+    
+    int self = 0;
+    for (; rc == VFS_OK && (block = nxfs_dir_block(&dir, seen)) != 0; seen++) {
+        rc = nxfs_load(w->nxfs, block, w->buf);
+        if (rc != VFS_OK) serial_puts("[NXFS] ERROR: cannot read a directory block\n");
+        uint32_t pos = 0, len;
+        while (rc == VFS_OK && (len = nxfs_record(w->buf, pos)) != 0) {
+            const nxfs_dirent_t *de = (const nxfs_dirent_t *)(w->buf + pos);
+            const char *name = (const char *)w->buf + pos + NXFS_DIRENT_HEAD;
+            pos += len;
+            if (de->inode == 0) continue;
+            if (de->name_len == 0 || de->name_len > len - NXFS_DIRENT_HEAD) {
+                rc = nxfs_walk_damaged("a name does not fit its record");
+            } else if (de->name_len == 1 && name[0] == '.') {
+                if (de->inode != n) rc = nxfs_walk_damaged("a directory is not where its name says");
+                self = 1;
+            } else if (de->name_len != 2 || name[0] != '.' || name[1] != '.') {
+                rc = nxfs_walk_inode(w, de->inode, de->file_type == 2);
+            }
+        }
+        if (rc == VFS_OK && pos != NXFS_BLOCK_SIZE) rc = nxfs_walk_damaged("a directory block is cut short");
+    }
+    nxfs_chain_put(dir.more);
+    if (rc == VFS_OK && (seen != blocks || !self)) rc = nxfs_walk_damaged("a directory is not complete");
+    return rc;
+}
+
+/* Everything that is in use: the start of the volume, and what has a name */
+static int nxfs_walk_volume(nxfs_walk_t *w) {
+    uint64_t total = w->nxfs->superblock.total_inodes;
+    w->named[0] |= 1;                       /* inode 0 is reserved */
+    int rc = nxfs_walk_own(w, 0, w->nxfs->data_start);
+    if (rc == VFS_OK) rc = nxfs_walk_inode(w, w->nxfs->superblock.root_inode, 1);
+    for (int more = 1; rc == VFS_OK && more; ) {
+        more = 0;
+        for (uint64_t n = 0; rc == VFS_OK && n < total; n++) {
+            if (n % 8 == 0 && w->todo[n / 8] == 0) { n += 7; continue; }
+            if (!(w->todo[n / 8] & (1u << (n % 8)))) continue;
+            w->todo[n / 8] &= (uint8_t)~(1u << (n % 8));
+            more = 1;
+            rc = nxfs_walk_dir(w, n);
+        }
+    }
+    return rc;
+}
+
+/*
+ * Compare the bitmap at block @at, for @bits things, with those in use. Counts
+ * in *lost what only the bitmap has, and with @free clears it there. Something
+ * in use that the bitmap has as free is damage.
+ */
+static int nxfs_sweep(nxfs_walk_t *w, uint64_t at, uint64_t bits, const uint8_t *used, int free, uint64_t *lost) {
+    *lost = 0;
+    for (uint64_t done = 0; done < bits; done += NXFS_BITS, at++, used += NXFS_BLOCK_SIZE) {
+        uint64_t here = bits - done < NXFS_BITS ? bits - done : NXFS_BITS;
+        uint64_t found = 0;
+        if (nxfs_read_block(w->nxfs->device, at, w->buf) != 0) {
+            serial_puts("[NXFS] ERROR: cannot read a bitmap\n");
+            return VFS_ERR_IO;
+        }
+        for (uint64_t i = 0; i < here; i += 8) {
+            uint8_t mask = here - i >= 8 ? 0xFF : (uint8_t)((1u << (here - i)) - 1);
+            if (used[i / 8] & mask & ~w->buf[i / 8]) return nxfs_walk_damaged("something in use is marked free");
+            uint8_t only = (uint8_t)(w->buf[i / 8] & mask & ~used[i / 8]);
+            w->buf[i / 8] &= (uint8_t)~only;
+            for (; only; only &= (uint8_t)(only - 1)) found++;
+        }
+        if (found && free && nxfs_write_block(w->nxfs->device, at, w->buf) != 0) {
+            serial_puts("[NXFS] ERROR: cannot write a bitmap\n");
+            return VFS_ERR_IO;
+        }
+        *lost += found;
+    }
+    return VFS_OK;
+}
+
+/*
+ * nxfs_reclaim - Free what is marked as used from block @from on and has no
+ * name, one window of the volume. See vfs_reclaim().
+ *
+ * Refused after an inode could not be written: an open file may then have
+ * blocks in memory that differ from those the disk leads to. A new mount
+ * settles that.
+ */
+static int nxfs_reclaim(vfs_mount_t *mount, uint64_t from, vfs_reclaim_t *out) {
+    if (!mount || !mount->private_data || !out) return VFS_ERR_INVALID;
+    nxfs_mount_t *nxfs = (nxfs_mount_t *)mount->private_data;
+    uint64_t total = nxfs->superblock.total_blocks, inodes = nxfs->superblock.total_inodes;
+    if (nxfs->flags & NXFS_MOUNT_RDONLY) return VFS_ERR_READ_ONLY;
+    if (from >= total || from % NXFS_BITS != 0) return VFS_ERR_INVALID;
+    if (nxfs->save_failed) {
+        serial_puts("[NXFS] Lost space is not looked for: a write failed since the start\n");
+        return VFS_ERR_IO;
+    }
+    int rc = nxfs_settle(nxfs, NULL);
+    if (rc != VFS_OK) return rc;
+    
+    nxfs_walk_t w;
+    nxfs_memset(&w, 0, sizeof(w));
+    w.nxfs = nxfs;
+    w.from = from;
+    /* Whole bitmap blocks, so that a sweep never reads past the end */
+    size_t inode_bytes = (size_t)((inodes + NXFS_BITS - 1) / NXFS_BITS * NXFS_BLOCK_SIZE);
+    size_t window = (size_t)((total - from + NXFS_BITS - 1) / NXFS_BITS * NXFS_BLOCK_SIZE);
+    if (window > NXFS_WINDOW_MAX) window = NXFS_WINDOW_MAX;
+    w.named = (uint8_t *)kzalloc(inode_bytes);
+    w.todo = (uint8_t *)kzalloc(inode_bytes);
+    w.buf = nxfs_buffer();
+    w.owned = (uint8_t *)kzalloc(window);
+    while (!w.owned && window > NXFS_WINDOW_MIN) {
+        window = NXFS_WINDOW_MIN;               /* little memory: smaller steps */
+        w.owned = (uint8_t *)kzalloc(window);
+    }
+    w.end = from + (uint64_t)window * 8;
+    if (w.end > total) w.end = total;
+    
+    uint64_t blocks = 0, files = 0;
+    uint64_t bitmap = nxfs->superblock.block_bitmap_block + from / NXFS_BITS;
+    if (!w.named || !w.todo || !w.buf || !w.owned) rc = VFS_ERR_NO_MEM;
+    if (rc == VFS_OK) rc = nxfs_walk_volume(&w);
+    if (rc == VFS_OK) rc = nxfs_sweep(&w, bitmap, w.end - from, w.owned, 0, &blocks);
+    if (rc == VFS_OK) rc = nxfs_sweep(&w, nxfs->superblock.inode_bitmap_block, inodes, w.named, 0, &files);
+    if (rc == VFS_OK && blocks + files > 0) {
+        /* That nothing leads to them must be on the media before others get them */
+        rc = nxfs_barrier(nxfs);
+        nxfs->first_free = nxfs->data_start;
+        nxfs->first_free_inode = 0;
+        if (rc == VFS_OK) {
+            rc = nxfs_sweep(&w, nxfs->superblock.inode_bitmap_block, inodes, w.named, 1, &files);
+            nxfs->superblock.free_inodes += files;
+        }
+        if (rc == VFS_OK) {
+            rc = nxfs_sweep(&w, bitmap, w.end - from, w.owned, 1, &blocks);
+            nxfs->superblock.free_blocks += blocks;
+        }
+    }
+    kfree(w.owned);
+    kfree(w.buf);
+    kfree(w.todo);
+    kfree(w.named);
+    if (rc == VFS_OK) {
+        out->next = w.end < total ? w.end : 0;
+        out->blocks = blocks;
+        out->files = files;
+    }
+    return rc;
+}
+
 /* ============ NXFS Filesystem Type ============ */
 
 static vfs_fs_type_t nxfs_fs_type = {
@@ -2001,6 +2244,7 @@ static vfs_fs_type_t nxfs_fs_type = {
     .unmount = nxfs_unmount,
     .sync = nxfs_sync,
     .statfs = nxfs_statfs,
+    .reclaim = nxfs_reclaim,
 };
 
 static vfs_fs_type_t nxfs_enc_fs_type = {
@@ -2009,6 +2253,7 @@ static vfs_fs_type_t nxfs_enc_fs_type = {
     .unmount = nxfs_unmount,
     .sync = nxfs_sync,
     .statfs = nxfs_statfs,
+    .reclaim = nxfs_reclaim,
 };
 
 void nxfs_init(void) {

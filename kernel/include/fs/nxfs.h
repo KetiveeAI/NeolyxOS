@@ -188,6 +188,7 @@ typedef struct {
     vfs_node_t *root;               /* Root directory vnode */
     uint32_t flags;                 /* Mount flags */
     nxfs_move_t move;               /* A move that is not finished, or zeros */
+    int save_failed;                /* An open file may differ from the disk (nxfs_reclaim) */
     
     /* Encryption state */
     int encrypted;

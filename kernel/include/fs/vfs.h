@@ -174,6 +174,13 @@ typedef struct {
     char     mount_path[VFS_PATH_MAX];
 } vfs_statfs_t;
 
+/* What vfs_reclaim() did in one call */
+typedef struct {
+    uint64_t next;                  /* where to go on, 0 when the volume is done */
+    uint64_t blocks;                /* blocks or clusters freed */
+    uint64_t files;                 /* inodes freed, on volumes that have them */
+} vfs_reclaim_t;
+
 /* Filesystem type */
 typedef struct {
     const char *name;               /* e.g., "nxfs", "nxfs_enc" */
@@ -183,6 +190,8 @@ typedef struct {
     /* Optional: fill block_size, read_only and the block counts. fs_type
      * holds the type name on entry and may be made more precise. */
     int (*statfs)(struct vfs_mount *mount, vfs_statfs_t *out);
+    /* Optional: see vfs_reclaim() */
+    int (*reclaim)(struct vfs_mount *mount, uint64_t from, vfs_reclaim_t *out);
 } vfs_fs_type_t;
 
 /* Mount point */
@@ -319,6 +328,21 @@ int vfs_truncate(vfs_file_t *file, uint64_t size);
  * @return VFS_OK, VFS_ERR_NOT_FOUND, VFS_ERR_INVALID or VFS_ERR_IO
  */
 int vfs_statfs(const char *path, vfs_statfs_t *out);
+
+/**
+ * Free lost space: blocks that are marked as used and that no name leads to,
+ * after a power cut or a disk error. What they hold is not erased.
+ * One call does a part of the volume, and none of it unless every directory
+ * could be read and makes sense. Files that have a name are never changed.
+ *
+ * @param path Existing path on the volume (absolute)
+ * @param from 0, then out->next of the call before, until that is 0
+ * @param out  Filled in on success
+ * @return VFS_OK, VFS_ERR_NOT_FOUND, VFS_ERR_INVALID (also: the filesystem
+ *         cannot do it), VFS_ERR_READ_ONLY, VFS_ERR_NO_MEM or VFS_ERR_IO
+ *         (also: the volume is damaged)
+ */
+int vfs_reclaim(const char *path, uint64_t from, vfs_reclaim_t *out);
 
 /**
  * Seek in a file.

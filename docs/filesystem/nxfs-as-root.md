@@ -18,7 +18,7 @@ yet (ops #753).
 | Largest file | 4 GB | the volume |
 | `rename` in one folder | the new name, then the old one goes; marked, so a cut is repaired | one write: no moment with both names |
 | Free space | per volume: `/` and `/EFI` are two volumes, and nothing moves between them | the same |
-| Power cut | can leave lost clusters | can leave lost blocks and file entries; nothing collects them yet |
+| Power cut | can leave lost clusters; only Erase and Start Over collects them | can leave lost blocks and file entries; the same |
 
 **Letter case.** Every path in the source was compared with the names on the image:
 no program that runs spells one differently, so nothing breaks. People will notice
@@ -58,7 +58,7 @@ repeated.
 | Every test program, 1 CPU / 1 GB and 2 CPUs / 2 GB | pass, volume clean | pass |
 | Notes log, browser, Rescue, installing on another disk, Settings, Setup, power, Store, uninstall | pass | pass |
 | Boot menu without a password | pass | pass |
-| Erase and Start Over | pass; it does not look into lost space (below) | pass |
+| Erase and Start Over | pass | pass |
 | App update with the power cut | pass at the three points that exist | pass at all five |
 | Power cuts during file work, on one disk | 106 in three runs: no saved file lost or damaged, 24 to 52 KB lost per run | 15: no saved file lost or damaged, 531 clusters (265 KB) lost |
 | Write 8 MB, 4 KB calls / 64 KB calls | 1.3 s / 0.3 s | 8.2 s / 6.2 s |
@@ -73,9 +73,9 @@ was in its cache is simulated on the build machine only (`nxfs_test`, `*_nxfs_te
 ## Not good enough yet
 
 - **Not tested on a real disk.** Everything above is QEMU and a disk in memory.
-- **Lost space is never collected**, a few KB per cut. It also keeps old file
-  contents that Erase and Start Over does not overwrite (ops #769; FAT loses clusters
-  in the same way). PR #166 changes this and is not part of these results.
+- **Lost space is not collected in daily use**, a few KB per cut. Erase and Start Over
+  frees and overwrites it on NXFS and FAT (`docs/kernel/proposals/fs-reclaim.md`, #166,
+  merged after these results).
 - **No repair.** There are checksums for the superblock, the move note and the chain
   blocks, not for files, folders or the file table. `tools/nxfs check` finds damaged
   structures on the build machine; NeolyxOS has no such tool, and wrong bytes in a file
@@ -87,4 +87,4 @@ was in its cache is simulated on the build machine only (`nxfs_test`, `*_nxfs_te
 **Is it ready to hold people's files?** Good enough for the public beta when people are
 told to keep a copy elsewhere, once it has run on real disks. Not
 yet as the only place for files somebody cannot lose: for that it also needs a repair
-tool, collected lost space and more power cuts on real drives.
+tool, lost space collected in daily use and more power cuts on real drives.

@@ -115,6 +115,23 @@ static void examine(void) {
     look(2, 0);
 }
 
+/* Free all lost space; then every cluster in use must have an owner */
+static int reclaim(void) {
+    vfs_reclaim_t r = { 0, 0, 0 };
+    do if (vfs_reclaim("/", r.next, &r) != VFS_OK) return -1; while (r.next);
+    return 0;
+}
+
+static uint32_t count_lost(void) {
+    examine();
+    for (uint32_t c = 2; c < FAT32_EOC; c = fat_entry(c)) owner[c] = 2;     /* the root */
+    uint32_t n = 0;
+    for (uint32_t c = 2; c < clusters + 2; c++) n += !owner[c] && fat_entry(c) != FAT32_FREE && fat_entry(c) != FAT32_BAD;
+    return n;
+}
+
+static int both_fats_same(void) { return !memcmp(disk[RESERVED], disk[RESERVED + fat_size], (size_t)fat_size * 512); }
+
 /* ============ Cases ============ */
 
 #define F_ID 1
@@ -176,9 +193,10 @@ static const case_t CASES[] = {
     { "rename a file in its folder",    setup_file,      op_rename,       &RENAME },
 };
 
+static uint32_t n_lost_all;
 static int details;                     /* -v: say where damage was found */
 static wlog_t op_log;
-static uint32_t n_cuts, n_shared, n_short, n_damage, n_two;
+static uint32_t n_cuts, n_shared, n_short, n_damage, n_two, n_lost;
 
 /* A new file that takes the first free clusters. Its bytes are the measure
  * of damage, and so are those of the file that was there all along. */
@@ -297,7 +315,7 @@ static void run_failures(const case_t *t) {
         int lasting = kind & 1;
         fail_lands = kind >> 1;
         for (uint32_t from = 1; from <= op_log.n; from++) {
-            for (int fresh = 0; fresh < 2; fresh++) {   /* go on, or start again first */
+            for (int fresh = 0; fresh < 3; fresh++) {   /* go on, start again first, or reclaim and go on */
                 boot();
                 disk_ops = 0;
                 fail_from = from;
@@ -305,7 +323,8 @@ static void run_failures(const case_t *t) {
                 int rc = t->op();
                 fail_from = 0;
                 runs++;
-                if (fresh) boot();
+                if (fresh == 1) boot();
+                if (fresh == 2) (void)reclaim();        /* may refuse, must not harm */
                 examine();
                 int ok = !found_shared && !found_short && keep_ok();
                 if (ok && !t->move && rc == 0 && !exists("/d1/f.bin")) unreported++;
@@ -345,7 +364,7 @@ static void run_case(const case_t *t) {
     for (uint32_t i = 0; i < op_log.n; i++) flushes += op_log.w[i].sector == FLUSH_MARK;
     disk_revert();
 
-    n_cuts = n_shared = n_short = n_damage = n_two = 0;
+    n_cuts = n_shared = n_short = n_damage = n_two = n_lost = 0;
     for (uint32_t k = 0; k <= op_log.n; k++) {
         for (int mode = 0; mode < MODES; mode++) {
             uint32_t rng_cut = rng;
@@ -367,6 +386,18 @@ static void run_case(const case_t *t) {
                 }
                 disk_revert();
             }
+            /* The same cut, and then lost space is freed */
+            rng = rng_cut;
+            cut(&op_log, k, mode);
+            boot();
+            n_lost += count_lost() > 0;
+            int freed = reclaim() == 0 && count_lost() == 0;
+            if (!freed || found_shared || found_short || found_two || !keep_ok() ||
+                !(t->move ? harmless_move(t->move, (int)(k % HOWS)) : harmless_write())) {
+                if (details && !damaged && n_damage < 3) printf("  damage: %s, cut %u mode %d, reclaim (%d)\n", t->name, k, mode, freed);
+                damaged = 1;
+            }
+            disk_revert();
             if (t->move && !harmless_second_cut(t->move, k, mode, rng_cut)) {
                 if (details && !damaged && n_damage < 3) printf("  damage: %s, cut %u mode %d, cut again\n", t->name, k, mode);
                 damaged = 1;
@@ -374,12 +405,77 @@ static void run_case(const case_t *t) {
             n_damage += (uint32_t)damaged;
         }
     }
-    printf("[POWERCUT] %-32s %u KB clusters: %4u writes %3u flushes, %5u cuts: shared %u, short %u, damage %u, two names %u\n",
-           t->name, bpc / 1024, op_log.n - flushes, flushes, n_cuts, n_shared, n_short, n_damage, n_two);
+    printf("[POWERCUT] %-32s %u KB clusters: %4u writes %3u flushes, %5u cuts: shared %u, short %u, damage %u, two names %u, lost space %u\n",
+           t->name, bpc / 1024, op_log.n - flushes, flushes, n_cuts, n_shared, n_short, n_damage, n_two, n_lost);
+    n_lost_all += n_lost;
     CHECK(n_shared == 0, "%s: %u cuts left a file on free or shared clusters", t->name, n_shared);
     CHECK(n_short == 0, "%s: %u cuts left a file longer than its clusters", t->name, n_short);
     CHECK(n_damage == 0, "%s: a file was damaged after %u cuts", t->name, n_damage);
     run_failures(t);
+}
+
+static void set_fat(uint32_t c, uint32_t v) {
+    for (uint32_t i = 0; i < 2; i++) ((uint32_t *)disk[RESERVED + i * fat_size + c * 4 / 512])[c % 128] = v;
+}
+
+/* Damage, bad clusters, and a folder of a volume */
+static void lost_space(void) {
+    make_volume(2);
+    bpc = 1024;
+    boot();
+    vfs_create("/d1", VFS_DIRECTORY, 0755);
+    vfs_create("/EFI", VFS_DIRECTORY, 0755);
+    CHECK(put("/d1/f.bin", F_ID, 0, 8 * bpc, bpc, 0) == 0 && put("/EFI/k.bin", F_ID, 0, 3 * bpc, bpc, 0) == 0, "setup");
+    set_fat(40000, 40001);
+    set_fat(40001, 0x0FFFFFFF);
+    set_fat(50000, 40001);                  /* a lost chain that joins another */
+    set_fat(clusters + 1, 0xF0000003);      /* the last one, into a file; reserved bits stay */
+    set_fat(60000, FAT32_BAD);
+    static uint32_t dir[1], file[1];
+    vfs_node_t *d = vfs_resolve("/d1"), *f = vfs_resolve("/d1/f.bin");
+    dir[0] = (uint32_t)(uintptr_t)d->private_data;
+    file[0] = (uint32_t)(uintptr_t)f->private_data;
+    CHECK(count_lost() == 4, "test: %u lost", count_lost());
+    uint8_t *whole = malloc((size_t)SECTORS_MAX * 512), *before = malloc((size_t)SECTORS_MAX * 512);
+    if (!whole || !before) { printf("[POWERCUT] out of memory\nRESULT: FAIL\n"); exit(1); }
+    memcpy(whole, disk, (size_t)SECTORS_MAX * 512);
+
+    vfs_reclaim_t r;
+    vfs_statfs_t s, after;
+    boot();
+    CHECK(vfs_statfs("/", &s) == VFS_OK && vfs_reclaim("/", 0, &r) == VFS_OK && r.blocks == 4 && r.next == 0, "freed %u", (unsigned)r.blocks);
+    CHECK(count_lost() == 0 && fat_entry(60000) == FAT32_BAD && both_fats_same(), "after reclaim");
+    CHECK(((uint32_t *)disk[RESERVED + (clusters + 1) * 4 / 512])[(clusters + 1) % 128] == 0xF0000000, "reserved bits");
+    CHECK(vfs_statfs("/", &after) == VFS_OK && after.free_blocks == s.free_blocks + 4, "free count");
+    CHECK(is_file("/d1/f.bin", F_ID, 8 * bpc), "a file was changed");
+    CHECK(vfs_reclaim("/", 1, &r) == VFS_ERR_INVALID && vfs_reclaim("/", clusters + 2, &r) == VFS_ERR_INVALID, "a wrong start");
+
+    /* The mount of one folder does not see who owns the rest */
+    vfs_unmount("/");
+    CHECK(vfs_mount("/", &dev, "fat32-efi", 0) == VFS_OK, "mount the EFI folder");
+    CHECK(vfs_reclaim("/", 0, &r) == VFS_ERR_INVALID, "reclaim on the mount of a folder");
+
+    for (int kind = 0; kind < 9; kind++) {
+        memcpy(disk, whole, (size_t)SECTORS_MAX * 512);
+        boot();
+        fat_dirent_t *e = (fat_dirent_t *)disk[data_start + (dir[0] - 2) * spc];    /* ., .., long name, F.BIN */
+        CHECK(e[3].first_cluster_lo == file[0], "test: the entry is not where it is changed");
+        if (kind == 0) set_fat(file[0], 0);
+        if (kind == 1) set_fat(file[0], file[0]);
+        if (kind == 2) set_fat(file[0], clusters + 2);
+        if (kind == 3) set_fat(file[0], FAT32_BAD);
+        if (kind == 4) set_fat(file[0], dir[0]);
+        if (kind == 5) e[0].first_cluster_lo++;
+        if (kind == 6) memset(e, 0, 512);
+        if (kind == 7) e[3].first_cluster_hi = 0x7FFF;
+        if (kind == 8) { e[3].attr = FAT_ATTR_DIRECTORY; e[3].first_cluster_lo = (uint16_t)dir[0]; }    /* in itself */
+        memcpy(before, disk, (size_t)SECTORS_MAX * 512);
+        CHECK(vfs_reclaim("/", 0, &r) == VFS_ERR_IO, "damage %d was not noticed", kind);
+        CHECK(!memcmp(before, disk, (size_t)SECTORS_MAX * 512), "damage %d: the disk was changed", kind);
+    }
+    free(whole);
+    free(before);
+    dirty_count = 0;
 }
 
 int main(int argc, char **argv) {
@@ -399,6 +495,8 @@ int main(int argc, char **argv) {
         bpc = spc * 512;
         for (size_t c = 0; c < sizeof(CASES) / sizeof(CASES[0]); c++) run_case(&CASES[c]);
     }
+    CHECK(n_lost_all > 0, "no cut lost space: the test proves nothing about reclaim");
+    lost_space();
     printf("[POWERCUT] %d checks, %d failures\n", checks, failures);
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

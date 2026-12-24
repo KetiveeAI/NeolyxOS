@@ -10,6 +10,7 @@ typedef enum {
     P_EMPTY,        /* delete what is in a folder, zeros over each file first */
     P_MKDIR,
     P_FLUSH,
+    P_RECLAIM,      /* lost space becomes free space */
     P_FILL,         /* zeros over the free space */
     P_UNFILL,
     P_REMOVE
@@ -22,6 +23,8 @@ typedef enum {
  * marker the lock screen stays shut, without both Setup runs
  * (docs/desktop/lock-screen.md). The marker is deleted and not zeroed,
  * because an empty marker means a test image and opens the desktop.
+ * Lost space may hold parts of files that were deleted when the power failed,
+ * also long ago. It has to be free before the free space is overwritten.
  */
 static const struct { kind_t kind; const char *path; const char *what; } PLAN[] = {
     { P_EMPTY,      "/Users",            "Deleting personal files..." },
@@ -32,6 +35,7 @@ static const struct { kind_t kind; const char *path; const char *what; } PLAN[] 
     { P_EMPTY,      "/Library",          "Deleting installed apps..." },
     { P_EMPTY,      "/System/Config",    "Deleting settings..." },      /* but ERASE_MARKER */
     { P_FLUSH,      0,                   "Deleting settings..." },
+    { P_RECLAIM,    0,                   "Looking for lost space..." },
     { P_FILL,       0,                   "Overwriting free space..." },
     { P_UNFILL,     0,                   "Overwriting free space..." },
     { P_MKDIR,      "/Users/Shared",     "Finishing..." },
@@ -91,7 +95,7 @@ void erase_init(erase_t *e) {
     e->state = ERASE_WORKING;
     e->phase = e->opened = 0;
     e->path[0] = '\0';
-    e->file_at = e->removed = e->fill_total = e->filled = 0;
+    e->file_at = e->lost_at = e->removed = e->fill_total = e->filled = 0;
     e->fill_file = e->fill_chunk = 0;
     e->fill_incomplete = 0;
 }
@@ -103,9 +107,8 @@ static void next_phase(erase_t *e) {
 
 /*
  * Zeros over a file in place, in the clusters it has, a chunk at most per
- * step. Filling the free space later is not enough: a power cut while a file
- * is deleted can leave clusters that are in use but belong to no file, and
- * nothing would ever overwrite those. Only the entry's own copy of the
+ * step, and not only with the free space later: lost space cannot be found on
+ * a damaged disk (P_RECLAIM), and this way a power cut leaves none with it. Only the entry's own copy of the
  * content: 1 when finished, 0 when there is more.
  * A place that cannot be written does not stop the erasing (see fill_step).
  */
@@ -179,7 +182,7 @@ static int fill_step(erase_t *e, const erase_fs_t *fs) {
 erase_state_t erase_step(erase_t *e, const erase_fs_t *fs, erase_entry_t *scratch) {
     if (!e) return ERASE_FAILED;
     if (e->state != ERASE_WORKING) return e->state;
-    if (!fs || !fs->list || !fs->remove || !fs->mkdir || !fs->zero || !fs->flush || !scratch) {
+    if (!fs || !fs->list || !fs->remove || !fs->mkdir || !fs->zero || !fs->flush || !fs->reclaim || !scratch) {
         return e->state = ERASE_FAILED;
     }
     const char *path = PLAN[e->phase].path;
@@ -198,6 +201,11 @@ erase_state_t erase_step(erase_t *e, const erase_fs_t *fs, erase_entry_t *scratc
             break;
         case P_FLUSH:
             rc = fs->flush(fs->ctx) == ERASE_OK ? 1 : -1;
+            break;
+        case P_RECLAIM:
+            /* As in fill_step: trouble is shown, and does not stop the erasing */
+            if (fs->reclaim(fs->ctx, &e->lost_at) != ERASE_OK) { e->fill_incomplete = 1; break; }
+            rc = e->lost_at == 0;
             break;
         case P_FILL:
             if (!e->opened) e->fill_total = fs->free_bytes ? fs->free_bytes(fs->ctx) : 0;

@@ -13,6 +13,9 @@ At once, on a machine each:
             still locked, or there is nothing personal left; then erasing
             again finishes the job
 
+Every disk also holds private text in clusters that are in use without a file, as
+a power cut during a delete leaves them (docs/kernel/proposals/fs-reclaim.md).
+
 Usage: scripts/qemu_erase_test.py [--image FILE] [--out DIR] [--only NAMES]
 Exit status: 0 when every check passed, 1 otherwise, 2 on bad usage.
 Needs KVM and the same programs as qemu_browser_app_test.py.
@@ -23,6 +26,7 @@ Copyright (c) 2026 KetiveeAI
 import argparse
 import mmap
 import os
+import subprocess
 import sys
 import time
 
@@ -39,10 +43,32 @@ SETUP = b"first-run Setup"
 ITEM = 4                            # Erase and Start Over in Rescue's list
 
 
+def lose(image):
+    """A file as a power cut during its delete leaves it: the name is gone, the
+    clusters or blocks are still in use. No file owns them, and they hold
+    private text. On FAT32, and on NXFS in a partition."""
+    if not has(image, "::/Users/Shared"):
+        q.run("mmd", "-i", image, "::/Users/Shared")
+    q.run("mcopy", "-o", "-i", image, "-", "::/Users/Shared/LOST.BIN", input=TEXT * 2000)
+    with open(image, "r+b") as f, mmap.mmap(f.fileno(), 0) as m:
+        nxfs = m[512:520] == b"EFI PART"
+        name = b"LOST.BIN" if nxfs else b"LOST    BIN"
+        at = m.find(name)
+        if at < 0 or m.find(name, at + 1) >= 0:
+            q.stop("the entry of the lost file cannot be told in the image")
+        if nxfs:
+            m[at - 12:at - 4] = bytes(8)    # no inode: a free record
+        else:
+            m[at] = 0xE5
+    if has(image, "::/Users/Shared/LOST.BIN"):
+        q.stop("the lost file still has its name")
+
+
 def personal(image, work, notes=60, free=None):
     for d in ("::/Users/ana", "::/Users/ana/notes", "::/Users/ana/notes/deep", "::/System/Security",
               "::/Applications/Old.app"):
         q.run("mmd", "-i", image, d)
+    lose(image)
     put = lambda path, text: q.run("mcopy", "-o", "-i", image, "-", path, input=text)
     for i in range(notes):
         put("::/Users/ana/notes/A longer name %02d.txt" % i, TEXT * 300)
@@ -105,10 +131,24 @@ def start(vm):
     vm.key("ret", 0)
 
 
-def finish(vm, check):
+def lost_space(image):
+    """What a disk checker says about space without a file, "" when there is
+    none. (On an NXFS disk fsck.fat is a stand-in that runs "nxfs check".)"""
+    p = subprocess.run(["fsck.fat", "-n", image], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines = p.stdout.decode("latin1").splitlines()
+    found = [l for l in lines if l.startswith(("Reclaimed", "LOST:"))]
+    if not found and (p.returncode or not any("clusters" in l or "RESULT: CLEAN" in l for l in lines)):
+        found = ["the check failed: " + " / ".join(lines[-3:])]
+    return "; ".join(found)
+
+
+def finish(vm, check, before=b""):
+    """before: the log of a first erase that the power cut ended. When that one
+    freed the lost space already, the second may find none."""
     if not check(vm.wait(b"[ERASE] done", 60), "everything is deleted"):
         return False
     time.sleep(0.4)
+    check(b"[VFS] Freed lost space on /: blocks " in before + vm.text(), "space that no file owns was freed")
     check(b"disk not fully overwritten" not in vm.text(), "the free space is overwritten")
     return True
 
@@ -139,6 +179,8 @@ def is_new(vm, check, out, name):
           "the empty folders are there, the filler is gone")
     check(has(image, "::/apps/Notes") and has(image, "::/System/Fonts/NXSans-Text.ttf"), "NeolyxOS itself is untouched")
     check(not raw_has(image, TEXT) and not raw_has(image, SECRET), "the raw disk holds none of the old text")
+    lost = lost_space(image)
+    check(not lost, "a disk checker finds no lost space" + (": " + lost if lost else ""))
     new = next_start(vm, out, name)
     check(SETUP in new.text(), "the next start opens Setup")
     r.shot(new, out, name + "-setup")
@@ -188,6 +230,7 @@ def cut_at(line, name, slow, notes=60, slower=None):
             return
         time.sleep(0.15)
         vm.kill()
+        before = vm.text()
         left = files_left(vm.image)
         store = [has(vm.image, a) for a in ACCOUNTS]
         marker = has(vm.image, b.MARKER)
@@ -203,7 +246,7 @@ def cut_at(line, name, slow, notes=60, slower=None):
         try:
             if to_page(again, check, out, name + "-again"):
                 start(again)
-                if finish(again, check) and restart(again, check):
+                if finish(again, check, before) and restart(again, check):
                     is_new(again, check, out, name)
         finally:
             again.kill()

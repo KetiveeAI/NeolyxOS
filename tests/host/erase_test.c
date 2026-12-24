@@ -22,6 +22,8 @@ static node_t n_[MAX_NODES];
 static int    changes, stop_after = -1, fail_at = -1, fill_error, flushes;
 static uint64_t dirty_free;     /* freed bytes of personal files, not overwritten yet */
 static uint64_t written;
+static uint64_t lost, reclaimed;  /* in use without a file, in 3 parts of the disk; 1: a part cannot be read */
+static int reclaim_error;
 
 static node_t *find(const char *p) {
     for (int i = 0; i < MAX_NODES; i++) if (n_[i].used && !strcasecmp(n_[i].path, p)) return &n_[i];
@@ -127,12 +129,25 @@ static int f_zero(void *c, const char *p, uint64_t off, uint32_t size, int creat
     return ERASE_OK;
 }
 static int f_flush(void *c) { (void)c; flushes++; return change() ? ERASE_FAIL : ERASE_OK; }
+static int f_reclaim(void *c, uint64_t *at) {
+    (void)c;
+    if (reclaim_error) return ERASE_FAIL;
+    if (*at == reclaimed) {
+        if (change()) return ERASE_FAIL;
+        CHECK(!find("/tmp/erase-fill.0"));      /* before the free space is overwritten */
+        dirty_free += lost / 3;
+        lost -= lost / 3 * (reclaimed < 2) + lost * (reclaimed == 2);
+        reclaimed = (reclaimed + 1) % 3;
+    }
+    *at = (*at + 1) % 3;
+    return ERASE_OK;
+}
 static uint64_t f_free(void *c) { (void)c; return DISK; }
-static const erase_fs_t FS = { 0, f_list, f_remove, f_mkdir, f_zero, f_flush, f_free };
+static const erase_fs_t FS = { 0, f_list, f_remove, f_mkdir, f_zero, f_flush, f_reclaim, f_free };
 
 static void disk(int wide) {
     memset(n_, 0, sizeof(n_));
-    changes = flushes = 0; fail_at = stop_after = -1; fill_error = 0; dirty_free = written = 0;
+    changes = flushes = 0; fail_at = stop_after = -1; fill_error = reclaim_error = 0; dirty_free = written = reclaimed = 0; lost = 9000;
     static const char *dirs[] = { "/EFI", "/EFI/BOOT", "/System", "/System/Fonts", "/System/Config", "/System/Security",
         "/apps", "/Users", "/Users/Shared", "/Users/ana", "/Users/ana/Notes", "/Users/ana/Notes/deep", "/Users/ana/empty",
         "/tmp", "/Applications", "/Applications/Cut.app", "/Applications/Cut.app/bin", "/Library", "/Library/Logs" };
@@ -168,7 +183,7 @@ static erase_state_t go(erase_t *e) {
     return e->state;
 }
 static void is_new(void) {
-    CHECK(personal() == 0 && dirty_free == 0 && intact_accounts() == 0);
+    CHECK(personal() == 0 && dirty_free == 0 && lost == 0 && intact_accounts() == 0);
     CHECK(!find(ERASE_MARKER) && !find("/System/Security/accounts.nlc") && !find("/tmp/erase-fill.0"));
     CHECK(find("/Users/Shared") && find("/Library/Logs") && find("/tmp") && find("/Applications"));
     CHECK(find("/System/Security") && find("/System/Config"));
@@ -205,11 +220,17 @@ int main(void) {
     disk(0);
     fill_error = 1;
     erase_init(&e);
-    while (e.state == ERASE_WORKING && e.phase < 8) erase_step(&e, &FS, scratch);
+    while (e.state == ERASE_WORKING && e.phase < 9) erase_step(&e, &FS, scratch);
     CHECK(personal() == 0 && intact_accounts() == 2);
     dirty_free = 0;                         /* known and shown: not judged here */
     while (erase_step(&e, &FS, scratch) == ERASE_WORKING) { }
     CHECK(e.state == ERASE_DONE && e.fill_incomplete);
+
+    /* Lost space cannot be freed: the same */
+    disk(0);
+    reclaim_error = 1;
+    CHECK(go(&e) == ERASE_DONE && e.fill_incomplete && lost == 9000);
+    CHECK(personal() == 0 && intact_accounts() == 0 && !find(ERASE_MARKER));
 
     /* Folders deeper than a path can name stop it before the accounts */
     disk(0);
