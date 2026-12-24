@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""
+NeolyxOS - mtools commands for the partitioned disk images of the tests.
+
+The QEMU tests prepare and read their disks with mcopy, mdir and so on, on an
+image that is one FAT volume. With this folder first in PATH the same commands
+work on a disk as the installer leaves it (scripts/make_gpt_image.sh): paths
+below /EFI go to the EFI partition, all others to the NXFS system partition
+through tools/nxfs. Any other image goes to the real program unchanged.
+
+Only what the tests use is here: mcopy [-o] [-n] [-s], mdir [-a] [-b] [-/],
+mmd, mdel, mrd, mtype and fsck.fat -n (which runs "nxfs check"). Anything else
+is an error, so that a test never passes on a command that did nothing.
+
+Copyright (c) 2026 KetiveeAI
+"""
+
+import fnmatch
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+NXFS = os.path.join(ROOT, "tools/nxfs/build/nxfs")
+ME = os.path.basename(sys.argv[0])
+ESP = 2048 * 512                    # docs/kernel/proposals/installer.md, "The disk contract"
+VALID = {"mcopy": "ons", "mdir": "ab/", "mmd": "", "mdel": "", "mrd": "", "mtype": "", "fsck.fat": "n"}
+
+
+def fail(text):
+    sys.stderr.write("%s (NXFS): %s\n" % (ME, text))
+    sys.exit(1)
+
+
+def real(args):
+    """The program itself, from the rest of PATH"""
+    path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.realpath(d or ".") != HERE)
+    program = shutil.which(ME, path=path)
+    if not program:
+        fail("the program is not installed")
+    os.execv(program, [ME] + args)
+
+
+def partitioned(image):
+    try:
+        with open(image, "rb") as f:
+            f.seek(512)
+            return f.read(8) == b"EFI PART"
+    except OSError:
+        return False
+
+
+def nxfs(*args, **kw):
+    return subprocess.run((NXFS,) + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+
+
+def must(*args):
+    r = nxfs(*args)
+    if r.returncode != 0:
+        fail(r.stderr.decode("utf-8", "replace").strip())
+    return r.stdout
+
+
+def listing(image, folder):
+    """[(path, is a folder, size)] or None when it is not there"""
+    r = nxfs("ls", image, folder)
+    if r.returncode != 0:
+        return None
+    out = []
+    for line in r.stdout.decode("utf-8", "surrogateescape").splitlines():
+        size, path = line.strip().split(" ", 1) if line.startswith(" ") else ("0", line)
+        out.append((path.rstrip("/"), path.endswith("/"), 0 if size == "-" else int(size)))
+    return out
+
+
+def inside(arg):
+    """/path of a ::/path argument"""
+    path = "/" + "/".join(p for p in arg[2:].split("/") if p)
+    if any(p in (".", "..") for p in path.split("/")):
+        fail("cannot use " + arg)
+    return path
+
+
+def is_dir(image, path):
+    found = listing(image, path)
+    return found is not None and not (len(found) == 1 and found[0][0] == path and not found[0][1])
+
+
+def exists(image, path):
+    return listing(image, path) is not None
+
+
+def join(folder, name):
+    return folder.rstrip("/") + "/" + name
+
+
+def expand(image, path):
+    folder, name = os.path.split(path)
+    if not any(c in name for c in "*?["):
+        return [path]
+    found = [p for p, _, _ in listing(image, folder) or [] if fnmatch.fnmatch(os.path.basename(p), name)]
+    if not found:
+        fail("%s: nothing matches" % path)
+    return found
+
+
+def mdir(image, flags, paths):
+    for path in paths or ["/"]:
+        folder, name = os.path.split(path)
+        if any(c in name for c in "*?["):
+            items = [i for i in listing(image, folder) or [] if fnmatch.fnmatch(os.path.basename(i[0]), name)]
+            if not items:
+                fail("%s: nothing matches" % path)
+        else:
+            items = listing(image, path)
+            if items is None:
+                fail("%s: not found" % path)
+        while items:
+            p, folder, size = items.pop(0)
+            if "b" in flags:
+                print("::" + p + ("/" if folder else ""))
+            else:
+                print("%-40s %12s" % (os.path.basename(p), "<DIR>" if folder else size))
+            if folder and "/" in flags:
+                items = (listing(image, p) or []) + items
+    if "b" not in flags:
+        out = nxfs("check", image).stdout.decode("utf-8", "replace")
+        free = [l.split(", ")[-1].split()[0] for l in out.splitlines() if l.endswith("blocks free")]
+        print("%30s bytes free" % (int(free[0]) * 4096 if free else 0))
+
+
+def copy_in(image, flags, sources, dest):
+    into = is_dir(image, dest)
+    if len(sources) > 1 and not into:
+        fail("%s is not a folder" % dest)
+    for s in sources:
+        to = join(dest, os.path.basename(s.rstrip("/"))) if into and s != "-" else dest
+        if s == "-" and into:
+            fail("standard input needs a file name")
+        if s != "-" and os.path.isdir(s):
+            if "s" not in flags:
+                fail("%s is a folder" % s)
+            if not exists(image, to):
+                must("mkdir", image, to)
+            must("fill", image, s, to)
+            continue
+        if exists(image, to) and "o" not in flags:
+            fail("%s is already there" % to)
+        if s == "-":
+            with tempfile.NamedTemporaryFile() as f:
+                shutil.copyfileobj(sys.stdin.buffer, f)
+                f.flush()
+                must("put", image, f.name, to)
+        else:
+            must("put", image, s, to)
+
+
+def copy_out(image, flags, sources, dest):
+    for s in [p for path in sources for p in expand(image, path)]:
+        if not exists(image, s):
+            fail("%s: not found" % s)
+        if is_dir(image, s) and "s" not in flags:
+            continue                            # as mcopy does
+        must("get", image, s, "-" if dest == "-" else join(dest, os.path.basename(s)) if os.path.isdir(dest) else dest)
+
+
+def fsck(image):
+    r = nxfs("check", image)
+    sys.stdout.write(r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace"))
+    if r.returncode not in (0, 3):
+        # What the tests look for in fsck.fat's output
+        print("Bad: share clusters, Truncat, Start cluster, Contains a free (see above)")
+        sys.exit(1)
+    sys.exit(0)
+
+
+def main():
+    args = sys.argv[1:]
+    if ME not in VALID:
+        fail("run this by the name of the command it stands for")
+    if ME == "fsck.fat":
+        images = [a for a in args if not a.startswith("-")]
+        if len(images) != 1 or not partitioned(images[0]):
+            real(args)
+        if [a for a in args if a.startswith("-")] != ["-n"]:
+            fail("only -n is supported")
+        fsck(images[0])
+    if "-i" not in args or args.index("-i") + 1 >= len(args):
+        real(args)
+    at = args.index("-i")
+    image = args[at + 1]
+    if "@@" in image or not partitioned(image):
+        real(args)
+    if not os.access(NXFS, os.X_OK):
+        fail("tools/nxfs is not built: make -C tools/nxfs")
+    rest = args[:at] + args[at + 2:]
+    flags, names = "", []
+    for a in rest:
+        if a.startswith("-") and a != "-":
+            flags += a[1:]
+        else:
+            names.append(a)
+    if set(flags) - set(VALID[ME]):
+        fail("option not supported: -" + flags)
+    efi = [n for n in names if n.startswith("::") and (inside(n) + "/").upper().startswith("/EFI/")]
+    if efi:
+        if len(efi) != len([n for n in names if n.startswith("::")]):
+            fail("both partitions in one command")
+        real(args[:at] + ["-i", "%s@@%d" % (image, ESP)] + args[at + 2:])
+    if ME == "mcopy":
+        if len(names) == 1:
+            names.append(".")
+        if len(names) < 2:
+            fail("nothing to copy")
+        *sources, dest = names
+        if dest.startswith("::") and not any(s.startswith("::") for s in sources):
+            copy_in(image, flags, sources, inside(dest))
+        elif not dest.startswith("::") and all(s.startswith("::") for s in sources):
+            copy_out(image, flags, [inside(s) for s in sources], dest)
+        else:
+            fail("one side must be the image, the other a file")
+        return
+    paths = [inside(n) for n in names]
+    if ME == "mdir":
+        mdir(image, flags, paths)
+        return
+    if not paths:
+        fail("no path given")
+    for path in paths:
+        if ME == "mmd":
+            if exists(image, path):
+                fail("%s is already there" % path)
+            must("mkdir", image, path)
+        elif ME == "mtype":
+            if is_dir(image, path):
+                fail("%s is a folder" % path)
+            sys.stdout.buffer.write(must("get", image, path, "-"))
+        else:
+            for p in expand(image, path):
+                if not exists(image, p):
+                    fail("%s: not found" % p)
+                if is_dir(image, p) != (ME == "mrd"):
+                    fail("%s: %s" % (p, "is a folder" if ME == "mdel" else "is not a folder"))
+                if ME == "mrd" and listing(image, p):
+                    fail("%s is not empty" % p)
+                must("rm", image, p)
+
+
+main()

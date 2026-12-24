@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -396,6 +397,19 @@ static pieces_t pieces_of(uint64_t n, const char *path) {
     return l;
 }
 
+/* A move that a power cut stopped is noted in the superblock (format 2) and
+ * ended by the next mount: until then what moves may have a name in the old
+ * folder and one in the new, and a folder that moves may lead back to either */
+static int moving(uint64_t n, uint64_t a, uint64_t b) {
+#ifdef NXFS_CHAIN_MAGIC
+    const nxfs_move_t *m = &sb->move;
+    return sb->version >= 2 && m->inode == n && (a == m->from || a == m->to) && (b == m->from || b == m->to);
+#else
+    (void)n; (void)a; (void)b;
+    return 0;
+#endif
+}
+
 static void check_inode(uint64_t n, uint64_t parent, int is_dir, const char *path, int depth);
 
 static void check_dir(uint64_t n, uint64_t parent, const pieces_t *l, const char *path, int depth) {
@@ -422,7 +436,7 @@ static void check_dir(uint64_t n, uint64_t parent, const pieces_t *l, const char
                 if (is_dot(name)) {
                     dots++;
                     uint64_t want = name[1] ? parent : n;
-                    if (de->inode != want) problem("%s: its %s entry leads to inode %llu, not %llu", path, name,
+                    if (de->inode != want && !(name[1] && moving(n, de->inode, parent))) problem("%s: its %s entry leads to inode %llu, not %llu", path, name,
                                                    (unsigned long long)de->inode, (unsigned long long)want);
                     continue;
                 }
@@ -442,6 +456,7 @@ static void check_dir(uint64_t n, uint64_t parent, const pieces_t *l, const char
 
 static void check_inode(uint64_t n, uint64_t parent, int is_dir, const char *path, int depth) {
     if (n == 0 || n >= sb->total_inodes) { problem("%s: leads to inode %llu, which does not exist", path, (unsigned long long)n); return; }
+    if (named_in[n] && named_in[n] != parent && moving(n, named_in[n], parent)) return;
     if (named_in[n]) { problem("%s: inode %llu has two names", path, (unsigned long long)n); return; }
     named_in[n] = (uint32_t)parent;
     if (!bit(inode_map, n)) problem("%s: its inode %llu is marked as free", path, (unsigned long long)n);
@@ -489,7 +504,11 @@ static int check(void) {
     inode_map = meta + sb->inode_bitmap_block * BS;
 
 #ifdef NXFS_CHAIN_MAGIC
-    if (sb->version >= 2 && sb->move.inode) {
+    const nxfs_move_t *m = &sb->move;
+    if (sb->version >= 2 && (m->inode | m->from | m->to | m->checksum) != 0 &&
+        (m->checksum != crc(m, offsetof(nxfs_move_t, checksum)) || !m->inode || !m->from || !m->to)) {
+        problem("the note of an unfinished move is damaged, and the volume cannot be mounted");
+    } else if (sb->version >= 2 && m->inode) {
         printf("NOTE: a move was cut off; the next start finishes it (inode %llu). Until then it may have two names.\n",
                (unsigned long long)sb->move.inode);
     }

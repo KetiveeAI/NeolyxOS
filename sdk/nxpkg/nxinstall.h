@@ -39,8 +39,8 @@
  * new version or no app. It needs these rules from the volume: rename
  * leaves the old name, the new name or both, never neither; flush puts
  * everything before it on the media. The kernel's FAT driver keeps them
- * (kernel/src/fs/fat.c, tests/host/install_powercut_test.c); NXFS has not
- * been checked and is not a volume apps are installed on.
+ * (kernel/src/fs/fat.c), and so does its NXFS driver (nxfs.c); both are
+ * tested by tests/host/install_powercut_test.c.
  *
  * Every refusal, failure and success is reported through fs->log as one
  * line ("nxinstall: ..."), which the caller appends to its install log.

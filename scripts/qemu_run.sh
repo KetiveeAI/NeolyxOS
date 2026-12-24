@@ -214,10 +214,19 @@ summary() { echo "$1=$2" >> "$SUMMARY"; }
 cp "$IMAGE" "$WORK/boot.img" || fail "cannot copy $IMAGE"
 # The FAT volume with \EFI: the whole image, or the partition at sector 2048
 FAT="$WORK/boot.img"
+NXFS=0
 if [ "$(dd if="$IMAGE" bs=1 skip=512 count=8 status=none | tr -d '\0')" = "EFI PART" ]; then
     FAT="$WORK/boot.img@@1048576"
     mdir -i "$FAT" ::/EFI/BOOT >/dev/null 2>&1 || fail "$IMAGE has no EFI partition at sector 2048"
-    log "partitioned image: started as it is, without adding the Setup marker"
+    marker='# NeolyxOS first-run setup marker (written by scripts/qemu_run.sh)\n[setup]\n'
+    if make -s -C "$ROOT/tools/nxfs" >&2 && "$ROOT/tools/nxfs/build/nxfs" where "$WORK/boot.img" >/dev/null 2>&1; then
+        printf "$marker" | "$ROOT/tools/nxfs/build/nxfs" put "$WORK/boot.img" - /System/Config/setup_complete.nlc >/dev/null \
+            || fail "cannot write the Setup marker into the NXFS partition of the image copy"
+        NXFS=1
+    else    # FAT32, behind the 512 MiB EFI partition
+        printf "$marker" | mcopy -o -i "$WORK/boot.img@@$((1050624 * 512))" - ::/System/Config/setup_complete.nlc \
+            || fail "cannot write the Setup marker into the system partition of the image copy"
+    fi
 else
     mdir -i "$FAT" ::/System >/dev/null 2>&1 || mmd -i "$FAT" ::/System
     mdir -i "$FAT" ::/System/Config >/dev/null 2>&1 || mmd -i "$FAT" ::/System/Config
@@ -311,6 +320,7 @@ while [ "$(elapsed_s)" -lt "$BOOT_TIMEOUT" ]; do
 done
 BOOT_S=$(elapsed_s)
 STATUS=0
+STOPPED=0
 if [ "$READY" -eq 1 ]; then
     log "desktop ready after ${BOOT_S} s"
     summary boot_ready_s "$BOOT_S"
@@ -471,6 +481,19 @@ if [ "$SHOT" -eq 1 ] && alive; then
     fi
 fi
 
+# An NXFS volume (scripts/make_gpt_image.sh) must be whole after a run. The
+# VM is stopped first, as by a power cut: lost space is reported, not failed.
+if [ "$NXFS" -eq 1 ]; then
+    if alive; then kill -9 "$QEMU_PID"; wait "$QEMU_PID" 2>/dev/null; fi
+    "$ROOT/tools/nxfs/build/nxfs" check "$WORK/boot.img" > "$OUT/volume.txt" 2>&1
+    rc=$?
+    volume="$(grep -m1 '^RESULT: ' "$OUT/volume.txt" | cut -c9-)"
+    summary volume "\"${volume:-cannot be checked}\""
+    log "NXFS volume: ${volume:-cannot be checked, see $OUT/volume.txt}"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || STATUS=1
+    STOPPED=1
+fi
+
 summary user_faults "$(grep -ac '^\[FAULT\] Vector' "$SERIAL")"
 if fatal; then
     log "the system went down:"
@@ -480,7 +503,7 @@ if fatal; then
 else
     summary system_down no
 fi
-alive || { log "QEMU exited early"; summary qemu_exited_early yes; }
+[ "$STOPPED" -eq 1 ] || alive || { log "QEMU exited early"; summary qemu_exited_early yes; }
 
 summary status "$([ "$STATUS" -eq 0 ] && echo pass || echo fail)"
 log "summary: $SUMMARY"

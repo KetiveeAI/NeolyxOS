@@ -179,8 +179,8 @@ def boot_menu(vm, out, check):
 
 def run_all(source, out, scenarios):
     """Runs every (name, function(vm, out, check), stand-in on the image) on a
-    machine of its own, all at once: nothing here measures time or memory. A
-    function's attribute "prepare"(image, work) may change the image first and
+    machine of its own, all at once: nothing here measures time or memory. With
+    NEOLYX_VMS=1 in the environment, one after the other. A function's attribute "prepare"(image, work) may change the image first and
     return more QEMU arguments."""
     os.makedirs(out, exist_ok=True)
     bad = []
@@ -210,12 +210,21 @@ def run_all(source, out, scenarios):
         finally:
             if vm:
                 vm.kill()
+                if q.partitioned(vm.image):     # the system on NXFS: must be whole after it
+                    said = q.subprocess.run(["fsck.fat", "-n", vm.image], stdout=q.subprocess.PIPE,
+                                            stderr=q.subprocess.STDOUT).stdout.decode("latin1")
+                    check("RESULT: CLEAN" in said or "RESULT: LOST SPACE" in said, "the NXFS volume is whole")
+                    if "RESULT: CLEAN" not in said:
+                        q.log(name + ": " + said.strip().replace("\n", " | "))
             shutil.rmtree(work, ignore_errors=True)
             shutil.rmtree(disks, ignore_errors=True)
 
     jobs = [threading.Thread(target=run, args=j) for j in scenarios]
+    alone = os.environ.get("NEOLYX_VMS") == "1"
     for j in jobs:
         j.start()
+        if alone:
+            j.join()
     for j in jobs:
         j.join()
     q.log("RESULT: " + ("FAIL" if bad else "PASS"))

@@ -21,6 +21,8 @@ is killed with SIGKILL. Every copy is then booted: the desktop must repair
 /Applications by itself, and afterwards version 1 (first four points) or
 version 2 must be there byte for byte, with nothing left over, listed in
 the app drawer, on a volume fsck.fat finds no shared or broken files on.
+With an NXFS disk (scripts/make_gpt_image.sh) the two "moving" points cannot
+be seen, and tools/nxfs checks the volume.
 
 Usage: scripts/qemu_install_powercut_test.py [--image FILE] [--out DIR] [--kill POINT]
   --image FILE  image from build_all.sh and rebuild_image.sh (never written)
@@ -52,6 +54,7 @@ READY = b"[DESKTOP] Initial render complete"
 APP, STAGING, PREVIOUS = "CutTest.app", ".staging-CutTest.app", ".previous-CutTest.app"
 POINTS = {"staging": 1, "moving-old": 1, "between": 1, "moving-new": 1, "cleanup": 2}
 STAGING_WRITES = 200        # disk writes a second while files are staged
+STAGING_WRITES_NXFS = 20    # which needs far fewer for the same files
 # Screen positions at 1280x800: "Install" of the only package in the
 # Installer's window, and "Install" in the desktop's dialog.
 INSTALLER_BUTTON, DIALOG_BUTTON = (370, 187), (568, 433)
@@ -74,8 +77,20 @@ def run(*args, **kw):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw).stdout
 
 
+def partitioned(path):
+    """Whether the image is a disk as the installer leaves it: a FAT32 EFI
+    partition and an NXFS system partition (scripts/make_gpt_image.sh)"""
+    with open(path, "rb") as f:
+        f.seek(512)
+        return f.read(8) == b"EFI PART"
+
+
 class Volume:
-    """Reads the FAT32 image while QEMU writes it."""
+    """Reads the volume at / in an image while QEMU writes it: FAT32, or NXFS
+    on a partitioned disk. Folders are known by their first cluster or inode."""
+
+    def __new__(cls, path):
+        return object.__new__(NxfsVolume if cls is Volume and partitioned(path) else cls)
 
     def __init__(self, path):
         self.f = open(path, "rb", buffering=0)
@@ -141,6 +156,49 @@ class Volume:
         return None
 
 
+class NxfsVolume(Volume):
+    def __init__(self, path):
+        tool = os.path.join(ROOT, "tools/nxfs/build/nxfs")
+        self.at = int(run(tool, "where", path).split()[0])
+        self.f = open(path, "rb", buffering=0)
+        self.table, _, _, self.root = struct.unpack_from("<4Q", self.block(0), 48)
+
+    def block(self, n, count=1):
+        return os.pread(self.f.fileno(), count * 4096, self.at + n * 4096)
+
+    def inode(self, n):
+        return self.block(self.table + n // 15)[n % 15 * 272:][:272]
+
+    def listing(self, folder):
+        """name -> (inode, size). An inode with two names shows up under both"""
+        out, node = {}, self.inode(folder)
+        for i in range(12):             # a test's folder never needs more
+            start, count = struct.unpack_from("<QI", node, 64 + 16 * i)
+            raw, pos = self.block(start, min(count, 1000)), 0
+            while pos + 12 <= len(raw):
+                inode, length, chars = struct.unpack_from("<QHB", raw, pos)
+                if length < 12:
+                    break
+                if inode:
+                    name = raw[pos + 12:pos + 12 + chars].decode("utf-8", "replace")
+                    out[name] = (inode, struct.unpack_from("<Q", self.inode(inode), 16)[0])
+                pos += length
+        return out
+
+
+def wait_alone():
+    """Until no other VM runs on this machine"""
+    told = False
+    end = time.time() + 3 * 3600
+    while subprocess.run(["pgrep", "-x", "qemu-system-x86"], stdout=subprocess.DEVNULL).returncode == 0:
+        if not told:
+            log("waiting for another VM to end")
+            told = True
+        if time.time() > end:
+            stop("another VM is still running")
+        time.sleep(0.5)
+
+
 class Vm:
     def __init__(self, image, serial, work, extra=(), port=0):
         for ovmf in ("/usr/share/ovmf/OVMF.fd", "/usr/share/OVMF/OVMF.fd", "/usr/share/qemu/OVMF.fd"):
@@ -156,6 +214,9 @@ class Vm:
         self.sockdir = tempfile.mkdtemp(prefix="nxmon-", dir="/tmp")
         mon, errors = os.path.join(self.sockdir, "mon.sock"), os.path.join(self.sockdir, "stderr")
         drive = "file=%s,format=raw,if=none,id=boot" % image
+        if os.environ.get("NEOLYX_VMS") == "1":
+            wait_alone()
+        self.started = time.time()
         with open(errors, "wb") as err:
             self.p = subprocess.Popen(
                 ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-bios", ovmf, "-machine", "usb=off",
@@ -254,7 +315,7 @@ class Vm:
             return "no confirm dialog"
         time.sleep(1.5)
         # At full speed the whole install is over before the first look
-        self.write_limit(STAGING_WRITES)
+        self.write_limit(STAGING_WRITES_NXFS if partitioned(self.image) else STAGING_WRITES)
         self.click(*DIALOG_BUTTON)
         if not self.wait(b"confirmed by the user", 15):
             return "the dialog's Install button was not hit"
@@ -396,6 +457,12 @@ def main():
         vol.close()
         vm.kill()
         for point in wanted:
+            # NXFS renames within a folder with one block write (nxfs_test's
+            # power cuts), so there is no moment with both names to see
+            if point.startswith("moving-") and point not in copies and partitioned(a.image):
+                results.append("PASS %s: cannot happen on NXFS, both names were never seen together" % point)
+                log(results[-1])
+                continue
             bad = check_after_boot(point, copies[point], a.out, work) if point in copies else ["never seen on the disk"]
             line = "%s %s: %s" % ("FAIL" if bad else "PASS", point,
                                   "; ".join(bad) or "version %d whole after the next start" % POINTS[point])

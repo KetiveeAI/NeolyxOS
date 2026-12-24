@@ -129,6 +129,8 @@ def check_disk(tool, disk, work):
     check(all(f in files for f in ("BOOTX64.EFI", "KERNEL.BIN", "DESKTOP.ELF")) and "BOOTX64.NEW" not in files,
           "it holds the loader, the kernel and the desktop")
     os.remove(esp)
+    r = subprocess.run([tool, "check", disk], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    check(r.returncode == 0, "tools/nxfs finds no damage and no lost space on the system partition")
     rc, apps = nxfs(tool, disk, "ls", "/apps")
     check(rc == 0 and b"Notes" in apps, "the system partition holds the apps")
     rc, users = nxfs(tool, disk, "ls", "/Users")

@@ -87,6 +87,8 @@ def personal(image, work, notes=60, free=None):
 
 def large_clusters(image, work):
     """The same files on a disk with 4 KB clusters, as disks above 260 MB have"""
+    if q.partitioned(image):            # NXFS blocks are 4 KB on every disk
+        return personal(image, work, 60, 64 << 20)
     files = os.path.join(work, "files")
     os.mkdir(files)
     q.run("mcopy", "-s", "-i", image, "::/*", files)
@@ -248,7 +250,8 @@ def cut_at(line, name, slow, notes=60, slower=None):
                     is_new(again, check, out, name)
         finally:
             again.kill()
-    scenario.prepare = lambda image, work: personal(image, work, notes, 300000)
+    # NXFS fills 300 KB in one step, too fast to see
+    scenario.prepare = lambda image, work: personal(image, work, notes, 6 << 20 if q.partitioned(image) else 300000)
     return scenario
 
 

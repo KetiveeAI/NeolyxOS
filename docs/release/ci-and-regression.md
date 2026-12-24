@@ -72,7 +72,13 @@ finds the partition itself.
 
 ```
 scripts/regression.sh [--skip "nettest"]
+scripts/regression.sh --fs nxfs
 ```
+
+The second line is the same set with the system on an NXFS partition, as on an
+installed disk (`docs/filesystem/nxfs-as-root.md`). Both must pass. `--normal-mem 2G`
+is for a machine that cannot spare 4 GB, and `NEOLYX_VMS=1` in the environment keeps
+the Python tests to one VM at a time.
 
 Runs the registry check, host tests and the `--werror` build, then boots
 two VM profiles (owner decision 2026-11-01: VMs first, low resources
