@@ -1,6 +1,6 @@
 # NeolyxOS public beta: release notes (DRAFT)
 
-> Draft for the owner, not published. Written against `main` at 90fd9c2 on
+> Draft for the owner, not published. Written against `main` at 44b100e on
 > 2026-12-24. Before a release: fill in the fields in angle brackets, check
 > section "Known limits" against the release commit, remove this box.
 
