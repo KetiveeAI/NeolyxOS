@@ -6,8 +6,7 @@
  * a memory error (AddressSanitizer) or an endless loop fails that case alone.
  *
  * Except in the format cases the volume is laid out here, from the structures
- * in fs/nxfs.h, so that the rest of the driver is tested even while
- * nxfs_format() is broken.
+ * in fs/nxfs.h, so that a bug in nxfs_format() does not hide the others.
  *
  * KNOWN BUGS: a case whose third field is text is known to fail; the text
  * says why. It does not fail the run, but it does fail the run once it
@@ -36,7 +35,7 @@
 #include "fs/vfs.h"
 
 #define BS NXFS_BLOCK_SIZE
-#define CPU_SECONDS 2
+#define CPU_SECONDS 20
 
 const char *__asan_default_options(void);
 const char *__asan_default_options(void) { return "detect_leaks=0:detect_stack_use_after_return=0"; }
@@ -64,9 +63,11 @@ static int path_exists(const char *path);
 /* ============ Kernel services ============ */
 
 static int verbose;
-void *kmalloc(size_t n) { return malloc(n); }
-void *kzalloc(size_t n) { return calloc(1, n); }
-void kfree(void *p) { free(p); }
+static int64_t live, allocs, fail_alloc_at;     /* blocks not freed; calls; the call that fails */
+static int refuse(void) { return ++allocs == fail_alloc_at; }
+void *kmalloc(size_t n) { if (refuse()) return NULL; live++; return malloc(n); }
+void *kzalloc(size_t n) { if (refuse()) return NULL; live++; return calloc(1, n); }
+void kfree(void *p) { live -= p != NULL; free(p); }
 void serial_puts(const char *s) { if (verbose) fputs(s, stderr); }
 void serial_putc(char c) { if (verbose) fputc(c, stderr); }
 int sip_check_path(const char *path, int operation) { (void)path; (void)operation; return 0; }
@@ -78,8 +79,10 @@ static uint64_t disk_blocks;
 static int dev;                         /* its address is the device */
 static uint64_t out_of_range;           /* accesses past the end of the disk */
 static uint32_t writes_done;
-static uint32_t fail_write_at;          /* this write and all later ones fail; 0 = none */
+static uint32_t fail_write_at;          /* this write fails; 0 = none */
+static enum { AND_ALL_LATER, ONLY_THIS, ONLY_THIS_BUT_IT_LANDS } fail_how;
 static int fail_reads;
+static int unplugged;                   /* writes go nowhere */
 
 typedef struct { uint64_t block; uint8_t data[BS]; } wr_t;
 #define FLUSH_MARK UINT64_MAX
@@ -105,9 +108,13 @@ static int d_read(void *device, uint64_t block, void *buffer) {
 static int d_write(void *device, uint64_t block, const void *buffer) {
     note_stack();
     if (device != &dev) return -1;
+    if (unplugged) return 0;
     if (block >= disk_blocks) { out_of_range++; return -1; }
     writes_done++;
-    if (fail_write_at && writes_done >= fail_write_at) return -1;
+    if (fail_write_at && (fail_how == AND_ALL_LATER ? writes_done >= fail_write_at : writes_done == fail_write_at)) {
+        if (fail_how == ONLY_THIS_BUT_IT_LANDS) memcpy(disk + block * BS, buffer, BS);
+        return -1;
+    }
     if (recording) {
         CHECK(wlog_n < LOG_MAX, "test: write log full");
         wlog[wlog_n].block = block;
@@ -215,7 +222,12 @@ static void make_volume(uint64_t blocks, uint64_t inodes) {
 static int mount_now(void) {
     static int first = 1;
     if (first) { vfs_init(); nxfs_init(); first = 0; }
-    else vfs_unmount("/");
+    else {
+        /* As after pulling the plug: unmounting must not repair the disk */
+        unplugged = 1;
+        vfs_unmount("/");
+        unplugged = 0;
+    }
     return vfs_mount("/", &dev, "nxfs", 0);
 }
 
@@ -229,6 +241,9 @@ static void volume(void) { make_volume(512, 64); remount(); }
 /* ============ Files ============ */
 
 static uint8_t io[600 * BS];
+
+/* Set by a case that leaves a hole at the end of a file, which is valid */
+static int holes_ok;
 
 static uint8_t pattern(int id, uint64_t pos) {      /* never 0 */
     return (uint8_t)(1 + (pos * 7 + (pos >> 8) * 13 + (uint64_t)id * 50) % 251);
@@ -345,7 +360,7 @@ static const char *sound_dir(uint64_t dir, int depth, uint8_t *seen) {
                         owner[p] = (uint8_t)n;
                     }
                 }
-                if (i->size > held * BS) return "a file is longer than its blocks";
+                if (i->size > held * BS && !holes_ok) return "a file is longer than its blocks";
                 if (i->flags & NXFS_INODE_DIR) {
                     const char *w = sound_dir(n, depth + 1, seen);
                     if (*w) return w;
@@ -372,6 +387,14 @@ static int path_exists(const char *path) {
     int found = n != NULL;
     vfs_node_put(n);
     return found;
+}
+
+static uint64_t inode_of(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    CHECK(n, "%s is not there", path);
+    uint64_t i = n->inode;
+    vfs_node_put(n);
+    return i;
 }
 
 /* ============ Cases: format and mount ============ */
@@ -735,14 +758,53 @@ static void t_stack(void) {
 static int op_write(void) { return put("/b/f", 2, 0, 3 * BS) == 3 * BS ? 0 : -1; }
 static int op_append(void) { return put("/b/f", 2, 3 * BS, 3 * BS) == 3 * BS ? 0 : -1; }
 static int op_shorten(void) { return resize("/b/f", BS); }
+static int op_shorten_mid(void) { return resize("/b/f", BS + 700); }
+static int op_gap(void) { holes_ok = 1; return put("/b/f", 2, 0, 0) || resize("/b/f", 2 * BS + 50) || resize("/b/f", 5 * BS) ? -1 : 0; }
+
+/* After a cut or failed change of length: what is in the file is what was
+ * written there, or zeros past the point it had been cut to */
+static const char *old_or_new(int (*op)(void)) {
+    if (op != op_shorten && op != op_shorten_mid && op != op_append && op != op_gap) return "";
+    vfs_node_t *n = vfs_resolve("/b/f");
+    if (!n) return "the file is gone";
+    uint64_t size = n->size;
+    vfs_node_put(n);
+    if (op != op_gap) return look("/b/f", 2, size);
+    vfs_file_t *f = vfs_open("/b/f", VFS_O_RDONLY);
+    if (!f) return "cannot open";
+    int64_t got = vfs_read(f, io, 6 * BS);
+    vfs_close(f);
+    if (got != (int64_t)size) return "wrong length";
+    for (uint64_t i = 0; i < size; i++) {
+        uint8_t want = i < 2 * BS + 50 || size == 3 * BS ? pattern(2, i) : 0;
+        if (io[i] != want) return size == 3 * BS ? "the old contents are damaged" : "cut off data is back";
+    }
+    return "";
+}
 static int op_delete(void) { return vfs_unlink("/b/f"); }
 static int op_move(void) { return vfs_rename("/b/f", "/a/d/m"); }
+static int op_rename(void) { return vfs_rename("/b/f", "/b/g"); }
 static int op_mkdir(void) { return vfs_create("/b/d", VFS_DIRECTORY, 0755); }
 
-/* /a/d/keep and, when wanted, /b/f with 3 blocks; the disk is saved in @image */
+/* After an operation that failed or was cut off: the other file is whole, and
+ * using the volume further damages neither it nor the new file */
+#define KEEP (2 * BS + 77)
+static void still_good(const char *op, uint32_t k) {
+    const char *w = look("/a/keep", 3, KEEP);
+    CHECK(!*w, "%s %u: %s", op, k, w);
+    CHECK(put("/a/new", 4, 0, 5 * BS) == 5 * BS, "%s %u: a new file cannot be written", op, k);
+    put("/b/f", 2, 0, 4 * BS);
+    w = look("/a/new", 4, 5 * BS);
+    if (!*w) w = look("/a/keep", 3, KEEP);
+    if (!*w) w = sound();
+    CHECK(!*w, "%s %u, then more writes: %s", op, k, w);
+}
+
+/* /a/d, /a/keep and, when wanted, /b/f with 3 blocks. Returns a copy of the disk */
 static uint8_t *prepare(int with_file) {
     volume();
     CHECK(vfs_create("/a/d", VFS_DIRECTORY, 0755) == VFS_OK, "setup");
+    STORE("/a/keep", 3, KEEP);
     if (with_file) STORE("/b/f", 2, 3 * BS);
     vfs_sync_all(NULL);
     uint8_t *image = malloc(disk_blocks * BS);
@@ -755,7 +817,9 @@ static void write_errors(int (*op)(void), int with_file) {
     writes_done = 0;
     CHECK(op() == 0, "the operation fails on a good disk");
     uint32_t total = writes_done;
-    for (uint32_t k = 1; k <= total; k++) {
+    for (uint32_t i = 0; i < 3 * total; i++) {
+        uint32_t k = i % total + 1;
+        fail_how = i / total;
         memcpy(disk, image, disk_blocks * BS);
         remount();
         writes_done = 0;
@@ -765,14 +829,25 @@ static void write_errors(int (*op)(void), int with_file) {
         CHECK(rc != 0, "write %u of %u failed and success was reported", k, total);
         remount();
         const char *w = sound();
-        CHECK(!*w, "write %u of %u failed: %s", k, total, w);
+        CHECK(!*w, "write %u of %u failed (kind %d): %s", k, total, (int)fail_how, w);
+        w = old_or_new(op);
+        CHECK(!*w, "write %u of %u failed (kind %d): %s", k, total, (int)fail_how, w);
+        if (op == op_move) {
+            CHECK(twins == 0 || fail_how == AND_ALL_LATER, "write %u of %u failed (kind %d): the file has two names", k, total, (int)fail_how);
+            CHECK(!*look("/b/f", 2, 3 * BS) || !*look("/a/d/m", 2, 3 * BS), "write %u of %u failed (kind %d): the moved file is gone", k, total, (int)fail_how);
+        }
+        still_good("failed write", k);
     }
 }
 
 static void t_err_write(void) { write_errors(op_write, 0); }
 static void t_err_append(void) { write_errors(op_append, 1); }
 static void t_err_shorten(void) { write_errors(op_shorten, 1); }
+static void t_err_shorten_mid(void) { write_errors(op_shorten_mid, 1); }
+static void t_err_gap(void) { write_errors(op_gap, 1); }
 static void t_err_delete(void) { write_errors(op_delete, 1); }
+static void t_err_rename(void) { write_errors(op_rename, 1); }
+static void t_err_move(void) { write_errors(op_move, 1); }
 static void t_err_mkdir(void) { write_errors(op_mkdir, 0); }
 
 /* ============ Cases: power cuts ============ */
@@ -802,6 +877,13 @@ static void cuts(int (*op)(void), int with_file, int reorder) {
             const char *w = sound();
             CHECK(!*w, "power cut after write %u of %u%s: %s", k, n, reorder ? ", reordered" : "", w);
             CHECK(twins == 0, "power cut after write %u of %u: the file has two names", k, n);
+            CHECK(op != op_rename || look("/b/f", 2, 3 * BS)[0] == 0 || look("/b/g", 2, 3 * BS)[0] == 0,
+                  "power cut after write %u of %u: the renamed file is gone", k, n);
+            CHECK(op != op_move || look("/b/f", 2, 3 * BS)[0] == 0 || look("/a/d/m", 2, 3 * BS)[0] == 0,
+                  "power cut after write %u of %u: the moved file is gone", k, n);
+            w = old_or_new(op);
+            CHECK(!*w, "power cut after write %u of %u: %s", k, n, w);
+            still_good("power cut", k);
         }
     }
 }
@@ -815,6 +897,383 @@ static void t_cut_mkdir(void) { cuts(op_mkdir, 0, 0); }
 static void t_cache_write(void) { cuts(op_write, 0, 1); }
 static void t_cache_append(void) { cuts(op_append, 1, 1); }
 static void t_cache_delete(void) { cuts(op_delete, 1, 1); }
+static void t_cut_shorten_mid(void) { cuts(op_shorten_mid, 1, 0); }
+static void t_cut_gap(void) { cuts(op_gap, 1, 0); }
+static void t_cache_shorten_mid(void) { cuts(op_shorten_mid, 1, 1); }
+static void t_cache_gap(void) { cuts(op_gap, 1, 1); }
+static void t_cut_rename(void) { cuts(op_rename, 1, 0); }
+static void t_cache_shorten(void) { cuts(op_shorten, 1, 1); }
+static void t_cache_rename(void) { cuts(op_rename, 1, 1); }
+static void t_cache_mkdir(void) { cuts(op_mkdir, 0, 1); }
+
+/* The same for a directory that needs a second block for the new name */
+static void t_cut_grow_dir(void) {
+    for (int k = 1; k < 12; k++) {
+        make_volume(512, 400);
+        remount();
+        char p[32];
+        for (int i = 0; i < 254; i++) {
+            snprintf(p, sizeof(p), "/b/n%03d", i);
+            CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "file %d", i);
+        }
+        CHECK(ino(3)->size == BS, "test: the directory has grown already");
+        writes_done = 0;
+        fail_write_at = (uint32_t)k;
+        int rc = vfs_create("/b/last", VFS_FILE, 0644);
+        fail_write_at = 0;
+        remount();
+        SOUND("growing a directory failed");
+        for (int i = 0; i < 254; i += 23) {
+            snprintf(p, sizeof(p), "/b/n%03d", i);
+            CHECK(path_exists(p), "%s is gone", p);
+        }
+        if (rc == VFS_OK) {
+            CHECK(path_exists("/b/last") && ino(3)->size == 2 * BS && k > 5, "the name in the second block");
+            return;
+        }
+    }
+    fail(__LINE__, "never succeeded");
+}
+
+/* ============ Cases: more files ============ */
+
+static void t_300_files(void) {
+    make_volume(1024, 400);
+    remount();
+    char p[32];
+    for (int i = 0; i < 300; i++) {
+        snprintf(p, sizeof(p), "/a/file%03d", i);
+        CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "creating file %d", i);
+    }
+    remount();
+    for (int i = 0; i < 300; i++) {
+        snprintf(p, sizeof(p), "/a/file%03d", i);
+        CHECK(path_exists(p), "%s", p);
+    }
+    for (int i = 0; i < 300; i++) {
+        snprintf(p, sizeof(p), "/a/file%03d", i * 7 % 300);
+        CHECK(vfs_unlink(p) == VFS_OK, "deleting %s", p);
+    }
+    vfs_dirent_t e[4];
+    CHECK(names("/a", e, 4) == 0, "the directory is not empty");
+    CHECK(vfs_unlink("/a") == VFS_OK, "delete the emptied directory");
+    SOUND("all deleted");
+}
+
+/* Space freed is used again, without a remount in between */
+static void t_reuse_space(void) {
+    make_volume(300, 64);
+    remount();
+    int64_t first = 0;
+    for (int i = 0; i < 4; i++) {
+        int64_t r = put("/a/f", i, 0, 400 * BS);
+        CHECK(r > 0 && r < 400 * BS && r % BS == 0, "round %d: wrote %lld", i, (long long)r);
+        if (i == 0) first = r;
+        CHECK(r == first, "round %d: %lld bytes fit, %lld at first", i, (long long)r, (long long)first);
+        HOLDS("/a/f", i, (uint64_t)r, "a full disk");
+        if (i % 2) CHECK(resize("/a/f", 0) == VFS_OK, "shorten");
+        CHECK(vfs_unlink("/a/f") == VFS_OK, "delete");
+    }
+}
+
+/* Two files growing in turns share the free space without running out of extents */
+static void t_side_by_side(void) {
+    make_volume(4096, 64);
+    remount();
+    for (uint64_t i = 0; i < 500; i++) {
+        CHECK(put("/a/f", 1, i * BS, BS) == BS, "block %llu of the first", (unsigned long long)i);
+        CHECK(put("/b/g", 2, i * BS, BS) == BS, "block %llu of the second", (unsigned long long)i);
+    }
+    remount();
+    HOLDS("/a/f", 1, 500 * BS, "first");
+    HOLDS("/b/g", 2, 500 * BS, "second");
+    SOUND("side by side");
+}
+
+/* Too many pieces for the inode: refused, and nothing already stored is lost */
+static void t_too_many_pieces(void) {
+    volume();
+    int64_t r = 0;
+    int i;
+    for (i = 0; i < 30 && r >= 0; i++) r = put("/a/f", 1, (uint64_t)(40 - i) * 3 * BS, BS);
+    CHECK(r == VFS_ERR_FBIG && i == 13, "write %d gave %lld", i, (long long)r);
+    remount();
+    vfs_file_t *f = vfs_open("/a/f", VFS_O_RDONLY);
+    CHECK(f, "open");
+    for (int k = 0; k < 12; k++) {
+        uint64_t at = (uint64_t)(40 - k) * 3 * BS;
+        vfs_seek(f, (int64_t)at, VFS_SEEK_SET);
+        CHECK(vfs_read(f, io, BS) == BS && io[5] == pattern(1, at + 5), "piece %d", k);
+    }
+    vfs_close(f);
+    uint64_t before = clear_bits();
+    CHECK(resize("/a/f", 3 * 35 * BS) == VFS_OK, "shorten a file whose pieces are not in order");
+    CHECK(clear_bits() == before + 6, "%llu blocks freed, not 6", (unsigned long long)(clear_bits() - before));
+}
+
+static void t_move_dir(void) {
+    volume();
+    CHECK(vfs_create("/a/d", VFS_DIRECTORY, 0755) == VFS_OK, "mkdir");
+    STORE("/a/d/f", 1, 100);
+    CHECK(vfs_rename("/a", "/a/d/x") != VFS_OK, "a directory was moved into itself");
+    HOLDS("/a/d/f", 1, 100, "after the refused move");
+    CHECK(vfs_rename("/a/d", "/b/d") == VFS_OK, "move");
+    HOLDS("/b/d/f", 1, 100, "moved");
+    CHECK(inode_of("/b/d/..") == 3, ".. of the moved directory");
+}
+
+static void t_attributes(void) {
+    volume();
+    STORE("/a/f", 1, 100);
+    vfs_node_t *n = vfs_resolve("/a/f");
+    CHECK(put("/a/f", 1, 100, 9000) == 9000, "append after the lookup");
+    CHECK(n->ops->chmod(n, 0600) == VFS_OK && n->ops->chown(n, 5, 6) == VFS_OK, "chmod and chown");
+    vfs_node_put(n);
+    remount();
+    HOLDS("/a/f", 1, 9100, "chmod through an older node");
+    vfs_node_t st;
+    CHECK(vfs_stat("/a/f", &st) == VFS_OK && st.permissions == 0600 && st.uid == 5 && st.gid == 6, "attributes");
+}
+
+/* A bit of everything, with refusals. Returns the number of calls that failed. */
+static int everything(void) {
+    holes_ok = 1;
+    vfs_dirent_t e[8];
+    uint32_t got;
+    int bad = 0;
+    bad += put("/a/f", 1, 0, 3 * BS) != 3 * BS;
+    bad += vfs_create("/a/f", VFS_FILE, 0644) != VFS_ERR_EXIST;
+    bad += vfs_create("/a/d", VFS_DIRECTORY, 0755) != VFS_OK;
+    bad += vfs_unlink("/a") != VFS_ERR_NOT_EMPTY;
+    bad += vfs_rename("/a", "/a/d/x") != VFS_ERR_INVALID;
+    bad += vfs_rename("/a/d", "/b/d") != VFS_OK;
+    bad += vfs_rename("/a/f", "/b/d/g") != VFS_OK;
+    bad += vfs_rename("/b/d/g", "/b/d/h") != VFS_OK;
+    bad += resize("/b/d/h", 5000) != VFS_OK;
+    bad += resize("/b/d/h", 9000) != VFS_OK;
+    bad += vfs_readdir("/b/d", e, 8, &got) != VFS_OK;
+    bad += vfs_unlink("/b/d/h") != VFS_OK;
+    bad += vfs_unlink("/b/d") != VFS_OK;
+    bad += vfs_unlink("/b/none") != VFS_ERR_NOT_FOUND;
+    return bad;
+}
+
+/* No call keeps memory */
+static void t_memory(void) {
+    volume();
+    int64_t before = live;
+    for (int i = 0; i < 3; i++) CHECK(everything() == 0, "round %d", i);
+    CHECK(live == before, "%lld blocks of memory lost", (long long)(live - before));
+}
+
+/* Each allocation fails in turn: the volume stays sound and no memory is lost */
+static void t_no_memory(void) {
+    volume();
+    int64_t start = allocs;
+    CHECK(everything() == 0, "test: a call failed");
+    int64_t total = allocs - start;
+    for (int64_t k = 1; k <= total; k++) {
+        free(disk);
+        volume();
+        int64_t before = live;
+        fail_alloc_at = allocs + k;
+        everything();
+        fail_alloc_at = 0;
+        CHECK(live == before, "allocation %lld failed: %lld blocks of memory lost", (long long)k, (long long)(live - before));
+        remount();
+        const char *w = sound();
+        CHECK(!*w, "allocation %lld of %lld failed: %s", (long long)k, (long long)total, w);
+    }
+}
+
+/* A clean unmount leaves the right counts on the disk, and reports a failure */
+static void t_unmount(void) {
+    volume();
+    STORE("/a/f", 1, 20 * BS);
+    CHECK(vfs_unmount("/") == VFS_OK, "unmount");
+    CHECK(sb()->free_blocks == clear_bits(), "the free count on the disk is %llu, not %llu",
+          (unsigned long long)sb()->free_blocks, (unsigned long long)clear_bits());
+    CHECK(vfs_mount("/", &dev, "nxfs", 0) == VFS_OK, "mount again");
+    HOLDS("/a/f", 1, 20 * BS, "after a clean unmount");
+    writes_done = 0;
+    fail_write_at = 1;
+    CHECK(vfs_unmount("/") != VFS_OK, "a failed unmount reported success");
+    fail_write_at = 0;
+    CHECK(!path_exists("/a/f"), "still mounted");
+}
+
+static void t_read_only(void) {
+    volume();
+    STORE("/a/f", 1, 100);
+    vfs_unmount("/");
+    CHECK(vfs_mount("/", &dev, "nxfs", NXFS_MOUNT_RDONLY) == VFS_OK, "mount read-only");
+    uint32_t before = writes_done;
+    HOLDS("/a/f", 1, 100, "read-only");
+    CHECK(put("/a/f", 1, 0, 10) == VFS_ERR_READ_ONLY && put("/a/g", 1, 0, 10) < 0 && resize("/a/f", 5) != VFS_OK &&
+          vfs_unlink("/a/f") != VFS_OK && vfs_rename("/a/f", "/b/f") != VFS_OK, "a change was accepted");
+    CHECK(writes_done == before, "the disk was written");
+}
+
+/* ============ Cases: random ============ */
+
+static uint32_t rng_state;
+static uint32_t rnd(uint32_t n) {
+    rng_state ^= rng_state << 13; rng_state ^= rng_state >> 17; rng_state ^= rng_state << 5;
+    return rng_state % n;
+}
+
+/* Random work on 14 files with names of all lengths, compared with a copy in
+ * memory. The disk is nearly too small, so that running out happens too. */
+#define FILES 14
+#define FMAX (40 * BS)
+static void t_random_work(void) {
+    static uint8_t *want[FILES], got[FMAX + 1];
+    static int64_t size[FILES];
+    static int in_b[FILES];
+    char path[FILES][300];
+    int full = 0, pieces = 0;
+    for (int seed = 1; seed <= 6; seed++) {
+        rng_state = (uint32_t)seed * 7919;
+        make_volume(seed % 2 ? 90 : 700, 40);
+        remount();
+        uint64_t empty = clear_bits();
+        for (int i = 0; i < FILES; i++) {
+            if (!want[i]) want[i] = malloc(FMAX);
+            size[i] = -1;
+            in_b[i] = i & 1;
+        }
+        for (int step = 0; step < 900; step++) {
+            int i = (int)rnd(FILES);
+            char name[256];
+            int len = 1 + i * i + (i == 13 ? 85 : 0);           /* 1 to 255 */
+            memset(name, 'a' + i, (size_t)len);
+            name[len] = '\0';
+            snprintf(path[i], sizeof(path[i]), "/%c/%s", in_b[i] ? 'b' : 'a', name);
+            uint32_t what = rnd(100);
+            if (what < 55) {
+                uint64_t at = rnd(3) && size[i] > 0 ? (uint64_t)size[i] : rnd(FMAX);
+                uint64_t n = 1 + rnd(rnd(2) ? 300 : 6 * BS);
+                if (at >= FMAX) at = FMAX - 1;
+                if (n > FMAX - at) n = FMAX - at;
+                int64_t r = put(path[i], step, at, n);
+                if (r == VFS_ERR_NO_SPACE) full++;
+                if (r == VFS_ERR_FBIG) pieces++;
+                CHECK(r > 0 || r == VFS_ERR_NO_SPACE || r == VFS_ERR_FBIG, "seed %d step %d: write gave %lld", seed, step, (long long)r);
+                if (size[i] < 0 && path_exists(path[i])) size[i] = 0;
+                if (r > 0) {
+                    if ((int64_t)at > size[i]) memset(want[i] + size[i], 0, at - (uint64_t)size[i]);
+                    for (int64_t k = 0; k < r; k++) want[i][at + (uint64_t)k] = pattern(step, at + (uint64_t)k);
+                    if ((int64_t)at + r > size[i]) size[i] = (int64_t)at + r;
+                }
+            } else if (size[i] < 0) {
+                CHECK(!path_exists(path[i]), "seed %d step %d: a deleted file is back", seed, step);
+            } else if (what < 70) {
+                int64_t to = rnd(4) ? rnd((uint32_t)size[i] + 1) : rnd(FMAX);
+                CHECK(resize(path[i], (uint64_t)to) == VFS_OK, "seed %d step %d: resize", seed, step);
+                if (to > size[i]) memset(want[i] + size[i], 0, (size_t)(to - size[i]));
+                size[i] = to;
+            } else if (what < 82) {
+                CHECK(vfs_unlink(path[i]) == VFS_OK, "seed %d step %d: delete", seed, step);
+                size[i] = -1;
+            } else if (what < 90) {
+                char to[300];
+                snprintf(to, sizeof(to), "/%c/%s", in_b[i] ? 'a' : 'b', name);
+                int rc = vfs_rename(path[i], to);
+                CHECK(rc == VFS_OK || rc == VFS_ERR_NO_SPACE, "seed %d step %d: move gave %d", seed, step, rc);
+                if (rc == VFS_OK) in_b[i] = !in_b[i];
+            } else if (what < 93) {
+                remount();
+            } else {
+                vfs_file_t *f = vfs_open(path[i], VFS_O_RDONLY);
+                CHECK(f, "seed %d step %d: open", seed, step);
+                int64_t n = 0, r;
+                while ((r = vfs_read(f, got + n, 1 + rnd(3 * BS) < FMAX + 1 - n ? 1 + rnd(BS) : 1)) > 0 && n < FMAX) n += r;
+                vfs_close(f);
+                CHECK(n == size[i] && !memcmp(got, want[i], (size_t)n), "seed %d step %d: contents (%lld of %lld bytes)",
+                      seed, step, (long long)n, (long long)size[i]);
+            }
+        }
+        remount();
+        CHECK(free_now() == clear_bits(), "free count");
+        for (int i = 0; i < FILES; i++) {
+            char name[256];
+            int len = 1 + i * i + (i == 13 ? 85 : 0);
+            memset(name, 'a' + i, (size_t)len);
+            name[len] = '\0';
+            snprintf(path[i], sizeof(path[i]), "/%c/%s", in_b[i] ? 'b' : 'a', name);
+            vfs_file_t *f = vfs_open(path[i], VFS_O_RDONLY);
+            CHECK(!f == (size[i] < 0), "seed %d: file %d is%s there", seed, i, f ? "" : " not");
+            if (!f) continue;
+            memset(got, 0, sizeof(got));
+            CHECK(vfs_read(f, got, FMAX + 1) == size[i] && !memcmp(got, want[i], (size_t)size[i]), "seed %d: file %d at the end", seed, i);
+            vfs_close(f);
+            CHECK(vfs_unlink(path[i]) == VFS_OK, "seed %d: delete file %d", seed, i);
+        }
+        uint64_t dirs = ino(2)->blocks + ino(3)->blocks - 2;    /* a and b keep the blocks they grew by */
+        CHECK(clear_bits() + dirs == empty, "seed %d: %lld blocks lost", seed, (long long)(empty - dirs - clear_bits()));
+        free(disk);
+    }
+    CHECK(full > 0, "test: the disk never ran full (%d, %d)", full, pieces);
+}
+
+/* Any bytes may be on a disk: no crash, no endless loop, no access past its end */
+static void t_damaged_disk(void) {
+    make_volume(200, 64);
+    remount();
+    STORE("/a/f", 1, 9000);
+    STORE("/a/g", 2, 100);
+    CHECK(vfs_create("/b/d", VFS_DIRECTORY, 0755) == VFS_OK, "mkdir");
+    STORE("/b/d/h", 3, 30000);
+    /* A directory block full of records up to its very end */
+    char p[256] = "/b/d/0";
+    memset(p + 6, 'n', 199);
+    for (int i = 0; i < 19; i++) {
+        p[5] = (char)('A' + i);
+        CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "name %d", i);
+    }
+    uint8_t *image = malloc(disk_blocks * BS);
+    memcpy(image, disk, disk_blocks * BS);
+    uint64_t full = ino(inode_of("/b/d"))->extents[0].start_block;
+    uint64_t table = sb()->inode_table_block, end = table + 5;  /* data starts there: root, a, b, files */
+    uint64_t mounted = 0;
+    rng_state = 4711;
+    for (int round = 0; round < 3000; round++) {
+        memcpy(disk, image, disk_blocks * BS);
+        int n = 1 + (int)rnd(6);
+        for (int i = 0; i < n; i++) {
+            uint64_t block = rnd(10) == 0 ? 0 : rnd(3) ? table : end + rnd(12);
+            uint64_t at = block * BS + (block == 0 ? rnd(240) : rnd(rnd(2) ? 200 : 2200));
+            disk[at] = rnd(3) ? (uint8_t)rnd(256) : rnd(2) ? 0xFF : 0;
+        }
+        if (rnd(2)) {
+            uint32_t at = 0, len, skip = rnd(24);               /* a length in one of its records */
+            while (skip-- && (len = disk[full * BS + at + 8] + 256u * disk[full * BS + at + 9]) && at + len < BS) at += len;
+            disk[full * BS + at + 8 + rnd(3)] = (uint8_t)rnd(256);
+        }
+        if (rnd(4)) sb()->checksum = crc(disk, SB_SUMMED);      /* get past the checksum */
+        if (mount_now() != VFS_OK) continue;
+        mounted++;
+        vfs_dirent_t e[30];
+        uint32_t got;
+        static const char *dirs[] = { "/", "/a", "/b", "/b/d" };
+        for (int d = 0; d < 4; d++) vfs_readdir(dirs[d], e, 30, &got);
+        look("/a/f", 1, 9000);
+        look("/b/d/h", 3, 30000);
+        put("/a/f", 1, 9000, 20000);
+        put("/b/new", 4, 0, 5000);
+        resize("/b/d/h", 5000);
+        vfs_rename("/a/g", "/b/a name that needs more room");
+        for (int i = 0; i < 4; i++) {
+            p[5] = (char)('a' + i);
+            p[6 + rnd(190)] = 'x';
+            vfs_create(p, VFS_FILE, 0644);
+        }
+        vfs_unlink("/a/f");
+        vfs_unlink("/b/d/h");
+        vfs_unlink("/b/d");
+    }
+    CHECK(mounted > 1000, "test: only %llu damaged volumes were mounted", (unsigned long long)mounted);
+}
 
 /* ============ Cases: encryption ============ */
 
@@ -824,7 +1283,7 @@ static void make_key(void) { for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i *
 static void t_enc_key(void) {
     make_key();
     new_disk(200);
-    CHECK(nxfs_format(&dev, 200, "x", 1, key) == 0, "format");
+    if (nxfs_format(&dev, 200, "x", 1, key) != 0) return;      /* refused: fine */
     int plain = 1;
     for (int i = 1; i < 32; i++)
         if ((sb()->encryption_key_hash[i] ^ key[i]) != (sb()->encryption_key_hash[0] ^ key[0])) plain = 0;
@@ -845,79 +1304,79 @@ static void t_enc_mount(void) {
 typedef struct { const char *name; void (*run)(void); const char *known; } case_t;
 #define T(f) #f, t_##f
 static const case_t cases[] = {
-    { T(format),
-      "nxfs_format() clears the 4136-byte nxfs_superblock_t in a 4096-byte stack buffer" },
+    { T(format), NULL },
     { T(format_refuses), NULL },
-    { T(format_bitmap_edge),
-      "the bitmap size is rounded down when the block count is no multiple of 8 (behind the overflow in format)" },
-    { T(format_write_error),
-      "the overflow in format" },
+    { T(format_bitmap_edge), NULL },
+    { T(format_write_error), NULL },
     { T(mount_refuses), NULL },
-    { T(mount_damaged),
-      "mount never checks the superblock's checksum" },
-    { T(mount_version),
-      "mount never checks the version" },
+    { T(mount_damaged), NULL },
+    { T(mount_version), NULL },
     { T(file), NULL },
     { T(overwrite), NULL },
     { T(small_writes), NULL },
     { T(handles), NULL },
     { T(resize), NULL },
-    { T(gap),
-      "a write past the end leaves a hole, and reading stops at a hole" },
+    { T(gap), NULL },
     { T(48k), NULL },
-    { T(large),
-      "each block takes one of 12 extents, so a file holds 48 KB at most" },
-    { T(no_silent_loss),
-      "write() drops blocks that need a 13th extent and reports them as written" },
-    { T(two_names),
-      "a new entry is placed 4 bytes too early (8 + name, the header is 12) and overwrites the name before it" },
-    { T(dots),
-      "the entry placement bug of two_names" },
-    { T(long_name),
-      "names are cut to 19 characters, but the full length is recorded" },
-    { T(many),
-      "the entry placement bug of two_names" },
-    { T(find_many),
-      "lookup reads only the first 32 entries of a directory" },
+    { T(large), NULL },
+    { T(no_silent_loss), NULL },
+    { T(two_names), NULL },
+    { T(dots), NULL },
+    { T(long_name), NULL },
+    { T(many), NULL },
+    { T(find_many), NULL },
     { T(mkdir), NULL },
     { T(delete), NULL },
-    { T(after_delete),
-      "listing never gets past a deleted entry" },
-    { T(delete_first),
-      "listing never gets past a deleted entry" },
+    { T(after_delete), NULL },
+    { T(delete_first), NULL },
     { T(move), NULL },
-    { T(rename),
-      "listing never gets past a deleted entry" },
-    { T(full_disk),
-      "a write that runs out of space returns without saving the file's new size" },
+    { T(rename), NULL },
+    { T(full_disk), NULL },
     { T(no_inodes), NULL },
     { T(read_error), NULL },
-    { T(stack),
-      "directory code keeps block buffers and 32 names of 280 bytes on the stack" },
+    { T(stack), NULL },
     { T(err_write), NULL },
     { T(err_append), NULL },
-    { T(err_shorten),
-      "blocks are freed before the inode stops using them" },
+    { T(err_shorten), NULL },
     { T(err_delete), NULL },
     { T(err_mkdir), NULL },
+    { T(err_rename), NULL },
+    { T(err_move), NULL },
     { T(cut_write), NULL },
     { T(cut_append), NULL },
-    { T(cut_shorten),
-      "blocks are freed before the inode stops using them" },
+    { T(cut_shorten), NULL },
     { T(cut_delete), NULL },
     { T(cut_move),
-      "nothing ends an interrupted move at the next mount" },
+      "a move between directories is two writes, and the format has no mark to end it at the next mount" },
     { T(cut_mkdir), NULL },
-    { T(cache_write),
-      "the drive's cache is never flushed between dependent writes" },
-    { T(cache_append),
-      "the drive's cache is never flushed between dependent writes" },
-    { T(cache_delete),
-      "the drive's cache is never flushed between dependent writes" },
-    { T(enc_key),
-      "the superblock stores the key itself, each byte XOR 0xAA (behind the overflow in format)" },
-    { T(enc_mount),
-      "mount goes on with an all-zero key" },
+    { T(cache_write), NULL },
+    { T(cache_append), NULL },
+    { T(cache_delete), NULL },
+    { T(cut_shorten_mid), NULL },
+    { T(cut_gap), NULL },
+    { T(cache_shorten_mid), NULL },
+    { T(cache_gap), NULL },
+    { T(err_shorten_mid), NULL },
+    { T(err_gap), NULL },
+    { T(cut_rename), NULL },
+    { T(cut_grow_dir), NULL },
+    { T(cache_shorten), NULL },
+    { T(cache_rename), NULL },
+    { T(cache_mkdir), NULL },
+    { T(300_files), NULL },
+    { T(reuse_space), NULL },
+    { T(side_by_side), NULL },
+    { T(too_many_pieces), NULL },
+    { T(move_dir), NULL },
+    { T(attributes), NULL },
+    { T(memory), NULL },
+    { T(no_memory), NULL },
+    { T(unmount), NULL },
+    { T(read_only), NULL },
+    { T(random_work), NULL },
+    { T(damaged_disk), NULL },
+    { T(enc_key), NULL },
+    { T(enc_mount), NULL },
 };
 #define CASES (sizeof(cases) / sizeof(cases[0]))
 

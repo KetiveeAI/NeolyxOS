@@ -391,8 +391,9 @@ nxlibc). Logged like `rmdir` today.
 
 Implemented (`sys_ftruncate_impl` in `kernel/src/core/nx_file.c`; FAT and NXFS).
 Growing writes the zeros before the call returns, so growing a file by a lot
-takes as long as writing that much. On NXFS a file is limited to the 12
-extents in its inode (`-EFBIG` past that).
+takes as long as writing that much. On NXFS growing stores no zeros: the new
+part is a hole that reads as zeros and takes space when it is written. A file
+there is limited to the 12 extents in its inode (`-EFBIG` past that).
 
 ```c
 int ftruncate(int32_t fd, uint64_t length);

@@ -38,16 +38,16 @@ static nxfs_block_ops_t ahci_nxfs_ops;
 
 int ahci_block_read(void *device, uint64_t block, void *buffer) {
     ahci_block_dev_t *dev = (ahci_block_dev_t *)device;
-    if (!dev) return -1;
+    if (!dev || !buffer) return -1;
     
-    /* Convert block number to sector number and add offset */
-    uint64_t sector = (block * SECTORS_PER_BLOCK) + dev->partition_offset;
-    
-    /* Check bounds */
-    if (sector + SECTORS_PER_BLOCK > dev->sector_count) {
+    /* The block must be inside this device, which may be one partition */
+    if (block >= dev->sector_count / SECTORS_PER_BLOCK) {
         serial_puts("[AHCI_BLK] Read beyond device end\n");
         return -1;
     }
+    
+    /* Convert block number to sector number and add offset */
+    uint64_t sector = (block * SECTORS_PER_BLOCK) + dev->partition_offset;
     
     /* Allocate DMA-safe buffer */
     uint64_t dma_phys = pmm_alloc_page();
@@ -74,16 +74,16 @@ int ahci_block_read(void *device, uint64_t block, void *buffer) {
 
 int ahci_block_write(void *device, uint64_t block, const void *buffer) {
     ahci_block_dev_t *dev = (ahci_block_dev_t *)device;
-    if (!dev) return -1;
+    if (!dev || !buffer) return -1;
     
-    /* Convert block number to sector number and add offset */
-    uint64_t sector = (block * SECTORS_PER_BLOCK) + dev->partition_offset;
-    
-    /* Check bounds */
-    if (sector + SECTORS_PER_BLOCK > dev->sector_count) {
+    /* The block must be inside this device, which may be one partition */
+    if (block >= dev->sector_count / SECTORS_PER_BLOCK) {
         serial_puts("[AHCI_BLK] Write beyond device end\n");
         return -1;
     }
+    
+    /* Convert block number to sector number and add offset */
+    uint64_t sector = (block * SECTORS_PER_BLOCK) + dev->partition_offset;
     
     /* Allocate DMA-safe buffer */
     uint64_t dma_phys = pmm_alloc_page();
@@ -190,7 +190,8 @@ int ahci_block_init(void) {
     /* Register with NXFS */
     nxfs_set_block_ops(&ahci_nxfs_ops);
     
-    block_device_count = 0;
+    /* Devices opened before stay open: this may be called again, to have NXFS
+     * use this adapter */
     
     serial_puts("[AHCI_BLK] Ready\n");
     return 0;

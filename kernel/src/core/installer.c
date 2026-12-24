@@ -13,6 +13,8 @@
 #include "drivers/ahci.h"
 #include "mm/kheap.h"
 #include "fs/vfs.h"
+#include "fs/nxfs.h"
+#include "storage/ahci_block.h"
 #include "config/nlc_config.h"
 
 /* ============ External Dependencies ============ */
@@ -72,34 +74,6 @@ typedef struct {
 } NeolyxBootInfo;
 
 extern NeolyxBootInfo *g_boot_info;
-
-/* Forward declarations for NXFS block ops (functions defined after ahci_write_sector) */
-static int ahci_nxfs_read_block(void *device, uint64_t block, void *buffer);
-static int ahci_nxfs_write_block(void *device, uint64_t block, const void *buffer);
-static uint64_t ahci_nxfs_get_blocks(void *device);
-static uint32_t ahci_nxfs_get_block_size(void *device);
-static int ahci_nxfs_flush(void *device);
-
-/* State for NXFS block I/O */
-static uint64_t nxfs_part_start_lba = 0;
-static int nxfs_ahci_port = 0;
-
-/* Block ops structure for NXFS */
-typedef struct {
-    int (*read_block)(void *device, uint64_t block, void *buffer);
-    int (*write_block)(void *device, uint64_t block, const void *buffer);
-    uint64_t (*get_block_count)(void *device);
-    uint32_t (*get_block_size)(void *device);
-    int (*flush)(void *device);     /* must match include/fs/nxfs.h */
-} nxfs_block_ops_t;
-
-static nxfs_block_ops_t ahci_block_ops = {
-    .read_block = ahci_nxfs_read_block,
-    .write_block = ahci_nxfs_write_block,
-    .get_block_count = ahci_nxfs_get_blocks,
-    .get_block_size = ahci_nxfs_get_block_size,
-    .flush = ahci_nxfs_flush
-};
 
 /* ============ Drawing Helpers ============ */
 
@@ -1592,51 +1566,14 @@ static int ahci_write_sector(int port, uint64_t lba, const void *buffer) {
     return ahci_write(port, lba, 1, buffer);
 }
 
-/* Wrapper for AHCI read */
-extern int ahci_read(int port, uint64_t lba, uint32_t count, void *buffer);
-
-static int ahci_read_sector(int port, uint64_t lba, void *buffer) {
-    return ahci_read(port, lba, 1, buffer);
-}
-
-/* ============ NXFS Block Ops Implementations ============ */
-
-static int ahci_nxfs_read_block(void *device, uint64_t block, void *buffer) {
-    int port = (int)(uintptr_t)device;
-    uint64_t lba = nxfs_part_start_lba + (block * 8);  /* 4KB = 8 sectors */
-    for (int i = 0; i < 8; i++) {
-        if (ahci_read_sector(port, lba + i, (uint8_t*)buffer + i*512) != 0) {
-            return -1;
-        }
-    }
-    return 0;
-}
-
-/* Drive write cache to media; the device handle is the AHCI port. */
-static int ahci_nxfs_flush(void *device) {
-    extern int ahci_flush(int port);
-    return ahci_flush((int)(uintptr_t)device);
-}
-
-static int ahci_nxfs_write_block(void *device, uint64_t block, const void *buffer) {
-    int port = (int)(uintptr_t)device;
-    uint64_t lba = nxfs_part_start_lba + (block * 8);
-    for (int i = 0; i < 8; i++) {
-        if (ahci_write_sector(port, lba + i, (const uint8_t*)buffer + i*512) != 0) {
-            return -1;
-        }
-    }
-    return 0;
-}
-
-static uint64_t ahci_nxfs_get_blocks(void *device) {
-    (void)device;
-    return 0;  /* Not used during format */
-}
-
-static uint32_t ahci_nxfs_get_block_size(void *device) {
-    (void)device;
-    return 4096;
+/* Format @sectors sectors from @start as NXFS */
+static int format_nxfs(int port, uint64_t start, uint64_t sectors, const char *name) {
+    ahci_block_dev_t dev;
+    dev.port = port;
+    dev.sector_count = sectors;
+    dev.block_count = sectors / 8;      /* 4 KB blocks */
+    dev.partition_offset = start;
+    return nxfs_format(&dev, dev.block_count, name, 0, NULL);
 }
 
 /* CRC32 for GPT */
@@ -2032,21 +1969,12 @@ int installer_format_partitions(disk_info_t *disk) {
     /* ===== Format Recovery and System partitions as NXFS ===== */
     serial_puts("[INSTALL] Formatting NXFS partitions...\n");
     
-    /* Set up AHCI block operations for NXFS (using file-level functions) */
-    extern void nxfs_set_block_ops(void *ops);
-    extern int nxfs_format(void *device, uint64_t total_blocks, const char *volume_name, int encrypted, const uint8_t *key);
-    
-    nxfs_set_block_ops(&ahci_block_ops);
-    
-    /* Format Recovery partition */
-    nxfs_part_start_lba = part2_start;
-    nxfs_ahci_port = disk->port;
-    nxfs_format((void *)(uintptr_t)disk->port, recovery_size / 8, "Recovery", 0, NULL);
-    
-    /* Format System partition */
-    uint64_t system_size = part3_end - part3_start;
-    nxfs_part_start_lba = part3_start;
-    nxfs_format((void *)(uintptr_t)disk->port, system_size / 8, "NeolyxOS", 0, NULL);
+    ahci_block_init();      /* NXFS goes through the AHCI adapter */
+    if (format_nxfs(disk->port, part2_start, recovery_size, "Recovery") != 0 ||
+        format_nxfs(disk->port, part3_start, part3_end - part3_start, "NeolyxOS") != 0) {
+        serial_puts("[INSTALL] ERROR: Failed to format the NXFS partitions\n");
+        return -1;
+    }
     
     serial_puts("[INSTALL] All partitions formatted\n");
     return 0;
