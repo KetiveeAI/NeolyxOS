@@ -12,10 +12,13 @@
 
 #include "core/desktop_supervisor.h"
 #include "core/acpi_power.h"
+#include "core/boot_image.h"
 #include "core/nx_cursor.h"
 #include "core/process.h"
+#include "core/restart_limit.h"
 #include "drivers/virtio_gpu.h"
 #include "fs/vfs.h"
+#include "mm/pmm.h"
 #include "video/bootlog.h"
 
 extern void serial_puts(const char *s);
@@ -36,8 +39,9 @@ extern uint32_t g_framebuffer_width, g_framebuffer_height, g_framebuffer_pitch;
 #define EXIT_ENDED      143     /* like the terminate request: 128 + 15 */
 
 /* At most 78 characters: the text screen has 79 columns at 640 pixels */
-#define TEXT_CLOSING    "The desktop stopped. Apps are closing."
-#define TEXT_STOPPED    "The desktop stopped. Press R to restart the computer."
+#define TEXT_CLOSING    "The desktop stopped and is starting again. Apps are closing."
+#define TEXT_KEEPS      "The desktop keeps stopping. Press R to restart the computer."
+#define TEXT_CANNOT     "The desktop cannot start again. Press R to restart the computer."
 #define TEXT_NOT_SAVED  "Some files could not be saved. Press R again to restart anyway."
 
 static const process_t *g_desktop;      /* NULL once it has ended */
@@ -45,6 +49,7 @@ static process_t *g_thread;
 static volatile int g_down;
 static int g_exit_code;
 static uint64_t g_down_at;
+static restart_limit_t g_restarts;
 
 static void put_dec(uint64_t v) {
     char buf[21];
@@ -157,8 +162,9 @@ static uint32_t take_input(int *r) {
     return keys;
 }
 
-/* Somebody may be typing: an "r" meant for a document must not restart the
- * computer. Nothing counts until the keys were quiet for a moment. */
+/* Somebody may be typing: what was meant for a document must not end up in
+ * the password field, and an "r" must not restart the computer. Nothing counts
+ * until the keys were quiet for a moment. It also leaves time to read the text. */
 static void ignore_typing(void) {
     uint64_t start = pit_get_ticks(), last = start;
     uint32_t dropped = 0;
@@ -182,8 +188,8 @@ static void wait_for_r(void) {
 }
 
 /* Never returns: only R leaves this screen, and never by itself */
-static void stop_screen(void) {
-    show_text(TEXT_STOPPED);
+static void stop_screen(const char *text) {
+    show_text(text);
     ignore_typing();
     serial_puts(TAG "waiting for R\n");
     wait_for_r();
@@ -199,14 +205,60 @@ static void stop_screen(void) {
     acpi_power_reset();     /* does not return */
 }
 
+/*
+ * Start the desktop as at boot: same image, same rights, and in Rescue when
+ * Rescue was chosen, but without opening the browser again by itself. Nothing
+ * tells it that somebody was signed in; there is no such argument.
+ * Returns 0, or -1 (logged).
+ */
+static int start_desktop(void) {
+    const void *image = NULL;
+    uint64_t size = 0;
+    if (boot_desktop_image_check() != 0 || boot_desktop_image_get(&image, &size) != 0) return -1;
+
+    const char *arg = boot_desktop_start_arg();
+    if (arg) {
+        boot_desktop_set_start(BOOT_DESKTOP_RESCUE);
+        arg = boot_desktop_start_arg();
+    }
+    const char *argv[2] = { "desktop", arg };
+    int32_t pid = process_spawn_image("desktop", image, size, arg ? 2 : 1, argv,
+                                      PROC_FLAG_SYSTEM | PROC_FLAG_DETACHED);
+    if (pid <= 0) {
+        serial_puts(TAG "ERROR: the desktop process could not be created\n");
+        return -1;
+    }
+    /* It has not run yet: this thread has not slept since */
+    g_desktop = process_get((uint32_t)pid);
+    log_num("the desktop is started again, PID ", (uint64_t)pid, "");
+    return 0;
+}
+
 static void desktopd(void *arg) {
     (void)arg;
-    while (!g_down) process_sleep(IDLE_MS);
+    for (;;) {
+        while (!g_down) process_sleep(IDLE_MS);
+        g_down = 0;
 
-    log_num("the desktop ended with code ", (uint64_t)(uint32_t)g_exit_code, "");
-    show_text(TEXT_CLOSING);
-    close_apps();
-    stop_screen();
+        log_num("the desktop ended with code ", (uint64_t)(uint32_t)g_exit_code, "");
+        show_text(TEXT_CLOSING);
+        close_apps();
+        ignore_typing();
+
+        /* For bug reports and the test: it must not shrink from one restart
+         * to the next */
+        pmm_stats_t mem;
+        pmm_get_stats(&mem);
+        log_num("free memory pages: ", mem.free_pages, "");
+
+        uint32_t n = restart_limit_allow(&g_restarts, pit_get_ticks());
+        if (n == 0) {
+            serial_puts(TAG "too many restarts in 5 minutes\n");
+            stop_screen(TEXT_KEEPS);
+        }
+        log_num("restart in the last 5 minutes: number ", n, " of 3");
+        if (start_desktop() != 0) stop_screen(TEXT_CANNOT);
+    }
 }
 
 int desktop_supervisor_start(uint32_t pid) {

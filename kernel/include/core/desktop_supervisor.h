@@ -4,10 +4,13 @@
  * The desktop is also the window server and the lock screen, so without it
  * nobody can do anything. A kernel thread, "desktopd", notices that it ended,
  * clears the screen, lets the apps save and exit, ends the ones that are left
- * and shows one line of text: press R to restart the computer.
+ * and starts the desktop again from the image the boot loader left in memory.
+ * It comes up as after switching the computer on: with the sign-in screen.
  *
- * Plan: docs/kernel/proposals/desktop-crash-recovery.md. This is step 3; the
- * desktop is not started again yet (step 4).
+ * After 3 restarts in 5 minutes, or when that image has changed or the start
+ * fails, one line of text stays instead: press R to restart the computer.
+ *
+ * Plan: docs/kernel/proposals/desktop-crash-recovery.md (steps 3 and 4).
  *
  * No GUI: the text is drawn by the boot log's own text screen.
  *

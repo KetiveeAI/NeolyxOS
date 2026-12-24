@@ -2,15 +2,20 @@
 """NeolyxOS - what happens when the desktop crashes.
 
 Ends the desktop on purpose, in several ways, and checks what the kernel does
-(docs/kernel/proposals/desktop-crash-recovery.md, step 3):
+(docs/kernel/proposals/desktop-crash-recovery.md, steps 3 and 4):
 
-  notes    a crash with unsaved text in Notes: the old picture is gone, the
-           text of the note is on the disk, an "r" typed at that moment does
-           not restart the computer, other keys do nothing, R does restart it
-  virtio   the same screen on a virtio-gpu display
-  busy     a crash while a program runs that does not exit by itself: "Apps
-           are closing" is on the screen, and after 3 seconds it is ended
+  lock     signed in, a crash with unsaved text in Notes: the old picture is
+           gone at once, the desktop comes back locked, keys typed meanwhile
+           do nothing, only the password opens it, the note is there; no memory
+           is lost; the 4th crash gives the text screen, where only R works
+  virtio   the same screens on a virtio-gpu display
+  busy     a crash while a program runs that does not exit by itself: it is
+           ended after 3 seconds, before the desktop comes back
   exit     the desktop exits by itself
+  install  a crash in the middle of an app update: afterwards the app is whole
+  rescue   a crash in Rescue, started with the browser from the boot menu:
+           Rescue comes back, still protected, and does not open it again
+  image    the copy of the desktop in memory was changed: it is not started
 
 Needs an image with a desktop that has the crash keys:
 
@@ -18,15 +23,22 @@ Needs an image with a desktop that has the crash keys:
   DESKTOP_CRASH_TEST=1 ./rebuild_image.sh
 
 Build it in a copy of the tree, so the test desktop does not end up in yours.
+"lock" also needs a disk with the test account:
 
-Usage: scripts/qemu_desktop_crash_test.py [--image FILE] [--out DIR] [--only NAME]
+  scripts/qemu_setup_test.sh --image FILE --keep-disk ACCOUNT_FILE
+
+Usage: scripts/qemu_desktop_crash_test.py [--image FILE] [--account-image FILE]
+                                          [--out DIR] [--only NAME]
 Exit status: 0 when every check passed, 1 otherwise.
-Needs: qemu-system-x86_64 with KVM, OVMF, mtools. Never changes the image.
+Needs: qemu-system-x86_64 with KVM, OVMF, mtools. Never changes the images.
 """
 
 import argparse
 import os
+import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,6 +51,9 @@ import qemu_install_powercut_test as q  # noqa: E402
 
 VIRTIO = ("-vga", "none", "-device", "virtio-vga")
 NOTE = "crash test note"
+PASSWORD, WRONG = "Neolyx-Beta7", "neolyx-Beta7"    # of qemu_setup_test.sh's throwaway account
+UP = b"[DESKTOPD] the desktop is started again"
+SIGN_IN = b"[LOCK] sign-in shown"
 
 
 def wait_for_other_vms():
@@ -93,6 +108,23 @@ def gone(vm, seconds):
         return False
 
 
+def times(vm, what, n, seconds):
+    """Wait until the log has @what @n times"""
+    end = time.time() + seconds
+    while time.time() < end:
+        if vm.text().count(what) >= n:
+            return True
+        if vm.p.poll() is not None:
+            return False
+        time.sleep(0.05)
+    return False
+
+
+def typing(vm, text):
+    for c in text:
+        vm.key({" ": "spc", "-": "minus"}.get(c, "shift-" + c.lower() if c.isupper() else c), 0.05)
+
+
 def r_restarts(vm, check):
     log = vm.text()
     vm.key("r", 0)
@@ -101,31 +133,131 @@ def r_restarts(vm, check):
     check(b"[VFS] All volumes synced" in new and b"[DESKTOPD] restarting" in new, "files saved before the restart")
 
 
-def notes(vm, out, check):
+class Debugger:
+    """QEMU's gdb port, as far as it is needed: the machine stands still
+    while this is open"""
+
+    def __init__(self, vm):
+        path = os.path.join(vm.sockdir, "gdb.sock")
+        said = vm.cmd("gdbserver unix:%s,server=on,wait=off" % path, 0.2)
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.settimeout(10)
+        try:
+            self.s.connect(path)
+        except OSError as e:
+            raise RuntimeError("no gdb port: %s %s" % (e, said))
+        self.buf = b""
+        self.ask("?")
+
+    def ask(self, text):
+        self.s.sendall(b"$%s#%02x" % (text.encode(), sum(text.encode()) & 255))
+        while True:
+            m = re.search(rb"\$([^#]*)#..", self.buf)
+            if m:
+                self.buf = self.buf[m.end():]
+                self.s.sendall(b"+")
+                return m.group(1).decode()
+            part = self.s.recv(65536)
+            if not part:
+                raise RuntimeError("the gdb port closed")
+            self.buf += part
+
+    def physical(self):
+        if self.ask("Qqemu.PhyMemMode:1") != "OK":
+            raise RuntimeError("QEMU cannot write physical memory")
+
+    def read(self, at, size):
+        said = self.ask("m%x,%x" % (at, size))
+        return b"" if said.startswith("E") else bytes.fromhex(said)
+
+    def write(self, at, data):
+        for i in range(0, len(data), 1500):
+            part = data[i:i + 1500]
+            if self.ask("M%x,%x:%s" % (at + i, len(part), part.hex())) != "OK":
+                raise RuntimeError("memory at 0x%x cannot be written" % (at + i))
+
+    def go(self):
+        self.s.sendall(b"$c#63")
+        time.sleep(0.02)
+
+    def halt(self):
+        self.s.sendall(b"\x03")
+        while not re.search(rb"\$[TS][^#]*#..", self.buf):
+            self.buf += self.s.recv(65536)
+        self.buf = b""
+        self.s.sendall(b"+")
+
+    def close(self):
+        self.ask("D")
+        self.s.close()
+
+
+def lock(vm, out, check):
+    pic = lambda n: os.path.join(out, "lock-%s.ppm" % n)
+    check(vm.wait(SIGN_IN, 10), "sign-in at the start")
+    typing(vm, PASSWORD)
+    vm.key("ret", 0)
+    check(times(vm, b"[LOCK] unlocked", 1, 10), "signed in")
+    time.sleep(1)
     b.search(vm, "notes")
     check(vm.wait(b"[PROC] Spawned 'Notes'", 15), "Notes opens")
     time.sleep(2)
-    for c in NOTE:
-        vm.key("spc" if c == " " else c, 0.05)
-    before = picture(vm, os.path.join(out, "notes-before.ppm"))
-    check(not is_text_screen(before), "the desktop is on the screen")
+    typing(vm, NOTE)
+    check(not is_text_screen(picture(vm, pic("before"))), "the desktop is on the screen")
+    checks = vm.text().count(b"[LOCK] password check")
+
     vm.key("f9", 0)
-    vm.key("r", 0)                      # still typing
-    check(wait_text_screen(vm, os.path.join(out, "notes-after.ppm"), 3), "the old picture is gone")
-    vm.key("r", 0.2)
-    check(vm.wait(b"[DESKTOPD] waiting for R", 10), "the text screen waits for a key")
+    typing(vm, "r")                         # still typing
+    vm.key("ret", 0)
+    check(wait_text_screen(vm, pic("gap"), 2), "the old picture is gone")
+    typing(vm, "r")
+    vm.key("ret", 0)
+    check(times(vm, SIGN_IN, 2, 15) and times(vm, q.READY, 2, 15), "the desktop comes back with the sign-in screen")
+    time.sleep(1)
     log = vm.text()
-    check(b"('desktop') exited with code 142" in log, "the desktop ended with a page fault")
+    check(b"('desktop') exited with code 142" in log, "it had ended with a page fault")
     check(b"[NOTES] saved before closing" in log, "Notes saved its text")
     check(b"[DESKTOPD] apps ended after the wait: 0" in log, "Notes exited by itself")
-    check(b"keys ignored: 0" not in log and b"R pressed" not in log, "keys typed during the crash are ignored")
+    check(b"keys ignored: 0" not in log and log.count(b"[LOCK] password check") == checks,
+          "keys typed meanwhile reach nobody")
+    check(not is_text_screen(picture(vm, pic("locked"))), "the sign-in screen is drawn")
+    spawned = vm.text().count(b"[PROC] Spawned")
+    for k in ("meta_l", "meta_l-spc", "ctrl-shift-esc", "esc", "alt-tab"):
+        vm.key(k, 0.4)
+    check(vm.text().count(b"[PROC] Spawned") == spawned, "keys open nothing while it is locked")
+    typing(vm, WRONG)
+    vm.key("ret", 0)
+    check(times(vm, b"[LOCK] password check", checks + 1, 10), "a wrong password is checked")
+    time.sleep(1)
+    check(vm.text().count(b"[LOCK] unlocked") == 1, "and refused")
+    typing(vm, PASSWORD)
+    vm.key("ret", 0)
+    check(times(vm, b"[LOCK] unlocked", 2, 10), "the right one opens it")
+    time.sleep(1)
+    b.search(vm, "notes")
+    check(times(vm, b"[PROC] Spawned 'Notes'", 2, 15), "Notes opens again")
+    time.sleep(1.5)
+    picture(vm, pic("notes"))
+
+    vm.key("f9", 0)
+    check(times(vm, SIGN_IN, 3, 15) and times(vm, q.READY, 3, 15), "2nd crash: back at the sign-in screen")
+    time.sleep(1)
+    vm.key("f9", 0)                         # this time on the sign-in screen
+    check(times(vm, SIGN_IN, 4, 15) and times(vm, q.READY, 4, 15), "3rd crash: back at the sign-in screen")
+    time.sleep(1)
+    vm.key("f9", 0)
+    check(vm.wait(b"[DESKTOPD] waiting for R", 15), "4th crash: the text screen")
+    check(vm.text().count(UP) == 3, "3 restarts and no more")
+    free = [int(n) for n in re.findall(rb"\[DESKTOPD\] free memory pages: (\d+)", vm.text())]
+    q.log("free memory pages after each crash: %s" % free)
+    check(len(free) == 4 and free[0] - free[3] <= 64, "no memory is lost from one restart to the next")
     for k in ("a", "ret", "spc", "esc", "ctrl-alt-delete"):
         vm.key(k, 0.1)
     vm.cmd("mouse_move 50 50", 1)
     check(vm.p.poll() is None and b"R pressed" not in vm.text(), "other keys and the mouse do nothing")
-    check(is_text_screen(picture(vm, os.path.join(out, "notes-stop.ppm"))), "the text stays")
+    check(is_text_screen(picture(vm, pic("stop"))), "the text stays")
     r_restarts(vm, check)
-    listing = subprocess.run(["mdir", "-b", "-/", "-i", vm.image, "::/Users/Documents/Notes"],
+    listing = subprocess.run(["mdir", "-b", "-/", "-i", vm.image, "::/Users"],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode("latin1")
     names = [n.strip() for n in listing.splitlines() if NOTE in n]
     text = subprocess.run(["mtype", "-i", vm.image, names[0]], stdout=subprocess.PIPE).stdout if names else b""
@@ -134,9 +266,16 @@ def notes(vm, out, check):
 
 def virtio(vm, out, check):
     check(b"[VIRTIO-GPU]" in vm.text(), "the virtio display is there")
+    for n in (2, 3, 4):
+        vm.key("f9", 0)
+        if n == 2:
+            check(wait_text_screen(vm, os.path.join(out, "virtio-gap.ppm"), 2), "the text is on the virtio display")
+        check(times(vm, q.READY, n, 15), "crash %d: the desktop is back" % (n - 1))
+        time.sleep(1)
+    check(not is_text_screen(picture(vm, os.path.join(out, "virtio-back.ppm"))), "it is on the virtio display")
     vm.key("f9", 0)
-    check(vm.wait(b"[DESKTOPD] waiting for R", 10), "the text screen waits for a key")
-    check(is_text_screen(picture(vm, os.path.join(out, "virtio-stop.ppm"))), "the text is on the virtio display")
+    check(vm.wait(b"[DESKTOPD] waiting for R", 15), "4th crash: the text screen")
+    check(is_text_screen(picture(vm, os.path.join(out, "virtio-stop.ppm"))), "its text is on the virtio display")
     r_restarts(vm, check)
 
 
@@ -146,33 +285,139 @@ def busy(vm, out, check):
     vm.key("f9", 0)
     check(wait_text_screen(vm, os.path.join(out, "busy-closing.ppm"), 2), "'Apps are closing' is shown")
     check(b"apps ended after the wait" not in vm.text(), "it is shown while apps still run")
-    check(vm.wait(b"[DESKTOPD] waiting for R", 10), "the text screen waits for a key")
+    check(times(vm, q.READY, 2, 15), "the desktop comes back")
     log = vm.text()
-    check(b"[DESKTOPD] apps ended after the wait: 0" not in log, "a program that stayed was ended")
-    check(b"could not be ended" not in log, "none is left")
-    a = picture(vm, os.path.join(out, "busy-stop.ppm"))
-    old = os.path.join(out, "busy-closing.ppm")
-    check(is_text_screen(a) and open(old, "rb").read()[-len(a[2]):] != a[2], "then the text about R is shown")
-    size = len(vm.text())
+    check(b"[DESKTOPD] apps ended after the wait: 1" in log and b"could not be ended" not in log,
+          "the program that stayed was ended")
+    check(0 <= log.find(b"('ticker') exited") < log.find(UP) or
+          b"[TICKER]" not in log[log.find(UP):], "it did not outlive the old desktop")
     time.sleep(3)
-    check(len(vm.text()) == size, "nothing runs any more")
-    r_restarts(vm, check)
+    check(b"[TICKER]" not in vm.text()[len(log):], "and does not run any more")
 
 
 def leaves(vm, out, check):
     vm.key("f11", 0)
     check(vm.wait(b"('desktop') exited with code 3", 10), "the desktop exits")
-    check(vm.wait(b"[DESKTOPD] waiting for R", 10), "the text screen waits for a key")
-    check(is_text_screen(picture(vm, os.path.join(out, "exit-stop.ppm"))), "the text is shown")
+    check(times(vm, q.READY, 2, 15), "it comes back")
+    time.sleep(1)
+    check(not is_text_screen(picture(vm, os.path.join(out, "exit-back.ppm"))), "it is on the screen")
+
+
+def install(vm, out, check):
+    """The desktop does not look at keys while it installs, so its code is
+    overwritten in the middle of it"""
+    elf = subprocess.run(["mtype", "-i", vm.image, "::/EFI/BOOT/desktop.elf"], stdout=subprocess.PIPE).stdout
+    at, count = struct.unpack_from("<Q", elf, 32)[0], struct.unpack_from("<H", elf, 56)[0]
+    code = None                             # the segment that may be executed: address, offset, size
+    for i in range(count):
+        kind, flags, off, addr, _, size = struct.unpack_from("<IIQQQQ", elf, at + i * 56)
+        if kind == 1 and flags & 1:
+            code = addr, off, size
+    check(code is not None, "the desktop's code is found")
+    addr, off, size = code
+
+    disk = q.Volume(vm.image)
+    said = vm.start_install()
+    check(said is None, "an update is started" + (": " + said if said else ""))
+    end = time.time() + 60
+    while not disk.staged() and time.time() < end:
+        time.sleep(0.02)
+    check(disk.staged(), "the new version is being written")
+    dbg = Debugger(vm)
+    hit = False
+    for _ in range(300):                    # until the desktop is the process that runs
+        if dbg.read(addr, 64) == elf[off:off + 64]:
+            hit = True
+            break
+        dbg.go()
+        dbg.halt()
+    if hit:
+        dbg.write(addr, b"\xf4" * size)     # hlt, which no program may use; one byte, so it fits anywhere
+    dbg.close()
+    vm.write_limit(0)
+    disk.close()
+    check(hit, "the desktop was hit in the middle of it")
+    check(times(vm, b"('desktop') exited with code 141", 1, 15), "it ended with a protection fault")
+    log = vm.text()
+    check(b"nxinstall: updated /Applications/CutTest.app" not in log, "the update was not finished")
+    check(times(vm, q.READY, 2, 20), "the desktop comes back")
+    new = vm.text()[log.find(b"('desktop') exited"):]
+    check(b"cleaned up an interrupted install of /Applications/CutTest.app" in new, "and cleans up")
+    check(b"[DRAWER] Found installed app /Applications/CutTest.app" in new, "the app is in the drawer")
+    time.sleep(1)
+    versions = []
+    for name in q.FILES:
+        versions.append(subprocess.run(["mtype", "-i", vm.image, "::/Applications/%s/%s" % (q.APP, name)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout)
+    whole = [v for v in (1, 2) if all(
+        got == open(os.path.join(vm.work, "v%d" % v, q.APP, name), "rb").read() for got, name in zip(versions, q.FILES))]
+    check(len(whole) == 1, "the app is one whole version: %s" % whole)
+
+
+def rescue(vm, out, check):
+    if not check(b.open_boot_menu(vm), "F2 shows the boot menu"):
+        return
+    b.pick(vm, 2)                           # the browser in Rescue
+    check(vm.wait(b"[RESCUE] NeolyxOS Rescue", 60) and vm.wait(q.READY, 30), "Rescue starts")
+    check(b"personal files are hidden from programs" in vm.text(), "protection is on")
+    check(vm.wait(b"[PERSONAL] done", 30), "a program runs in the browser's place")
+    time.sleep(1)
+    vm.key("f9", 0)
+    check(times(vm, b"[RESCUE] NeolyxOS Rescue", 2, 15) and times(vm, q.READY, 2, 15), "Rescue comes back")
+    time.sleep(5)
+    log = vm.text()
+    check(b"[PERSONAL]" not in log[log.find(UP):], "it does not open the browser again")
+    check(SIGN_IN not in log, "it is still Rescue")
+    picture(vm, os.path.join(out, "rescue-back.ppm"))
+
+
+def image(vm, out, check):
+    m = re.search(rb"Desktop image reserved: 0x([0-9A-Fa-f]+)", vm.text())
+    check(m is not None, "the place of the image is known")
+    dbg = Debugger(vm)
+    dbg.physical()
+    at = int(m.group(1), 16)
+    check(dbg.read(at, 4) == b"\x7fELF", "it is there")
+    old = dbg.read(at + 0x200000, 1)
+    dbg.write(at + 0x200000, bytes([old[0] ^ 1]))       # one bit
+    dbg.close()
+    vm.key("f9", 0)
+    check(vm.wait(b"[DESKTOPD] waiting for R", 15), "the text screen waits for a key")
+    log = vm.text()
+    check(b"desktop image in memory has changed" in log and UP not in log, "a changed image is not started")
+    check(is_text_screen(picture(vm, os.path.join(out, "image-stop.ppm"))), "the text is shown")
     r_restarts(vm, check)
 
 
-TESTS = (("notes", notes, ()), ("virtio", virtio, VIRTIO), ("busy", busy, ()), ("exit", leaves, ()))
+TESTS = (("lock", lock, ()), ("virtio", virtio, VIRTIO), ("busy", busy, ()), ("exit", leaves, ()),
+         ("install", install, ()), ("rescue", rescue, ()), ("image", image, ()))
+
+
+def disk_for(name, a, work):
+    """A private disk for one test"""
+    if name == "install":
+        return q.make_image(a.image, work)
+    if name == "rescue":
+        return b.make_image(a.image, work, "disk.img", "/apps/personaltest")
+    disk = os.path.join(work, "disk.img")
+    if name == "lock":                      # the account, with the system under test
+        shutil.copy(a.account_image, disk)
+        for path in ("/EFI/BOOT/kernel.bin", "/kernel.bin", "/EFI/BOOT/desktop.elf"):
+            part = os.path.join(work, "part")
+            q.run("mcopy", "-o", "-i", a.image, "::" + path, part)
+            q.run("mcopy", "-o", "-i", disk, part, "::" + path)
+        return disk
+    shutil.copy(a.image, disk)
+    subprocess.run(["mmd", "-i", disk, "::/System/Config"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # may exist
+    q.run("mcopy", "-o", "-i", disk, "-", "::/System/Config/setup_complete.nlc", input=b"[setup]\n")
+    return disk
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", default=os.path.join(q.ROOT, "neolyx.img"))
+    ap.add_argument("--account-image", help="a disk with the test account, for \"lock\"")
     ap.add_argument("--out", default=os.path.join(q.ROOT, "build/qemu-desktop-crash"))
     ap.add_argument("--only", choices=[t[0] for t in TESTS])
     a = ap.parse_args()
@@ -181,6 +426,8 @@ def main():
     desktop = subprocess.run(["mtype", "-i", a.image, "::/EFI/BOOT/desktop.elf"], stdout=subprocess.PIPE).stdout
     if b"[CRASHTEST]" not in desktop:
         q.stop("the desktop on this image has no crash keys (see --help)")
+    if a.only in (None, "lock") and not (a.account_image and os.path.isfile(a.account_image)):
+        q.stop("\"lock\" needs --account-image (see --help)")
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
 
@@ -193,20 +440,19 @@ def main():
             nonlocal failed
             failed += not ok
             print("[CRASH-TEST] %s %s: %s" % ("PASS" if ok else "FAIL", name, what), flush=True)
+            return ok
 
         work = tempfile.mkdtemp(prefix="crash-", dir=out)
         vm = None
         try:
-            image = os.path.join(work, "disk.img")
-            shutil.copy(a.image, image)
-            subprocess.run(["mmd", "-i", image, "::/System/Config"], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # may exist
-            q.run("mcopy", "-o", "-i", image, "-", "::/System/Config/setup_complete.nlc", input=b"[setup]\n")
+            disk = disk_for(name, a, work)
             wait_for_other_vms()
-            vm = q.Vm(image, os.path.join(out, name + ".log"), work, extra)
-            check(vm.wait(q.READY, 60), "the desktop is up")
-            check(vm.wait(b"[DESKTOPD] watching the desktop", 1), "it is watched")
-            time.sleep(1.5)
+            vm = q.Vm(disk, os.path.join(out, name + ".log"), work, extra)
+            vm.work = work
+            if name != "rescue":            # that one stops at the boot menu first
+                check(vm.wait(q.READY, 60), "the desktop is up")
+                check(vm.wait(b"[DESKTOPD] watching the desktop", 1), "it is watched")
+                time.sleep(1.5)
             test(vm, out, check)
             check(b"KERNEL EXCEPTION" not in vm.text() and b"KERNEL PANIC" not in vm.text(), "the kernel is fine")
         except Exception as e:          # report it and go on with the next one
