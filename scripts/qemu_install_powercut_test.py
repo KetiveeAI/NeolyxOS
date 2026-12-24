@@ -185,6 +185,19 @@ class NxfsVolume(Volume):
         return out
 
 
+def wait_alone():
+    """Until no other VM runs on this machine"""
+    told = False
+    end = time.time() + 3 * 3600
+    while subprocess.run(["pgrep", "-x", "qemu-system-x86"], stdout=subprocess.DEVNULL).returncode == 0:
+        if not told:
+            log("waiting for another VM to end")
+            told = True
+        if time.time() > end:
+            stop("another VM is still running")
+        time.sleep(0.5)
+
+
 class Vm:
     def __init__(self, image, serial, work, extra=()):
         for ovmf in ("/usr/share/ovmf/OVMF.fd", "/usr/share/OVMF/OVMF.fd", "/usr/share/qemu/OVMF.fd"):
@@ -200,6 +213,9 @@ class Vm:
         self.sockdir = tempfile.mkdtemp(prefix="nxmon-", dir="/tmp")
         mon, errors = os.path.join(self.sockdir, "mon.sock"), os.path.join(self.sockdir, "stderr")
         drive = "file=%s,format=raw,if=none,id=boot" % image
+        if os.environ.get("NEOLYX_VMS") == "1":
+            wait_alone()
+        self.started = time.time()
         with open(errors, "wb") as err:
             self.p = subprocess.Popen(
                 ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-bios", ovmf, "-machine", "usb=off",

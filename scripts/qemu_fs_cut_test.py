@@ -57,18 +57,6 @@ def content(number, size):
     return (struct.pack("<II", number, size) + b"".join(page)[8:])[:size]
 
 
-def wait_alone():
-    told = False
-    end = time.time() + 3 * 3600
-    while subprocess.run(["pgrep", "-x", "qemu-system-x86"], stdout=subprocess.DEVNULL).returncode == 0:
-        if not told:
-            q.log("waiting for another VM to end")
-            told = True
-        if time.time() > end:
-            q.stop("another VM is still running")
-        time.sleep(0.5)
-
-
 def prepare(source, work, mode):
     image = os.path.join(work, "disk.img")
     b.make_image(source, work, "disk.img", False)
@@ -89,7 +77,8 @@ def volume_state(image, out):
         f.write(said)
     if q.partitioned(image):
         line = next((l for l in said.splitlines() if l.startswith("RESULT: ")), "RESULT: none")
-        return not line.startswith(("RESULT: CLEAN", "RESULT: LOST SPACE")), line[8:]
+        return not line.startswith(("RESULT: CLEAN", "RESULT: LOST SPACE")), \
+            line[8:] + "".join(", " + l.split(" are ")[0][6:] for l in said.splitlines() if l.startswith("LOST: "))
     bad = [w for w in ("share clusters", "Bad", "bad cluster", "Truncat", "does point to", "Start cluster", "Contains a free") if w in said]
     lost = re.search(r"Reclaimed (\d+) unused", said)
     return bool(bad), ", ".join(bad) or ("lost %s clusters" % lost[1] if lost else "clean")
@@ -209,13 +198,11 @@ class Expected:
 
 
 def start(image, serial, work):
-    wait_alone()
-    t = time.time()
     vm = q.Vm(image, serial, work)
     if not vm.wait(q.READY, 90):
         vm.kill()
         return None, 0
-    return vm, time.time() - t
+    return vm, time.time() - vm.started
 
 
 def cut_test(a, work):
@@ -285,15 +272,26 @@ def spot(shot, x, y):
     return b"".join(data[(r * w + x) * 3:(r * w + x + 12) * 3] for r in range(y, y + 12))
 
 
-def pointer_lag(vm, work, seconds, until=None):
-    """Moves the pointer up and down 60 pixels at the left of the screen and
-    looks how long the picture takes to follow. Longest and median, in s."""
-    lags, end, at = [], time.time() + seconds, 200
-    vm.click(0, 0)
+PLACE = (300, 200)
+
+
+def place_pointer(vm, work):
+    """Pointer to PLACE; False when the picture changes there on its own"""
+    for _ in range(8):
+        vm.cmd("mouse_move -200 -200")
     for _ in range(5):
         vm.cmd("mouse_move 60 40", 0.02)
     time.sleep(0.5)
-    x = 300
+    first = [spot(screen(vm, work), 300, y) for y in (200, 260)]
+    time.sleep(1)
+    return first == [spot(screen(vm, work), 300, y) for y in (200, 260)] and first[0] != first[1]
+
+
+def pointer_lag(vm, work, seconds, until=None):
+    """Moves the pointer up and down 60 pixels at the left of the screen and
+    looks how long the picture takes to follow. Longest and median, in s.
+    The pointer must be at PLACE before."""
+    lags, end, (x, at) = [], time.time() + seconds, PLACE
     while time.time() < end and not (until and until in vm.text()):
         new = 260 if at == 200 else 200
         before = spot(screen(vm, work), x, new)
@@ -318,10 +316,11 @@ def speed_test(a, work):
     result, failures = ["start to desktop %.1f s" % took], []
     try:
         time.sleep(3)
-        lag = pointer_lag(vm, work, 5)
+        lag = pointer_lag(vm, work, 5) if place_pointer(vm, work) else None
         result.append("pointer, nothing else going on: %s" % ("not measured" if not lag else "at most %.2f s behind, usually %.2f s (%d moves)" % lag))
         if not b.drawer_start(vm, "/apps/fswork"):
             return result, ["the work did not begin"]
+        still = place_pointer(vm, work)
         begun, end, lag = {}, time.time() + 900, None
         while time.time() < end and b"[FSWORK] RESULT" not in vm.text():
             now, text = time.time(), vm.text()
@@ -329,7 +328,7 @@ def speed_test(a, work):
                 k = (m[2], m[3])
                 if m[1] == b"begin" and k not in begun:
                     begun[k] = now
-                    if m[2] == b"copy":
+                    if m[2] == b"copy" and still:
                         lag = pointer_lag(vm, work, 600, b"[FSWORK] end copy")
                 elif m[1] == b"end" and (b"done",) + k not in begun:
                     begun[(b"done",) + k] = now
@@ -360,6 +359,7 @@ def main():
         q.stop("image not found: " + a.image)
     if not 1 <= a.cuts <= 70:
         q.stop("--cuts must be 1 to 70")
+    os.environ["NEOLYX_VMS"] = "1"
     a.out = os.path.abspath(a.out)
     os.makedirs(a.out, exist_ok=True)
     if q.partitioned(a.image):      # mtools commands and fsck.fat for NXFS

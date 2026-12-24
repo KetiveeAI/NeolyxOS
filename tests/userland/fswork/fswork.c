@@ -216,7 +216,7 @@ static void timed(void) {
     char p[128];
     make_dir(ROOT);
     make_dir(ROOT "/many");
-    sc3(SYS_SLEEP, 1000, 0, 0);
+    sc3(SYS_SLEEP, 5000, 0, 0);        /* the script places the pointer */
     for (int round = 0; round < 2; round++) {
         uint32_t chunk = round ? 65536 : 4096;
         say("begin write", chunk, BIG);

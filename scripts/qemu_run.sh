@@ -214,10 +214,19 @@ summary() { echo "$1=$2" >> "$SUMMARY"; }
 cp "$IMAGE" "$WORK/boot.img" || fail "cannot copy $IMAGE"
 # The FAT volume with \EFI: the whole image, or the partition at sector 2048
 FAT="$WORK/boot.img"
+NXFS=0
 if [ "$(dd if="$IMAGE" bs=1 skip=512 count=8 status=none | tr -d '\0')" = "EFI PART" ]; then
     FAT="$WORK/boot.img@@1048576"
     mdir -i "$FAT" ::/EFI/BOOT >/dev/null 2>&1 || fail "$IMAGE has no EFI partition at sector 2048"
-    log "partitioned image: started as it is, without adding the Setup marker"
+    marker='# NeolyxOS first-run setup marker (written by scripts/qemu_run.sh)\n[setup]\n'
+    if make -s -C "$ROOT/tools/nxfs" >&2 && "$ROOT/tools/nxfs/build/nxfs" where "$WORK/boot.img" >/dev/null 2>&1; then
+        printf "$marker" | "$ROOT/tools/nxfs/build/nxfs" put "$WORK/boot.img" - /System/Config/setup_complete.nlc >/dev/null \
+            || fail "cannot write the Setup marker into the NXFS partition of the image copy"
+        NXFS=1
+    else    # FAT32, behind the 512 MiB EFI partition
+        printf "$marker" | mcopy -o -i "$WORK/boot.img@@$((1050624 * 512))" - ::/System/Config/setup_complete.nlc \
+            || fail "cannot write the Setup marker into the system partition of the image copy"
+    fi
 else
     mdir -i "$FAT" ::/System >/dev/null 2>&1 || mmd -i "$FAT" ::/System
     mdir -i "$FAT" ::/System/Config >/dev/null 2>&1 || mmd -i "$FAT" ::/System/Config
@@ -471,7 +480,7 @@ fi
 
 # An NXFS volume (scripts/make_gpt_image.sh) must be whole after a run. The
 # VM is stopped first, as by a power cut: lost space is reported, not failed.
-if [ "$(dd if="$WORK/boot.img" bs=1 skip=512 count=8 status=none | tr -d '\0')" = "EFI PART" ]; then
+if [ "$NXFS" -eq 1 ]; then
     if alive; then kill -9 "$QEMU_PID"; wait "$QEMU_PID" 2>/dev/null; fi
     "$ROOT/tools/nxfs/build/nxfs" check "$WORK/boot.img" > "$OUT/volume.txt" 2>&1
     rc=$?
