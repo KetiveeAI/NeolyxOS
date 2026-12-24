@@ -385,8 +385,8 @@ static void run_case(const case_t *t) {
 int main(int argc, char **argv) {
     details = argc > 1 && strcmp(argv[1], "-v") == 0;
     arena = malloc(ARENA_SIZE);
-    disk = calloc(SECTORS_MAX, 512);
-    saved = calloc(SECTORS_MAX, 512);
+    disk = calloc(SECTORS_MAX, UNIT);
+    saved = calloc(SECTORS_MAX, UNIT);
     is_dirty = calloc(SECTORS_MAX, 1);
     op_log.w = malloc(sizeof(wr_t) * LOG_MAX);
     if (!arena || !disk || !saved || !is_dirty || !op_log.w) {

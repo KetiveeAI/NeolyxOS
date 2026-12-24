@@ -736,13 +736,18 @@ static int fat_dir_iter_next(fat_dir_iter_t *it, fat_dir_item_t *out) {
     return 0;
 }
 
-/* Find @name (long or 8.3, case-insensitive) in a directory. */
+/*
+ * Find @name (case-insensitive) in a directory. A file that has a long name is
+ * found by that name only, not by its 8.3 alias: System Integrity Protection
+ * judges paths by their text, and "/APPLIC~1" would be a way around the rules
+ * for "/Applications".
+ */
 static int fat_dir_lookup(fat_mount_t *fat, uint32_t dir_cluster, const char *name, fat_dir_item_t *out) {
     fat_dir_iter_t it;
     int rc = fat_dir_iter_open(&it, fat, dir_cluster);
     if (rc != VFS_OK) return rc;
     while ((rc = fat_dir_iter_next(&it, out)) > 0) {
-        if (fat_ci_eq(out->name, name) || fat_ci_eq(out->short_name, name)) {
+        if (fat_ci_eq(out->name, name)) {
             fat_dir_iter_close(&it);
             return VFS_OK;
         }

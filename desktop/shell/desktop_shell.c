@@ -4703,7 +4703,7 @@ void desktop_run(void) {
     
     /* This should NEVER be reached */
     serial_puts("[DESKTOP] BUG: Event loop exited!\n");
-    while(1) { __asm__ volatile("pause"); }
+    nx_exit(1);
 }
 
 void desktop_shutdown(void) {
