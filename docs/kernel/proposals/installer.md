@@ -66,8 +66,11 @@ A delete that fails stops it with a message. It never continues to the
 accounts while personal files are left.
 
 **Old contents.** Deleting only removes the names. The page offers no "secure
-erase", but the free space is overwritten with zeros before step 4, so that
-files can't be read back with a recovery tool. A solid-state drive may still
+erase", but every file is overwritten before it is deleted, and the free space
+before step 4, so that files can't be read back with a recovery tool. Space
+that a power cut left in use without a file is freed before that
+(`fs-reclaim.md`). When that or the overwriting fails, the last page says so.
+Names of deleted folders can stay in the folder they were in. A solid-state drive may still
 keep copies, which only encryption solves. How long this takes depends on the
 disk; to be measured.
 

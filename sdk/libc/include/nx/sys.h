@@ -110,6 +110,7 @@ extern "C" {
 #define NXSYS_PTY_SET_FG         65
 #define NXSYS_REBOOT             100
 #define NXSYS_SHUTDOWN           101
+#define NXSYS_FS_RECLAIM         104     /* system processes only */
 #define NXSYS_NXGAME_CREATE      110
 #define NXSYS_NXGAME_DESTROY     111
 #define NXSYS_NXGAME_START       112

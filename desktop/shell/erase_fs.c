@@ -10,8 +10,11 @@
 #include "../include/erase_fs.h"
 #include "../include/nxsyscall.h"
 
+extern void serial_puts(const char *s);
+
 #define NX_E_NOSPC     28       /* kernel/include/core/syscall.h */
 #define SYS_STATFS_NR  37
+#define SYS_FS_RECLAIM_NR 104   /* docs/kernel/proposals/fs-reclaim.md */
 
 /* kernel/include/core/nx_file.h, nx_statfs_t version 1 */
 typedef struct {
@@ -82,6 +85,18 @@ static int fs_flush(void *ctx) {
     return rc == 0 ? ERASE_OK : ERASE_FAIL;
 }
 
+/* The volume of "/": it has the filler files too */
+static int fs_reclaim(void *ctx, uint64_t *at) {
+    (void)ctx;
+    int64_t next = syscall2(SYS_FS_RECLAIM_NR, (int64_t)"/", (int64_t)*at);
+    if (next < 0 || (next > 0 && (uint64_t)next <= *at)) {
+        serial_puts("[ERASE] WARNING: lost space could not be freed\n");
+        return ERASE_FAIL;
+    }
+    *at = (uint64_t)next;
+    return ERASE_OK;
+}
+
 static uint64_t fs_free(void *ctx) {
     (void)ctx;
     static statfs_t s;
@@ -91,7 +106,7 @@ static uint64_t fs_free(void *ctx) {
 }
 
 const erase_fs_t *erase_fs(void) {
-    static const erase_fs_t fs = { 0, fs_list, fs_remove, fs_mkdir, fs_zero, fs_flush, fs_free };
+    static const erase_fs_t fs = { 0, fs_list, fs_remove, fs_mkdir, fs_zero, fs_flush, fs_reclaim, fs_free };
     return &fs;
 }
 

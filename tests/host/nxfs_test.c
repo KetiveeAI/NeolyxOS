@@ -330,6 +330,7 @@ static uint32_t names(const char *path, vfs_dirent_t *e, uint32_t max) {
 
 static uint8_t *owner;                  /* inode that has the block */
 static int twins;                       /* inodes with two names */
+static int64_t lost;                    /* blocks and inodes without a name, on volumes of less than 256 inodes */
 static uint32_t parent_of[70000];       /* directory with the (first) name of an inode */
 
 typedef struct { nxfs_extent_t *e; uint32_t n, chain; } pieces_t;
@@ -421,10 +422,36 @@ static const char *sound(void) {
     owner = calloc(disk_blocks, 1);
     twins = 0;
     const char *w = sound_dir(sb()->root_inode, 0, seen);
+    /* What is marked as used and has no owner, beyond the tables and the root */
+    lost = -2 - (int64_t)(sb()->inode_table_block + (sb()->total_inodes + IPB - 1) / IPB) - (int64_t)ino(sb()->root_inode)->blocks;
+    for (uint64_t b = 0; b < sb()->total_blocks; b++) lost += bit(sb()->block_bitmap_block, b) - (owner[b] != 0);
+    for (uint64_t n = 0; n < sb()->total_inodes; n++) lost += bit(sb()->inode_bitmap_block, n) - seen[n];
     free(owner);
     return w;
 }
 #define SOUND(when) do { const char *w_ = sound(); CHECK(!*w_, "%s: %s", when, w_); } while (0)
+
+/* Free all lost space. The number of calls, or VFS_ERR_* */
+static int reclaim(void) {
+    vfs_reclaim_t r = { 0, 0, 0 };
+    int calls = 0;
+    do {
+        int rc = vfs_reclaim("/", r.next, &r);
+        if (rc != VFS_OK) return rc;
+        CHECK(++calls < 100, "vfs_reclaim never ends");
+    } while (r.next);
+    return calls;
+}
+
+/* As after a power cut: reclaim() works, and then nothing is lost */
+static void reclaim_all(const char *when, uint32_t k) {
+    int rc = reclaim();
+    CHECK(rc == 1, "%s %u: reclaim gave %d", when, k, rc);
+    const char *w = sound();
+    CHECK(!*w && twins == 0, "%s %u: after reclaim: %s", when, k, w);
+    CHECK(lost == 0, "%s %u: %lld still lost after reclaim", when, k, (long long)lost);
+    CHECK(clear_bits() == free_now(), "%s %u: free count after reclaim", when, k);
+}
 
 static int path_exists(const char *path) {
     vfs_node_t *n = vfs_resolve(path);
@@ -969,6 +996,7 @@ static void write_errors(int (*op)(void), int with_file) {
         fail_write_at = k;
         int rc = op();
         fail_write_at = 0;
+        if (k % 2) (void)reclaim();         /* may refuse, must not harm */
         /* A move is tried again after an error; then it must have worked. A
          * write whose data is saved succeeded, even if an old chain block could
          * not be freed after that. */
@@ -1044,7 +1072,7 @@ static wr_t *record(int (*run)(void), uint32_t *n) {
 
 /* The power goes after each write of the operation, and when the next mount
  * then writes, after each write of that */
-static uint32_t repairs;
+static uint32_t repairs, lossy;         /* cuts that left lost space */
 static void cuts(int (*op)(void), int with_file, int reorder) {
     uint8_t *image = prepare(with_file), *broken = malloc(disk_blocks * BS);
     uint32_t n, m;
@@ -1071,7 +1099,19 @@ static void cuts(int (*op)(void), int with_file, int reorder) {
                     CHECK(!*w, "power cut after write %u of %u, then %u of %u: %s", k, n, c, m, w);
                     w = old_or_new(op);
                     CHECK(!*w, "power cut after write %u of %u, then %u of %u: %s", k, n, c, m, w);
+                    uint8_t *as_cut = r == 0 ? malloc(disk_blocks * BS) : NULL;
+                    if (as_cut) memcpy(as_cut, disk, disk_blocks * BS);
                     still_good("power cut", k);
+                    if (!as_cut) continue;
+                    memcpy(disk, as_cut, disk_blocks * BS);
+                    free(as_cut);
+                    remount();
+                    (void)sound();
+                    if (lost) lossy++;
+                    reclaim_all("power cut", k);
+                    w = old_or_new(op);
+                    CHECK(!*w, "power cut after write %u of %u, then reclaim: %s", k, n, w);
+                    still_good("reclaim", k);
                 }
             }
             free(fix);
@@ -1142,6 +1182,194 @@ static void t_cut_grow_dir(void) {
         }
     }
     fail(__LINE__, "never succeeded");
+}
+
+/* ============ Cases: lost space ============ */
+
+/* Cuts do lose space, or the cases above prove nothing about reclaim */
+static void t_lost_cuts(void) {
+    cuts(op_write, 0, 0);
+    CHECK(lossy > 0, "no cut of a write lost space");
+    lossy = 0;
+    cuts(op_delete, PIECES, 0);
+    CHECK(lossy > 0, "no cut of a delete lost space");
+}
+
+/* A volume with files in pieces, and lost blocks and an inode */
+static uint8_t *with_lost(void) {
+    free(prepare(PIECES));
+    set_bit(sb()->inode_bitmap_block, 60);
+    uint64_t b = disk_blocks - 1;
+    for (int i = 0; i < 5; b--) if (!bit(sb()->block_bitmap_block, b)) { set_bit(sb()->block_bitmap_block, b); i++; }
+    remount();
+    SOUND("test: with lost space");
+    CHECK(lost >= 6, "test: %lld lost", (long long)lost);    /* and what keeps the free space in pieces */
+    uint8_t *image = malloc(disk_blocks * BS);
+    memcpy(image, disk, disk_blocks * BS);
+    return image;
+}
+
+static void t_lost_basic(void) {
+    with_lost();
+    uint64_t blocks = (uint64_t)lost - 1;
+    vfs_reclaim_t r;
+    CHECK(vfs_reclaim("/a/keep", 0, &r) == VFS_OK && r.next == 0 && r.blocks == blocks && r.files == 1, "what was freed");
+    SOUND("reclaimed");
+    CHECK(lost == 0 && free_now() == clear_bits(), "still lost");
+    HOLDS("/a/keep", 3, KEEP, "reclaimed");
+    writes_done = 0;
+    CHECK(vfs_reclaim("/", 0, &r) == VFS_OK && r.blocks + r.files == 0 && writes_done == 0, "nothing to do, but it wrote");
+    CHECK(vfs_reclaim("/", 1, &r) == VFS_ERR_INVALID && vfs_reclaim("/", disk_blocks, &r) == VFS_ERR_INVALID &&
+          vfs_reclaim("/", 1ull << 63, &r) == VFS_ERR_INVALID, "a wrong start was accepted");
+    CHECK(vfs_reclaim("/none", 0, &r) == VFS_ERR_NOT_FOUND && vfs_reclaim(NULL, 0, &r) == VFS_ERR_INVALID &&
+          vfs_reclaim("/", 0, NULL) == VFS_ERR_INVALID, "bad arguments");
+}
+
+/* On a damaged volume nothing is freed */
+static void t_lost_damaged(void) {
+    uint8_t *image = with_lost(), *before = malloc(disk_blocks * BS);
+    uint64_t f = inode_of("/b/f"), keep = inode_of("/a/keep"), dir = ino(2)->extents[0].start_block;
+    uint64_t chain = ino(f)->extent_tree;
+    CHECK(chain, "test: no chain block");
+    CHECK(((nxfs_dirent_t *)(disk + dir * BS + 48))->inode == keep, "test: /a/keep is not the third name");
+    for (int kind = 0; kind < 16; kind++) {
+        memcpy(disk, image, disk_blocks * BS);
+        remount();
+        nxfs_chain_block_t *c = (nxfs_chain_block_t *)(disk + chain * BS);
+        nxfs_dirent_t *first = (nxfs_dirent_t *)(disk + dir * BS);
+        nxfs_dirent_t *third = (nxfs_dirent_t *)(disk + dir * BS + 48);    /* after . (32) and .. (16) */
+        if (kind == 0) c->magic++;
+        if (kind == 1) { c->next = chain; c->checksum = crc((uint8_t *)c + 4, BS - 4); }
+        if (kind == 2) c->extents[0].start_block++;             /* checksum */
+        if (kind == 3) first->record_len = 0;
+        if (kind == 4) first->record_len = 8;
+        if (kind == 5) first->inode = 3;                        /* another directory's block */
+        if (kind == 6) third->inode = 1ull << 40;
+        if (kind == 7) third->inode = f;                        /* two names, one file */
+        if (kind == 8) third->file_type = 2;
+        if (kind == 9) third->name_len = 0;
+        if (kind == 10) ino(keep)->flags = 0;
+        if (kind == 11) ino(keep)->extents[0].start_block = dir;            /* two owners */
+        if (kind == 12) ino(keep)->extents[0].start_block = 1;              /* the bitmap */
+        if (kind == 13) disk[sb()->inode_bitmap_block * BS + keep / 8] &= (uint8_t)~(1u << keep % 8);
+        if (kind == 14) disk[sb()->block_bitmap_block * BS + dir / 8] &= (uint8_t)~(1u << dir % 8);
+        if (kind == 15) memset(disk + dir * BS, 0, BS);         /* a directory that was never written */
+        memcpy(before, disk, disk_blocks * BS);
+        int rc = reclaim();
+        CHECK(rc == VFS_ERR_IO, "damage %d: reclaim gave %d", kind, rc);
+        CHECK(!memcmp(before, disk, disk_blocks * BS), "damage %d: the disk was changed", kind);
+    }
+}
+
+/* Every block that cannot be read, every write that fails, no memory */
+static void t_lost_errors(void) {
+    uint8_t *image = with_lost();
+    int refused = 0;
+    for (uint64_t b = 1; b < disk_blocks; b++) {
+        memcpy(disk, image, disk_blocks * BS);
+        remount();
+        bad_block = b;
+        int rc = reclaim();
+        bad_block = 0;
+        CHECK(rc == 1 || rc == VFS_ERR_IO, "block %llu: reclaim gave %d", (unsigned long long)b, rc);
+        if (rc < 0) refused++;
+        CHECK(rc == 1 || !memcmp(image, disk, disk_blocks * BS), "block %llu: the disk was changed", (unsigned long long)b);
+        SOUND("an unreadable block");
+        CHECK(rc < 0 || lost == 0, "block %llu: still lost", (unsigned long long)b);
+    }
+    CHECK(refused >= 7, "test: only %d blocks matter", refused);
+    for (uint32_t i = 0; i < 6; i++) {
+        memcpy(disk, image, disk_blocks * BS);
+        remount();
+        writes_done = 0;
+        fail_write_at = i % 2 + 1;
+        fail_how = i / 2;
+        int rc = reclaim();
+        fail_write_at = 0;
+        CHECK(rc == VFS_ERR_IO, "write %u failed: reclaim gave %d", i % 2 + 1, rc);
+        SOUND("a failed write");
+        still_good("failed write of reclaim", i);
+        remount();
+        reclaim_all("after a failed write", i);
+    }
+    for (int k = 1; ; k++) {
+        memcpy(disk, image, disk_blocks * BS);
+        remount();
+        int64_t held = live;
+        allocs = 0;
+        fail_alloc_at = k;
+        int rc = reclaim();
+        fail_alloc_at = 0;
+        CHECK(live == held, "allocation %d failed: %lld blocks of memory lost", k, (long long)(live - held));
+        if (rc == 1 && allocs < k) break;
+        CHECK(rc == VFS_ERR_NO_MEM, "allocation %d failed: reclaim gave %d", k, rc);
+        CHECK(!memcmp(image, disk, disk_blocks * BS), "allocation %d failed: the disk was changed", k);
+    }
+}
+
+/* A write that failed can be on the disk after all. An open file then has
+ * blocks the disk does not know, which nobody else may get. */
+static void t_lost_open(void) {
+    for (uint32_t k = 1; k < 12; k++) {
+        uint8_t *image = prepare(1);
+        remount();
+        vfs_file_t *h = vfs_open("/b/f", VFS_O_RDWR);
+        CHECK(h, "open");
+        writes_done = 0;
+        fail_write_at = k;
+        fail_how = ONLY_THIS_BUT_IT_LANDS;
+        int cut = vfs_truncate(h, 0);
+        fail_write_at = 0;
+        (void)reclaim();
+        CHECK(put("/a/new", 4, 0, 5 * BS) == 5 * BS, "a new file");
+        memset(io, 'x', 3 * BS);
+        CHECK(vfs_seek(h, 0, VFS_SEEK_SET) == 0 && vfs_write(h, io, 3 * BS) == 3 * BS, "write to the open file");
+        vfs_close(h);
+        HOLDS("/a/new", 4, 5 * BS, "next to the open file");
+        SOUND("an open file");
+        free(image);
+        if (cut == VFS_OK && writes_done < k) return;
+    }
+}
+
+static void t_lost_read_only(void) {
+    uint8_t *image = with_lost();
+    unplugged = 1;
+    vfs_unmount("/");
+    unplugged = 0;
+    CHECK(vfs_mount("/", &dev, "nxfs", NXFS_MOUNT_RDONLY) == VFS_OK, "mount read-only");
+    CHECK(reclaim() == VFS_ERR_READ_ONLY && !memcmp(image, disk, disk_blocks * BS), "read-only");
+}
+
+/* 100 GB: several windows, a million inodes, and little memory */
+static void t_lost_large(void) {
+    disk_blocks = 100ull << 18;
+    disk = mmap(NULL, disk_blocks * BS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    CHECK(disk != MAP_FAILED, "test: no address space");
+    ops.write_block = d_write_sparse;
+    nxfs_set_block_ops(&ops);
+    CHECK(nxfs_format(&dev, disk_blocks, "Large", 0, NULL) == 0, "format failed");
+    remount();
+    CHECK(put("/one", 1, 0, 50000) == 50000 && vfs_create("/dir", VFS_DIRECTORY, 0755) == VFS_OK, "setup");
+    CHECK(put("/dir/two", 2, 0, 50000) == 50000, "setup");
+    remount();
+    uint64_t was = free_now();
+    static const uint64_t at[] = { 500000, (8ull << 20) - 1, 8ull << 20, 9ull << 20, (17ull << 20) + 77, (100ull << 18) - 1 };
+    for (int little = 0; little < 2; little++) {
+        for (int i = 0; i < 6; i++) set_bit(sb()->block_bitmap_block, at[i]);
+        set_bit(sb()->inode_bitmap_block, 1000000);
+        remount();
+        CHECK(free_now() == was - 6, "test: setup");
+        allocs = 0;
+        fail_alloc_at = little ? 4 : 0;         /* the large window does not fit */
+        int calls = reclaim();
+        fail_alloc_at = 0;
+        CHECK(calls == 4 + little, "%d calls", calls);
+        CHECK(free_now() == was && clear_bits() == was, "%llu blocks still lost", (unsigned long long)(was - clear_bits()));
+        CHECK(!bit(sb()->inode_bitmap_block, 1000000), "the inode is still lost");
+        HOLDS("/one", 1, 50000, "large");
+        HOLDS("/dir/two", 2, 50000, "large");
+    }
 }
 
 /* ============ Cases: more files ============ */
@@ -1987,6 +2215,13 @@ static const case_t cases[] = {
     { T(read_only), NULL },
     { T(random_work), NULL },
     { T(damaged_disk), NULL },
+    { T(lost_cuts), NULL },
+    { T(lost_basic), NULL },
+    { T(lost_damaged), NULL },
+    { T(lost_errors), NULL },
+    { T(lost_open), NULL },
+    { T(lost_read_only), NULL },
+    { T(lost_large), NULL },
     { T(enc_key), NULL },
     { T(enc_mount), NULL },
 };

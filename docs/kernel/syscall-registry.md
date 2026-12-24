@@ -68,7 +68,9 @@ S6 `docs/kernel/proposals/random.md`.
 | 70-89 | unallocated | threads and later work, not used in the beta | free |
 | 90-99 | S3 | process capabilities (`docs/desktop/proposals/sys-capabilities.md`), stretch | reserved |
 | 100-101 | existing (S9) | `reboot(flags)`, `shutdown(flags)`: flush, then reset or power off; system processes only; `core/nx_power.h`, `docs/kernel/proposals/shutdown-flush.md` (approved 2026-12-07) | in use |
-| 102-109 | S9 | `mount`, `umount` (102-103, declared), power and boot-volume info | 102-103 declared, rest reserved |
+| 102-103 | S9 | `mount`, `umount` | declared |
+| 104 | S9 | `fs.reclaim`: frees space that no file owns; system processes only; `docs/kernel/proposals/fs-reclaim.md` | approved (owner chose it in chat 2026-12-24; no `[ABI]` batch PR, no ABI flag), in use once its PR merges |
+| 105-109 | S9 | power and boot-volume info | reserved |
 | 110-119 | existing | NXGame bridge | in use |
 | 120-124 | existing | `fb.map`, `fb.info`, `fb.flip`, `input.poll`, `input.register` | in use |
 | 125-126 | S1 | input focus or routing, if needed | reserved |
