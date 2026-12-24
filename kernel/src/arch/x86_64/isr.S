@@ -231,3 +231,7 @@ isr_stub_table:
     .quad isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31
     .quad irq0, irq1, irq2, irq3, irq4, irq5, irq6, irq7
     .quad irq8, irq9, irq10, irq11, irq12, irq13, irq14, irq15
+
+/* This code needs no executable stack. Without this note, older linkers
+ * (binutils 2.42 in CI) assume that it does. */
+.section .note.GNU-stack,"",@progbits

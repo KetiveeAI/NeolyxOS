@@ -494,4 +494,8 @@ syscall_enable:
     rdmsr
     or $1, %eax                 # SCE = bit 0
     wrmsr
-    ret
+    ret
+
+/* This code needs no executable stack. Without this note, older linkers
+ * (binutils 2.42 in CI) assume that it does. */
+.section .note.GNU-stack,"",@progbits
