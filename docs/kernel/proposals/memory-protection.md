@@ -5,7 +5,8 @@ here is implemented on `main`.** The kernel changes described below were
 built once as a throwaway prototype to find out what breaks; that code was
 not pushed.
 Ops task: #184 (`docs/security/weak-points-2026-11-30.md`, item 1).
-Checked against: `main` at c9955f9 (PR #143), 2026-12-24.
+Checked against: `main` at c9955f9 (PR #143), 2026-12-24. Section 3.6 was
+measured again at 1379f76 (PR #150), after the NXFS fixes of PR #144.
 
 ## 1. The problem
 
@@ -89,8 +90,8 @@ itself, hit the guard page again and stopped half way. It must check that a
 stack address is mapped before reading it (`isr_handler.c:214`).
 
 **Not tested:** AMD CPUs, real hardware, firmware other than OVMF, q35,
-more than 1 GB of memory, NXFS disks, setting AC from a program, 32 KB
-stacks, and SMAP fully on.
+more than 1 GB of memory, NXFS disks, setting AC from a program,
+and SMAP fully on.
 
 ## 3. What breaks, exactly
 
@@ -180,29 +181,44 @@ gap 6), so NX does not block it. A JIT later needs its own ABI proposal
   resume does not exist today; when it is built, EFER must be restored before
   CR3, or the first NX page faults.
 
-### 3.6 Kernel stacks are too small for what runs on them
+### 3.6 Are the kernel stacks large enough?
 
 A guard page turns a silent overwrite into a stop. So the question is
-whether overflows happen now. The compiler's own stack figures, added up
-along direct calls (an upper bound for each path; calls through function
-pointers are not included):
+whether overflows happen now. These are the compiler's own stack figures
+(`main` at 1379f76), added up along the deepest call chain, with calls
+through function pointers to the file systems and disk drivers included:
 
-| Path | Stack needed | Stack there is |
-|---|---|---|
-| Create a file on NXFS (`nxfs_vfs_create`) | **22.4 KB** | 16 KB |
-| Delete, rename on NXFS | **18.9 KB, 18.1 KB** | 16 KB |
-| Installer in the kernel (`installer_run_wizard`; one function has a 17 KB frame) | **18.2 KB** | 16 KB (boot stack, directly above `.data`) |
-| Start a program (`sys_spawn_ex`) | 8.9 KB | 16 KB |
-| Timer interrupt on top of any of these | up to 6.7 KB more | |
+| Stack | Deepest path | Needed (bytes) | Size (bytes) |
+|---|---|---|---|
+| Kernel stack of a program | start a program (`sys_spawn_ex`), with the system call entry | 9,728 | 16,384 |
+| Same | timer interrupt while the program runs | 8,104 | 16,384 |
+| Same | rename a file on FAT, the deepest file operation, with the entry | 8,312 | 16,384 |
+| Boot stack, later the idle stack | `kernel_main`, then a timer interrupt when idle | 13,040 | 16,384 |
+| Emergency stack for page faults | end a program after a page fault | **8,048** | **8,192** |
 
-The image's own file system is FAT (4.7 KB at most), and the kernel installer
-is compiled out (`INSTALLER_WRITES_TARGET` is 0), so a normal beta session
-does not reach the first three rows. Using an NXFS disk does. This is a bug
-today, with or without this proposal: the overflow silently overwrites the
-page below the stack.
+System calls run with interrupts off, and the timer does its larger work only
+when it interrupts a program or the idle loop. So the first two rows never
+add up.
 
-Kernel stacks cannot simply move to a new virtual area: FAT and NXFS read and
-write the disk through buffers on the stack, and the disk driver takes their
+- **NXFS is no longer a problem.** Before PR #144 creating a file on NXFS
+  needed 22.4 KB. The 4 KB buffers are on the heap now, and the deepest NXFS
+  operation needs 2.1 KB.
+- **The page-fault stack is the tight one.** About 0.1 KB is left. The path
+  can also sleep (it may wait for the network while closing the program's
+  sockets), and all programs share this one stack, so a second program that
+  faults meanwhile would overwrite it. This is from reading the code; it was
+  not reproduced. Step 5 fixes it.
+- **Code that is compiled out does not fit:** the kernel terminal's package
+  commands (`BOOT_MENU_TOOLS`, up to 28 KB) and the old kernel installer
+  (`INSTALLER_WRITES_TARGET`, 18.2 KB; removed in PR #152). Both run on the
+  16 KB boot stack, and neither is in an image for users.
+
+Limits of these figures: they are sums, not measurements; recursion is
+counted once, and a few calls through function pointers could not be
+followed. The deepest use seen in the prototype was 7.1 KB.
+
+Kernel stacks cannot simply move to a new virtual area: FAT reads and writes
+the disk through buffers on the stack, and the disk driver takes their
 address as the physical address. The stacks must stay in identity-mapped
 memory. Hence the design in step 5: one block reserved at boot, cut into
 slots with a guard page each, for the 256 processes the kernel allows.
@@ -232,7 +248,7 @@ Each step is one pull request that can be merged, tested and turned off alone.
 | 2 | NX for program stack, heap, `mmap`, shared memory, data and read-only data | **Yes** | Low |
 | 3 | SMEP | **Yes** | Low |
 | 4 | Kernel code read-only, everything else in the kernel map not executable, `CR0.WP` on | **Yes** | Medium |
-| 5 | Kernel stacks of 32 KB with a guard page, from a block reserved at boot; the same for the boot stack and the emergency stacks | **Yes** | Medium |
+| 5 | A guard page under every kernel stack (16 KB, as today), from a block reserved at boot; the same for the boot stack and the emergency stacks; end a crashed program on its own kernel stack, not on the emergency stack | **Yes** | Medium |
 | 6 | Replace the direct accesses of 3.2 with the copy helpers or kernel buffers; the audit mode of section 2 to prove none is left | Can wait; good to have | Medium (file, socket and display paths) |
 | 7 | SMAP on | **After the beta** | High until 6 has run for a while: one missed place stops the machine |
 
@@ -250,10 +266,12 @@ step 5 is the one to drop, and then the beta notes must say so.
 
 ### Step 5 in detail
 
-256 slots of 9 pages (1 guard, 8 stack) is 9 MB reserved at boot. With 16 KB
-stacks it is 5 MB. 32 KB is recommended because 22.4 KB plus an interrupt
-(6.7 KB) plus the system call entry is about 30 KB. That margin is thin, so
-the large NXFS frames should also move to the heap (separate task).
+256 slots of 5 pages (1 guard, 4 stack) is 5 MB reserved at boot. This is
+what the prototype ran. The stacks keep their 16 KB: the deepest path needs
+9.7 KB (3.6), so about 6 KB is left.
+
+To keep it that way, the build should fail when a kernel function uses more
+than 4 KB of stack, with a short list of the known exceptions.
 
 ## 6. How to turn a step off
 
@@ -293,9 +311,9 @@ each switch file, and a boot on a virtual CPU without NX, SMEP and SMAP.
 |---|---|---|
 | A program writes to its constants or runs data and nobody noticed | It is stopped with a page fault in the log | Check of all image programs (3.3); `nonx.flg` |
 | Kernel writes to its own code or constants somewhere | Kernel stop with the address | Prototype runs (section 2); switch |
-| A path uses more than 32 KB of kernel stack | Kernel stop naming the guard page, instead of silent damage | Figures in 3.6; `noguard.flg` |
+| A path uses more than 16 KB of kernel stack | Kernel stop naming the guard page, instead of silent damage | Figures in 3.6; `noguard.flg` |
 | Reserved bit or feature handled differently on AMD | Fault at `paging_activate` | Not tested on AMD; needs one run before the freeze |
-| 9 MB less memory | Visible on 512 MB guests only | 16 KB stacks as fallback |
+| 5 MB less memory | 1 % of a 512 MB guest | `noguard.flg` |
 
 Compatibility: no system call changes, no structure changes, no program has
 to be rebuilt except for the alignment fix. A third-party program that runs
@@ -306,10 +324,9 @@ code from its data would stop working; none is known.
 1. **Which protections go into the public beta?** Recommended: steps 1 to 5
    (NX, SMEP, read-only kernel code, stack guards). SMAP after the beta.
    Alternative: steps 1 to 4 only, and stack guards later too.
-2. **Kernel stack size.** Recommended: 32 KB with a guard page, 9 MB reserved
-   at boot. Alternative: keep 16 KB with a guard page (5 MB); then creating a
-   file on an NXFS disk can stop the machine until the file system uses less
-   stack.
+2. **Kernel stack size.** Recommended: keep 16 KB and add a guard page, 5 MB
+   reserved at boot. The deepest path needs 9.7 KB. Alternative: 32 KB with a
+   guard page, 9 MB, for more reserve; nothing known needs it.
 3. **What happens when the kernel hits one of these protections?**
    Recommended: stop with a crash report, as for every kernel fault today.
    Going on after proof of memory damage risks the user's files.
