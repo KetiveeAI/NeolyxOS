@@ -61,6 +61,24 @@ for p in $PROFILES; do
     case "$p" in low|normal) ;; *) echo "unknown profile '$p' (low, normal)" >&2; exit 2 ;; esac
 done
 
+# nettest and tlstest check against servers on this machine (10.0.2.2 in the
+# VM), at fixed ports. Both are started below, on the loopback address only.
+# A server that is already there belongs to someone else, with other
+# certificates and other answers: stop before the build, not after it.
+wants() { case " $SKIP_TESTS " in *" $1 "*) return 1 ;; *) return 0 ;; esac; }
+need_port() {   # need_port PORT TEST
+    nc -z 127.0.0.1 "$1" 2>/dev/null || return 0
+    {
+        echo "[REGRESSION] ERROR: port $1 on 127.0.0.1 is in use, and $2 needs it for this run's own server."
+        ss -Hltnp "sport = :$1" 2>/dev/null | sed 's/^/[REGRESSION]   /'
+        echo "[REGRESSION] Wait until that program ends, or leave the test out with --skip \"$2\"."
+    } >&2
+    exit 2
+}
+command -v nc > /dev/null 2>&1 || { echo "'nc' not found" >&2; exit 2; }
+wants nettest && need_port 8080 nettest
+wants tlstest && need_port 8443 tlstest
+
 mkdir -p "$OUT" || { echo "cannot create $OUT" >&2; exit 1; }
 cd "$ROOT" || exit 1
 REPORT="$OUT/report.md"
@@ -166,22 +184,33 @@ memprobe() {
     }'
 }
 
-# nettest and tlstest check against servers on this machine (10.0.2.2 in the
-# VM) and skip those checks when nothing listens. Start both, on the loopback
-# address only; a port that is already in use is left alone.
+# The servers for nettest and tlstest. The tests skip those checks when
+# nothing listens, so a server that is not up stops the run.
 SERVER_PIDS=()
 stop_servers() { [ ${#SERVER_PIDS[@]} -gt 0 ] && kill "${SERVER_PIDS[@]}" 2>/dev/null; }
 trap stop_servers EXIT
 PKI=tests/userland/tlstest/build/pki
+start_server() {    # start_server TEST PORT LOG COMMAND...
+    local test="$1" port="$2" out="$3" pid
+    shift 3
+    need_port "$port" "$test"       # taken since the start?
+    "$@" > "$out" 2>&1 &
+    pid=$!
+    SERVER_PIDS+=("$pid")
+    for _ in $(seq 50); do
+        kill -0 "$pid" 2>/dev/null || break
+        nc -z 127.0.0.1 "$port" 2>/dev/null && kill -0 "$pid" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    echo "[REGRESSION] ERROR: the server for $test did not start on port $port:" >&2
+    tail -5 "$out" >&2
+    exit 1
+}
 mkdir -p "$OUT/www"
-if ! nc -z 127.0.0.1 8080 2>/dev/null; then
-    python3 -I -m http.server 8080 --bind 127.0.0.1 --directory "$OUT/www" > "$OUT/http-server.log" 2>&1 &
-    SERVER_PIDS+=($!)
-fi
-if ! nc -z 127.0.0.1 8443 2>/dev/null && [ -f "$PKI/chain.pem" ]; then
-    python3 -I tests/userland/tlstest/tls_server.py "$PKI" > "$OUT/tls-server.log" 2>&1 &
-    SERVER_PIDS+=($!)
-fi
+wants nettest && start_server nettest 8080 "$OUT/http-server.log" \
+    python3 -I -m http.server 8080 --bind 127.0.0.1 --directory "$OUT/www"
+wants tlstest && start_server tlstest 8443 "$OUT/tls-server.log" \
+    python3 -I tests/userland/tlstest/tls_server.py "$PKI"
 
 for p in $PROFILES; do
     case "$p" in
