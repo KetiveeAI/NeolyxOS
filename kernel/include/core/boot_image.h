@@ -22,7 +22,8 @@
  * Validate the desktop image described by the boot info fields and reserve
  * its pages in the PMM. Call once, right after pmm_init(). The pages stay
  * reserved for the life of the system: the installer copies the image to
- * the target disk and the desktop may be restarted from it.
+ * the target disk and the desktop may be restarted from it. Its SHA-256 is
+ * kept for boot_desktop_image_check().
  * Returns 0 if a valid image is available, negative otherwise (logged).
  */
 int boot_desktop_image_init(uint64_t phys, uint64_t size, uint64_t magic);
@@ -32,6 +33,16 @@ int boot_desktop_image_init(uint64_t phys, uint64_t size, uint64_t magic);
  * if the bootloader did not provide a usable image.
  */
 int boot_desktop_image_get(const void **data, uint64_t *size);
+
+/*
+ * Is the image still what the loader handed over? Call before the desktop
+ * is started again (docs/kernel/proposals/desktop-crash-recovery.md).
+ * Returns 0 if its SHA-256 is unchanged, -1 if not or if there is no image
+ * (logged). Reads the whole image: about 16 ms for 5 MB in QEMU with KVM.
+ * It finds damage to memory. It does not prove that the file on the disk was
+ * the right one: nothing is signed yet.
+ */
+int boot_desktop_image_check(void);
 
 /*
  * How the desktop is started: normally, or as NeolyxOS Rescue

@@ -393,7 +393,9 @@ Implemented (`sys_ftruncate_impl` in `kernel/src/core/nx_file.c`; FAT and NXFS).
 Growing writes the zeros before the call returns, so growing a file by a lot
 takes as long as writing that much. On NXFS growing stores no zeros: the new
 part is a hole that reads as zeros and takes space when it is written. A file
-there is limited to the 12 extents in its inode (`-EFBIG` past that).
+there can be in at most about 32,000 pieces (12 on a version 1 volume); a write that
+needs more gives `-EFBIG`. Shortening a file that stays in more than 12 pieces
+can need a free block, and gives `-ENOSPC` on a completely full disk.
 
 ```c
 int ftruncate(int32_t fd, uint64_t length);
@@ -702,7 +704,8 @@ system process such as the desktop" only.
 
 As taskmgr.md: a user process may end or lower its own descendants; a
 system process any non-system process; nobody a system process, kernel
-thread, pid 1 or the idle process. One change is needed because S2 moves the
+thread or the idle process. (Until 2026-12-24 PID 1 was listed too; once the
+desktop can be started again, PID 1 can be any program.) One change is needed because S2 moves the
 Task Manager out of the desktop: as a normal app it is not the parent of the
 apps it lists. Proposed (decision Q2):
 

@@ -398,6 +398,30 @@ void bm_message(bm_t *m, const char *title, const char *line) {
     bm_show(m, BM_PAGE_MESSAGE);
 }
 
+void bm_sheet(bm_t *m, const bm_sheet_t *p) {
+    if (!m || !m->fb || !p) return;
+    int32_t s = m->scale, mid = m->width / 2, step = 28 * s;
+    int n = p->lines < 0 ? 0 : p->lines > BM_SHEET_LINES ? BM_SHEET_LINES : p->lines;
+    int32_t y = m->height / 2 - n * step / 2 + 10 * s, bar = m->width / 2;
+    m->pointer_drawn = 0;
+    fill(m, 0, 0, m->width, m->height, BG);
+    if (p->title) text_mid(m, mid, y - 74 * s, p->title, 1, WHITE, BG);
+    for (int i = 0; i < n; i++, y += step) {
+        if (!p->line[i]) continue;
+        if (i == p->chosen) {
+            int32_t w = text_width(m, p->line[i], 0) + 32 * s;
+            box(m, mid - w / 2, y - 5 * s, w, step, 8 * s, ACCENT, BG);
+        }
+        text_mid(m, mid, y, p->line[i], 0, i == p->chosen ? WHITE : TEXT, i == p->chosen ? ACCENT : BG);
+    }
+    if (p->percent >= 0) {
+        int32_t done = bar * (p->percent > 100 ? 100 : p->percent) / 100;
+        fill(m, mid - bar / 2, y + 14 * s, bar, 6 * s, TRACK);
+        fill(m, mid - bar / 2, y + 14 * s, done, 6 * s, ACCENT);
+    }
+    if (p->hint) text_mid(m, mid, m->height - 60 * s, p->hint, 0, DIM, BG);
+}
+
 int bm_init(bm_t *m, volatile uint32_t *fb, uint32_t width, uint32_t height, uint32_t pitch,
             uint32_t has, const char *version) {
     if (!m) return -1;

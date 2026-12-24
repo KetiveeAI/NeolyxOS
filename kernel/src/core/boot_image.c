@@ -12,6 +12,8 @@
 
 #include <core/boot_image.h>
 #include <mm/addrspace.h>
+#include <nxcrypto/common.h>
+#include <nxcrypto/sha2.h>
 
 extern void serial_puts(const char *s);
 extern void serial_puthex(uint64_t v);
@@ -20,11 +22,16 @@ extern void pmm_reserve_region(uint64_t start, uint64_t size);
 static const void *g_desktop_image = 0;
 static uint64_t g_desktop_image_size = 0;
 
+/* SHA-256 of the image as the loader left it, for boot_desktop_image_check() */
+static uint8_t g_desktop_image_hash[NXC_SHA256_DIGEST_LEN];
+static int g_desktop_image_hashed = 0;
+
 #define ELF_MAGIC_LE 0x464C457FU    /* "\x7FELF" */
 
 int boot_desktop_image_init(uint64_t phys, uint64_t size, uint64_t magic) {
     g_desktop_image = 0;
     g_desktop_image_size = 0;
+    g_desktop_image_hashed = 0;
 
     if (magic != BOOT_DESKTOP_MAGIC) {
         serial_puts("[BOOTIMG] ERROR: bootloader passed no desktop image "
@@ -62,6 +69,33 @@ int boot_desktop_image_init(uint64_t phys, uint64_t size, uint64_t magic) {
     serial_puts(" - ");
     serial_puthex(end);
     serial_puts("\n");
+
+    /* Now, before anything else runs that could change it. Without the hash
+     * the desktop still starts, but could not be started again. */
+    if (nxc_sha256(g_desktop_image, (size_t)size, g_desktop_image_hash) == 0) {
+        g_desktop_image_hashed = 1;
+        serial_puts("[BOOTIMG] Desktop image hashed (SHA-256)\n");
+    } else {
+        serial_puts("[BOOTIMG] ERROR: desktop image could not be hashed\n");
+    }
+    return 0;
+}
+
+int boot_desktop_image_check(void) {
+    uint8_t now[NXC_SHA256_DIGEST_LEN];
+
+    if (!g_desktop_image || g_desktop_image_size == 0 || !g_desktop_image_hashed) {
+        serial_puts("[BOOTIMG] ERROR: no desktop image to check\n");
+        return -1;
+    }
+    if (nxc_sha256(g_desktop_image, (size_t)g_desktop_image_size, now) != 0) {
+        serial_puts("[BOOTIMG] ERROR: desktop image could not be hashed\n");
+        return -1;
+    }
+    if (!nxc_ct_equal(now, g_desktop_image_hash, sizeof(now))) {
+        serial_puts("[BOOTIMG] ERROR: the desktop image in memory has changed since start-up\n");
+        return -1;
+    }
     return 0;
 }
 

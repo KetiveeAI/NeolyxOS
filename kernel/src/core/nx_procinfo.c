@@ -7,7 +7,8 @@
  * the owner 2026-11-01).
  *
  * Who may end or lower whom (section 9.6), checked here and nowhere else:
- *   - nobody: a system process, a kernel thread, PID 1, the idle process;
+ *   - nobody: a system process, a kernel thread, the idle process. PID 1 has
+ *     no special meaning: the desktop is protected by its system flag;
  *   - a system process: any other process;
  *   - a process started with NX_SPAWN_GRANT_PROC_ADMIN: the same;
  *   - any other process: its own descendants only.
@@ -252,7 +253,7 @@ static int is_descendant(const process_t *root, const process_t *p) {
  */
 static int may_control(const process_t *caller, const process_t *target, int *used_grant) {
     *used_grant = 0;
-    if (target->pid <= 1 || (target->flags & (PROC_FLAG_SYSTEM | PROC_FLAG_KERNEL)) ||
+    if (target->pid == 0 || (target->flags & (PROC_FLAG_SYSTEM | PROC_FLAG_KERNEL)) ||
         !(target->flags & PROC_FLAG_USER)) {
         return -EACCES;
     }

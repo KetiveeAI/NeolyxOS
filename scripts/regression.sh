@@ -24,7 +24,9 @@
 #      changes personal files without the password
 #   9. scripts/qemu_erase_test.py: Erase and Start Over leaves nothing
 #      personal on the disk, also when the power is cut
-#  10. writes report.md and keeps every log.
+#  10. scripts/qemu_install_test.py: installs on an empty disk and starts from
+#      it alone, on another port and beside the install disk
+#  11. writes report.md and keeps every log.
 #
 # VM profiles (owner decision 2026-11-01: VMs first, low resources matter):
 #   low     1 vCPU, 1 GiB
@@ -354,6 +356,16 @@ log "Erase and Start Over: $erase"
     echo "## Erase and Start Over: $erase"
     echo
     grep -a ' FAIL ' "$OUT/erase.log" | sed 's/^/- /'
+    echo
+} >> "$REPORT"
+
+# ---- 10. Installing on another disk ----
+if scripts/qemu_install_test.py --out "$OUT/install" > "$OUT/install.log" 2>&1; then inst=PASS; else inst=FAIL; STATUS=1; fi
+log "Installing on another disk: $inst"
+{
+    echo "## Installing on another disk: $inst"
+    echo
+    grep -a ' FAIL ' "$OUT/install.log" | sed 's/^/- /'
     echo
 } >> "$REPORT"
 
