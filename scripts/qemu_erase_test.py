@@ -24,6 +24,7 @@ Copyright (c) 2026 KetiveeAI
 """
 
 import argparse
+import mmap
 import os
 import sys
 import time
@@ -42,16 +43,22 @@ ITEM = 4                            # Erase and Start Over in Rescue's list
 
 
 def lose(image):
-    """A file as a power cut during its delete leaves it: the name is erased, the
-    clusters are still in use. No file owns them, and they hold private text."""
-    q.run("mmd", "-i", image, "::/Users/Shared") if not has(image, "::/Users/Shared") else None
+    """A file as a power cut during its delete leaves it: the name is gone, the
+    clusters or blocks are still in use. No file owns them, and they hold
+    private text. On FAT32, and on NXFS in a partition."""
+    if not has(image, "::/Users/Shared"):
+        q.run("mmd", "-i", image, "::/Users/Shared")
     q.run("mcopy", "-o", "-i", image, "-", "::/Users/Shared/LOST.BIN", input=TEXT * 2000)
-    with open(image, "r+b") as f:
-        at = f.read().find(b"LOST    BIN")
-        if at < 0:
-            q.stop("the entry of the lost file is not in the image")
-        f.seek(at)
-        f.write(b"\xe5")
+    with open(image, "r+b") as f, mmap.mmap(f.fileno(), 0) as m:
+        nxfs = m[512:520] == b"EFI PART"
+        name = b"LOST.BIN" if nxfs else b"LOST    BIN"
+        at = m.find(name)
+        if at < 0 or m.find(name, at + 1) >= 0:
+            q.stop("the entry of the lost file cannot be told in the image")
+        if nxfs:
+            m[at - 12:at - 4] = bytes(8)    # no inode: a free record
+        else:
+            m[at] = 0xE5
     if has(image, "::/Users/Shared/LOST.BIN"):
         q.stop("the lost file still has its name")
 
@@ -100,8 +107,8 @@ def files_left(image):
 
 
 def raw_has(image, text):
-    with open(image, "rb") as f:
-        return text in f.read()
+    with open(image, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        return m.find(text) >= 0
 
 
 def to_page(vm, check, out, name):
