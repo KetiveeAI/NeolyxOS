@@ -99,6 +99,12 @@ the block that has the old one.
   a completely full disk it is refused with "no space" and changes nothing.
   Shortening to 12 pieces or fewer, and deleting, always work.
 
+**How many files**: the format fixes the number of inodes: one per 64 KB of
+volume, at most 1,048,576 (from 64 GB on), whose table takes 273 MB. It was at
+most 65,536 at first (ops #766). The number is in the superblock, so volumes
+with either limit work with either driver. It cannot be raised on a volume that
+exists.
+
 ## Compatibility
 
 - New volumes get version 2. The driver keeps reading and writing version 1.
