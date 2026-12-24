@@ -16,6 +16,9 @@
  *     9:2:1 SYSTEM:FOREGROUND:BACKGROUND under full load, 2:1 between apps
  *     with no SYSTEM work, BACKGROUND never starves, and a class change
  *     done as remove/change/add (process_set_class) keeps the queues sane.
+ *   - a turn is charged in real time: late ticks arriving in a burst do not
+ *     use it up, one long syscall does, and without a cycle counter ten
+ *     ticks end it.
  * ("NORMAL" below means any app: FOREGROUND by default.)
  *
  * Build and run from the repository root:
@@ -324,12 +327,32 @@ static void test_low_priority(void) {
     CHECK(sq_class_of(&p) == SQ_CLASS_SYSTEM, "a system process is never lowered");
 }
 
+/* Turns are charged in real time, however the ticks arrive */
+static void test_slice(void) {
+    const uint64_t ms = 3000000;                /* 3 GHz */
+    uint64_t left = 10;
+    int over = 0;
+    for (int i = 0; i < 500; i++) over |= sq_slice_charge(&left, 10, (uint64_t)i * 100, ms);
+    CHECK(!over && left == 10, "a burst of late ticks must not use up a turn (left %llu)", (unsigned long long)left);
+    CHECK(sq_slice_charge(&left, 10, 16 * ms, ms) && left == 0, "one 16 ms syscall ends the turn at its first tick");
+    left = 10;
+    CHECK(!sq_slice_charge(&left, 10, 10 * ms - 1, ms) && left == 1, "just under 10 ms goes on");
+    CHECK(sq_slice_charge(&left, 10, 10 * ms, ms), "10 ms ends the turn");
+    left = 10;
+    CHECK(sq_slice_charge(&left, 10, (uint64_t)0 - 5, ms), "a counter that went back ends the turn, never extends it");
+    left = 10;
+    for (int i = 0; i < 9; i++) CHECK(!sq_slice_charge(&left, 10, 0, 0), "no counter: tick %d of 10", i + 1);
+    CHECK(sq_slice_charge(&left, 10, 0, 0) && left == 0, "no counter: the tenth tick ends the turn");
+    CHECK(sq_slice_charge(&left, 10, 0, 0) && left == 0, "an empty turn does not wrap around");
+}
+
 int main(void) {
     test_class();
     test_add_remove();
     test_weighting();
     test_three_classes();
     test_low_priority();
+    test_slice();
     printf("sched_queue_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

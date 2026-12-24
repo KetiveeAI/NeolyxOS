@@ -77,4 +77,24 @@ int sq_any(const sched_queues_t *q);
  * it), or NULL when both queues are empty. Updates the turn counter. */
 process_t *sq_pick(sched_queues_t *q);
 
+/*
+ * Charge a turn at a timer tick. Returns 1 when the turn is over; *left is
+ * what remains, in ms.
+ *
+ * @ran is the CPU cycles since the turn began and @per_ms the cycles in one
+ * ms. Ticks must not be counted when the cycles are known: a long syscall
+ * runs with interrupts off, so a program making them sees few ticks, and the
+ * ones it held back can all arrive at once in the next program's turn.
+ * With @per_ms 0 (no usable counter) each call takes one ms off *left.
+ */
+static inline int sq_slice_charge(uint64_t *left, uint64_t slice_ms, uint64_t ran, uint64_t per_ms) {
+    if (per_ms) {
+        uint64_t used = ran / per_ms;
+        *left = used >= slice_ms ? 0 : slice_ms - used;
+    } else if (*left > 0) {
+        (*left)--;
+    }
+    return *left == 0;
+}
+
 #endif /* NEOLYX_SCHED_QUEUE_H */
