@@ -69,7 +69,7 @@ run_test() {
 }
 
 KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_remove_test bootlog_test cursor_image_test dock_owner_test elf2pe_test
-       fat_alloc_test fat_powercut_test fat_truncate_test fetch_client_test install_confirm_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test
+       fat_alloc_test fat_powercut_test fat_truncate_test fetch_client_test fs_parity_test install_confirm_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test
        mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test
        nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxcatalogue_test nxconfig_test nxefi_headers_test nxefi_lib_test
        nxfetch_test nxfiles_test nxfs_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
@@ -124,6 +124,9 @@ run_test fat_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
 # Known NXFS bugs are listed in the test and do not fail it
 run_test nxfs_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -idirafter kernel/include \
     tests/host/nxfs_test.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
+# The same calls, names and System Integrity Protection doors on FAT32 and NXFS
+run_test fs_parity_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -idirafter kernel/include \
+    tests/host/fs_parity_test.c kernel/src/fs/fat.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
 run_test log_path_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/log_path_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
@@ -349,15 +352,22 @@ if command -v valgrind > /dev/null 2>&1; then
 else
     echo "  SKIP  nxcrypto_ct_test (valgrind not installed)"
 fi
+# run_script <name>: runs tests/host/<name>.sh; its log goes to $OUT/<name>.log.
+run_script() {
+    local name="$1" log="$OUT/$1.log"
+    if "tests/host/$name.sh" > "$log" 2>&1; then
+        echo "  PASS  $name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  FAIL  $name (see $log)"
+        tail -15 "$log" | sed 's/^/        /'
+        FAILED=$((FAILED + 1)); FAILED_NAMES+=("$name")
+    fi
+}
 # The store tool: builds, signs and checks a small store with throwaway keys
-if tests/host/nxstore_tool_test.sh > "$OUT/nxstore_tool_test.log" 2>&1; then
-    echo "  PASS  nxstore_tool_test"
-    PASSED=$((PASSED + 1))
-else
-    echo "  FAIL  nxstore_tool_test (see $OUT/nxstore_tool_test.log)"
-    tail -15 "$OUT/nxstore_tool_test.log" | sed 's/^/        /'
-    FAILED=$((FAILED + 1)); FAILED_NAMES+=(nxstore_tool_test)
-fi
+run_script nxstore_tool_test
+# The NXFS image tool: round trips, partitions, and damage "check" must see
+run_script nxfs_tool_test
 # nxlibc: printf, scanf, strtod, math, malloc, stdio, time and ABI checks
 run_suite nxlibc_tests -C sdk/libc check-host
 
