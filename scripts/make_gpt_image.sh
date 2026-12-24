@@ -91,9 +91,11 @@ if [ "$FS" = fat ]; then
     [ "$SYSTEM_SECTORS" -ge 540672 ] || fail "too small for a FAT32 system partition"
     format_fat $SYSTEM_FIRST $SYSTEM_SECTORS NEOLYXOS "$WORK/system"
 else
-    gcc -std=gnu11 -O2 -w -idirafter "$ROOT/kernel/include" "$ROOT/tools/nxfs_image/nxfs_image.c" \
-        "$ROOT/kernel/src/fs/nxfs.c" "$ROOT/kernel/src/fs/vfs.c" -o "$WORK/nxfs_image" || fail "nxfs_image does not build"
-    "$WORK/nxfs_image" make "$OUT.tmp" $SYSTEM_FIRST $SYSTEM_SECTORS "$WORK/system" || fail "nxfs_image failed"
+    make -s -C "$ROOT/tools/nxfs" || fail "tools/nxfs does not build"
+    nxfs() { "$ROOT/tools/nxfs/build/nxfs" -o $((SYSTEM_FIRST * 512)) -s $((SYSTEM_SECTORS * 512)) "$@"; }
+    nxfs format "$OUT.tmp" NeolyxOS || fail "cannot format the system partition"
+    nxfs fill "$OUT.tmp" "$WORK/system" || fail "cannot fill the system partition"
+    nxfs check "$OUT.tmp" || fail "the finished system partition is damaged"
 fi
 sgdisk --verify "$OUT.tmp" | grep -q "No problems found" || fail "the finished image has a bad partition table"
 mv "$OUT.tmp" "$OUT"
