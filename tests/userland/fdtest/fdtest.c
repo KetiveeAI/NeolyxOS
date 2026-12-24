@@ -579,17 +579,24 @@ static void test_ftruncate(void) {
     check(r == -EBADF, "ftruncate: negative fd refused", r);
     fd = open_path(TMP_FILE, O_WRONLY);
     r = sc2(SYS_FTRUNCATE, fd, (int64_t)0x100000000LL);
-    /* FAT32 has no larger files. NXFS has, but no test disk has the room */
+    /* FAT32 has no larger files. On NXFS a file grows by a hole, which takes
+     * no space until something is written to it */
     statfs_t s;
     s.size = sizeof(s);
     int64_t r2 = sc2(SYS_STATFS, (int64_t)"/tmp", (int64_t)&s);
-    int64_t want = r2 == 0 && streq(s.fs_type, "nxfs") ? -ENOSPC : -EFBIG;
-    check(r == want && fd_size(fd) == 6, "ftruncate: 4 GB is -EFBIG on FAT32, -ENOSPC on NXFS", r);
+    int holes = r2 == 0 && streq(s.fs_type, "nxfs");
+    if (holes) {
+        check(r == 0 && fd_size(fd) == (int64_t)0x100000000LL, "ftruncate: a file of 4 GB on NXFS", r);
+        r = sc2(SYS_FTRUNCATE, fd, 6);
+        check(r == 0 && fd_size(fd) == 6, "ftruncate: and back", r);
+    } else {
+        check(r == -EFBIG && fd_size(fd) == 6, "ftruncate: above 4 GB on FAT32 is -EFBIG", r);
+    }
     r = sc2(SYS_FTRUNCATE, fd, -1);
     check((r == -EFBIG || r == -EINVAL) && fd_size(fd) == 6, "ftruncate: huge length refused", r);
     if (r2 == 0) {
         uint64_t more = (s.free_blocks + 10) * s.block_size;
-        if (more < 0xFFFFFFFFull) {
+        if (more < 0xFFFFFFFFull && !holes) {
             r = sc2(SYS_FTRUNCATE, fd, (int64_t)more);
             check(r == -ENOSPC && fd_size(fd) == 6, "ftruncate: more than is free is -ENOSPC", r);
         }
@@ -611,7 +618,15 @@ static void test_statfs(void) {
           "statfs: sizes", (int64_t)s.free_blocks);
 
     int64_t fd = open_path(TMP_FILE, O_WRONLY | O_CREATE | O_TRUNC);
-    r = sc2(SYS_FTRUNCATE, fd, 100000);
+    if (streq(s.fs_type, "nxfs")) {     /* growing takes no space there: write it */
+        static uint8_t zeros[1000];
+        for (int i = 0; i < 100 && fd > 0; i++) {
+            if (sc3(SYS_WRITE, fd, (int64_t)zeros, sizeof(zeros)) != (int64_t)sizeof(zeros)) break;
+        }
+        r = fd_size(fd) == 100000 ? 0 : -1;
+    } else {
+        r = sc2(SYS_FTRUNCATE, fd, 100000);
+    }
     uint64_t blocks = (100000 + s.block_size - 1) / s.block_size;
     t.size = sizeof(t);
     int64_t r2 = sc2(SYS_STATFS, (int64_t)TMP_FILE, (int64_t)&t);
