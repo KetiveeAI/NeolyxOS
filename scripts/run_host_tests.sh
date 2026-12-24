@@ -72,7 +72,7 @@ KNOWN=(acpi_power_test ahci_cmd_test app_drawer_test app_install_text_test app_r
        fat_alloc_test fat_powercut_test fat_truncate_test fetch_client_test install_confirm_test install_powercut_test lock_flow_test log_path_test mem_reclaim_test
        mmap_area_test nx_display_test nx_fb_clip_test nx_ldisc_test nx_malloc_test nx_path_test nxaccount_test nxaudio_flac_test nxaudio_hostile_test
        nxaudio_mixer_test nxaudio_mp3_test nxaudio_video_sink_test nxbus_check_test nxcatalogue_test nxconfig_test nxefi_headers_test nxefi_lib_test
-       nxfetch_test nxfiles_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
+       nxfetch_test nxfiles_test nxfs_test nxgfx_canvas_test nxgpu_soft_test nxgpu_vs_nxcanvas_test nxinstall_test nxir_validate_test nxpkg_test nxproc_test
        nxs_clip_test nxs_damage_test nxsec_test nxsh_edit_test nxsh_parse_test nxstore_test nxterm_test nxui_cursor_test nxvideo_avi_test
        nxvideo_codec_test nxvideo_convert_test nxvideo_h264_test nxvideo_mp4_test nxvideo_player_test nxw_check_test nxwindow_test pmm_high_test pmm_test
        boot_menu_test erase_test power_flow_test rescue_flow_test sched_queue_test settings_check_test sip_test store_model_test store_powercut_test store_view_test virtio_proto_test)
@@ -121,6 +121,9 @@ run_test fat_alloc_test -- -std=c11 -O1 -Wall -Wextra -Wno-unused-parameter -idi
     tests/host/fat_alloc_test.c kernel/src/fs/fat.c
 run_test fat_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/fat_powercut_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
+# Known NXFS bugs are listed in the test and do not fail it
+run_test nxfs_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -idirafter kernel/include \
+    tests/host/nxfs_test.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
 run_test log_path_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/log_path_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
