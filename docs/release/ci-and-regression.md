@@ -63,9 +63,10 @@ scripts/qemu_run.sh --mem 2G --image build/gpt-nxfs.img --port 3 --disk 0:neolyx
 
 `--port` is the AHCI port of the disk it starts from, `--disk PORT:FILE` attaches
 another one, and `--keep-disks` leaves both in the output folder. The kernel's
-`[BOOTVOL]` lines in `serial.log` say what it found and mounted. To read an NXFS
-partition of an image on this machine, build `tools/nxfs_image` (its header has the
-command) and use `ls` or `cat`.
+`[BOOTVOL]` lines in `serial.log` say what it found and mounted. To read or
+check an NXFS partition of an image on this machine, build `tools/nxfs` (`make -C
+tools/nxfs`) and use `tools/nxfs/build/nxfs ls`, `get` or `check` with the image; it
+finds the partition itself.
 
 ## Regression on main (twice a week)
 
