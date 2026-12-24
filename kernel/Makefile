@@ -221,6 +221,8 @@ obj-y += npa_archive.o
 # Storage subsystem
 obj-y += storage.o
 obj-y += ahci_block.o
+obj-y += gpt.o
+obj-y += boot_volume.o
 obj-y += write_guard.o
 obj-y += boot_logfile.o
 
@@ -271,7 +273,7 @@ kernel.bin: kernel.elf
 	objcopy -O binary kernel.elf kernel.bin
 
 # Boot Firmware (provides kernel_main entry point with boot menu UI)
-boot_firmware.o: boot_firmware.c include/core/boot_image.h include/ui/disk_icons.h include/video/splash.h include/video/boot_menu.h
+boot_firmware.o: boot_firmware.c include/storage/boot_volume.h include/video/bootlog.h include/core/boot_image.h include/ui/disk_icons.h include/video/splash.h include/video/boot_menu.h
 	$(CC) $(CFLAGS) -c boot_firmware.c -o boot_firmware.o
 
 # Core kernel rules
@@ -453,6 +455,12 @@ write_guard.o: src/storage/write_guard.c include/storage/write_guard.h
 
 boot_logfile.o: src/core/boot_logfile.c include/core/boot_logfile.h
 	$(CC) $(CFLAGS) -c src/core/boot_logfile.c -o boot_logfile.o
+
+gpt.o: src/storage/gpt.c include/storage/gpt.h
+	$(CC) $(CFLAGS) -c src/storage/gpt.c -o gpt.o
+
+boot_volume.o: src/storage/boot_volume.c include/storage/boot_volume.h include/storage/gpt.h include/storage/ahci_block.h include/drivers/ahci.h include/fs/nxfs.h include/fs/vfs.h
+	$(CC) $(CFLAGS) -c src/storage/boot_volume.c -o boot_volume.o
 
 ahci_block.o: src/storage/ahci_block.c include/storage/ahci_block.h include/drivers/ahci.h include/fs/nxfs.h
 	$(CC) $(CFLAGS) -c src/storage/ahci_block.c -o ahci_block.o
@@ -649,7 +657,7 @@ nxfs.o: src/fs/nxfs.c
 	$(CC) $(CFLAGS) -c src/fs/nxfs.c -o nxfs.o
 
 # Filesystem - FAT32
-fat.o: src/fs/fat.c include/fs/fat.h include/fs/vfs.h include/fs/fs_log.h include/fs/log_path.h
+fat.o: src/fs/fat.c include/fs/fat.h include/fs/vfs.h include/fs/fs_log.h include/fs/log_path.h include/storage/ahci_block.h
 	$(CC) $(CFLAGS) -c src/fs/fat.c -o fat.o
 
 # Filesystem - VFS

@@ -104,6 +104,7 @@ static void volume(uint32_t used_to) {
     put(0, 0x0FFFFFF8);
     for (uint32_t c = 1; c <= used_to; c++) put(c, EOC);
     memset(&mnt, 0, sizeof(mnt));
+    dev.sector_count = SECTORS;
     mnt.device = &dev;
     if (fat_mount(&mnt) != VFS_OK) { printf("[FATALLOC] mount failed\nRESULT: FAIL\n"); exit(1); }
     fat = (fat_mount_t *)mnt.private_data;

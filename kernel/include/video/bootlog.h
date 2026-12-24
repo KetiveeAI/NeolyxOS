@@ -32,6 +32,9 @@
  * that predates it (reserved[4] = 0) means "no flags".
  *   bits 63..32  NEOLYX_BOOT_FLAGS_MAGIC ("FLGS")
  *   bits 15..8   UEFI GOP pixel format of the framebuffer (EFI enum value)
+ *   bit 4        NEOLYX_BOOT_FLAG_ESP_GUID: reserved[6..7] hold the GUID of
+ *                the GPT partition the loader was started from, in on-disk
+ *                byte order. Clear on a volume without a GPT.
  *   bit 3        NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU: \EFI\BOOT\novirtiogpu.flg
  *                exists: do not use the virtio-gpu device this boot. Since
  *                NXGPU G3.4 the kernel uses it by default when present.
@@ -46,6 +49,7 @@
 #define NEOLYX_BOOT_FLAG_WRITE_PROTECT (1u << 1)
 #define NEOLYX_BOOT_FLAG_VIRTIO_GPU    (1u << 2)   /* old opt-in; ignored since G3.4 */
 #define NEOLYX_BOOT_FLAG_NO_VIRTIO_GPU (1u << 3)
+#define NEOLYX_BOOT_FLAG_ESP_GUID      (1u << 4)
 #define NEOLYX_BOOT_FLAGS_PIXFMT_SHIFT 8
 #define NEOLYX_BOOT_FLAGS_PIXFMT_MASK  0xFFu
 

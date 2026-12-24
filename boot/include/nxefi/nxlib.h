@@ -84,4 +84,11 @@ BOOLEAN nx_strcpy16(CHAR16 *dest, UINTN capacity, const CHAR16 *src);
 EFI_STATUS nx_file_device_path(EFI_HANDLE device, const CHAR16 *path,
                                EFI_DEVICE_PATH_PROTOCOL **out);
 
+/*
+ * The GUID of the GPT partition 'device' is, 16 bytes in on-disk order.
+ * EFI_NOT_FOUND when the device is not a GPT partition (a whole disk, or an
+ * MBR partition). On any error 'guid' is all zeros.
+ */
+EFI_STATUS nx_partition_guid(EFI_HANDLE device, UINT8 guid[16]);
+
 #endif /* NXEFI_NXLIB_H */

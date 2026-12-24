@@ -27,6 +27,7 @@
 #include "fs/vfs.h"
 #include "fs/nxfs.h"
 #include "storage/ahci_block.h"
+#include "storage/boot_volume.h"
 #include "include/config/nlc_config.h"
 
 /* Boot info structure (must match bootloader) */
@@ -601,6 +602,27 @@ static void boot_apply_loader_flags(const NeolyxBootInfo *info) {
     }
 }
 
+/*
+ * Mount the system at /. A loader started from a GPT partition says which one,
+ * and only that disk is used (storage/boot_volume.h). Without that, the volume
+ * has no partitions: the disk on AHCI port 0, as always.
+ */
+static void mount_boot_volume(const NeolyxBootInfo *info) {
+    uint32_t flags = 0;
+    (void)bootlog_boot_flags(info->reserved[4], &flags, 0);
+    int rc;
+    if (flags & NEOLYX_BOOT_FLAG_ESP_GUID) {
+        uint8_t guid[16];
+        for (int i = 0; i < 16; i++) guid[i] = (uint8_t)(info->reserved[6 + i / 8] >> (8 * (i % 8)));
+        rc = boot_volume_mount(guid);
+    } else {
+        serial_puts("[BOOT] The loader names no start partition: using the disk on port 0\n");
+        rc = boot_volume_mount_whole_disk();
+    }
+    if (rc == 0) nucleus_set_boot_port(boot_volume_port());
+    else serial_puts("[BOOT] No root filesystem mounted.\n");
+}
+
 void kernel_main(NeolyxBootInfo *boot_info) {
 
     serial_init();
@@ -756,77 +778,7 @@ void kernel_main(NeolyxBootInfo *boot_info) {
         
         ahci_block_init();
         
-        /* Try to mount ESP (boot disk) as FAT32 at root for user program access */
-        ahci_block_dev_t *esp_device = ahci_block_open(0);  /* Port 0 = boot disk */
-        if (esp_device) {
-            /* FAT driver uses direct AHCI sector I/O - no block ops needed */
-            int mount_result = vfs_mount("/", esp_device, "fat32", 0);
-            if (mount_result == 0) {
-                serial_puts("[BOOT] Mounted ESP (FAT32) at /\n");
-            } else {
-                serial_puts("[BOOT] ESP mount failed, trying NXFS...\n");
-            }
-        }
-        
-        int dcount = nucleus_get_disk_count();
-        if (dcount > 0) {
-            serial_puts("[BOOT] Disks detected, checking partitions...\n");
-            
-            /* Try to mount NXFS partitions */
-            int mounted = 0;
-            for (int i = 0; i < dcount; i++) {
-                    nucleus_disk_t *disk = nucleus_get_disk(i);
-                    /* We need to trigger partition load if not already done */
-                    /* Note: nucleus_get_disk might not have partitions loaded if scan only did basic probe */
-                    /* But nucleus_scan_disks calls nucleus_load_partitions(0) for first disk */
-                    
-                    /* Bridge this disk to VFS */
-                    ahci_block_dev_t *blk_dev = ahci_block_open(disk->port);
-                    if (!blk_dev) continue;
-                    
-                    /* Check partitions */
-                    /* We need access to partition table. nucleus.c hides the array */
-                    /* But we can check compatibility which iterates partitions */
-                    
-                    /* For now, just try to mount the first NXFS partition as root */
-                    /* TODO: expose partition list better or add mount helper in nucleus */
-                    
-                    /* Let's peek at the global partitions if possible, or assume LBA offsets */
-                    /* Actually, nucleus.c exposes nucleus_check_compatibility */
-                    if (nucleus_check_compatibility(i)) {
-                        /* Found NXFS partition */
-                        serial_puts("[BOOT] Found NXFS partition, attempting mount...\n");
-                        
-                        /* TODO: We need the exact offset/block of the partition */
-                        /* But our AHCI block adapter treats the whole disk as the device */
-                        /* And NXFS mount expects partition start or device */
-                        /* NXFS reads superblock at block 0. */
-                        /* If it's a partition, we need a "partition block device" wrapper or offset support */
-                        /* Current NXFS implementation reads block 0 of the *device* passed to it */
-                        
-                        /* Strategy: Assume whole disk is NXFS for now (simple formatting) */
-                        /* OR: Modify AHCI block adapter to support partition offsets */
-                        /* Given "no dummy", let's be real: We need partition offsets. */
-                        /* But for this iteration, let's verify VFS init and dry-run mount */
-                        
-                        /* Attempt mount on root */
-                        /* Note: This will likely fail if it's a partitioned disk and we look at LBA 0 */
-                        /* But the initialization sequence is correct. */
-                        int ret = vfs_mount("/", blk_dev, "nxfs", 0);
-                        if (ret == VFS_OK) {
-                            serial_puts("[BOOT] Mounted / (Root) successfully\n");
-                            mounted = 1;
-                            break;
-                        } else {
-                            serial_puts("[BOOT] Mount failed (not NXFS or bad superblock)\n");
-                        }
-                    }
-                }
-                
-                if (!mounted) {
-                    serial_puts("[BOOT] No root filesystem mounted.\n");
-                }
-            }
+        mount_boot_volume(boot_info);
         
         /* ========== Stage 4: Install State Decision (per roadmap.pdf) ========== */
         /* Check if NeolyxOS is installed by looking for marker file */
