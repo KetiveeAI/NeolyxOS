@@ -199,6 +199,45 @@ static void test_errors(void) {
 
 /* ============ 3. The frame rule ============ */
 
+#define BUSY_TRIES 20
+
+/* 1 when FRAME_DONE for w's last commit has already been received: the event
+ * waits in the library's queue. Events before it are dropped. */
+static int frame_received(nxw_window_t *w) {
+    nxw_event_t ev;
+    while (nxw_poll_event(&ev) > 0) {
+        if (ev.type == NXW_EV_FRAME && ev.window == w) return 1;
+        if (ev.type == NXW_EV_DISCONNECTED) return 0;
+    }
+    return 0;
+}
+
+/*
+ * Commit the begun frame and begin the next one at once. That must be
+ * -EBUSY, unless the desktop ran in between and FRAME_DONE is already here:
+ * then 0 is right, it proves nothing about a busy buffer, and the frame is
+ * committed again. Nothing may be printed between the two calls: a line on
+ * the serial port takes long enough for the desktop to run and answer.
+ *
+ * Returns the last nxw_frame_begin's result: -EBUSY when the rule held, 0
+ * when the buffer was handed out without a FRAME_DONE or was never busy in
+ * BUSY_TRIES tries. *committed is the first failed commit, or 0.
+ * tests/host/nxwindow_test.c checks the same rule with a server that
+ * answers only when told to.
+ */
+static int begin_after_commit(nxw_window_t *w, nxw_frame_t *f, int *committed) {
+    int r = 0;
+    for (int i = 0; i < BUSY_TRIES; i++) {
+        *committed = nxw_frame_commit(w, 0, 0);
+        if (*committed != 0) return 0;
+        r = nxw_frame_begin(w, f);
+        if (r != 0) return r;
+        if (!frame_received(w)) return 0;
+        note("FRAME_DONE came before the next begin, trying again: ", i + 1);
+    }
+    return r;
+}
+
 static void test_frames(void) {
     nxw_window_t *w = open_window("nxwtest frames", 160, 100, 0);
     check(w != 0, "a 160x100 window opens", 0);
@@ -215,9 +254,9 @@ static void test_frames(void) {
     check(zero, "the new buffer is zeroed", 0);
     fill(&f, 0, 0, 160, 100, 0x00203040u);
     fill(&f, 10, 10, 20, 20, 0x00E0A020u);
-    r = nxw_frame_commit(w, 0, 0);
-    check(r == 0, "the whole first frame is committed", r);
-    r = nxw_frame_begin(w, &f);
+    int committed = 0;
+    r = begin_after_commit(w, &f, &committed);
+    check(committed == 0, "the whole first frame is committed", committed);
     check(r == -NXW_EBUSY, "the buffer is busy until FRAME_DONE", r);
     uint64_t t0 = nx_gettime();
     int got = wait_frame(w, FRAME_WAIT_MS);

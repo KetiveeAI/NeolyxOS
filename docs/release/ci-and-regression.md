@@ -14,7 +14,7 @@ push to `main`, and by hand (`workflow_dispatch`).
 |-----|---------|------------|
 | Syscall registry | `scripts/check_syscall_registry.sh` | a number is registered twice, in an unallocated range or above `SYS_MAX`; a number the registry lists as in use is missing; `SYS_MAX != NX_SYSCALL_MAX` |
 | Build | `./build_all.sh --werror`, `./rebuild_image.sh`, `make -C boot` | any C file fails with the GCC 15 error flags, the loader does not build from source, or an image program is missing |
-| Host tests | `scripts/run_host_tests.sh --werror` | a test in `tests/host/` fails, a new test file has no entry in the script, or the desktop preview harness (`desktop/tools/preview`) does not build and render a frame |
+| Host tests | `scripts/run_host_tests.sh --werror` | a test in `tests/host/` fails, nothing in the script runs a new test file, or the desktop preview harness (`desktop/tools/preview`) does not build and render a frame |
 | QEMU boot smoke | `scripts/qemu_run.sh --run fdtest --run wintest:300` | the desktop does not reach `[DESKTOP] Initial render complete`, the kernel halts, the desktop exits, or a test does not print `RESULT: PASS` |
 
 The GCC 15 error flags are `-Werror=implicit-function-declaration
@@ -74,8 +74,10 @@ runs `memstress` to check the desktop survives memory pressure. It writes
 `build/regression/<date>/report.md`. S10 posts the report and keeps the
 logs in `/mnt/project-files/beta-plan/S10/`.
 
-It starts the two host-side servers that `nettest` and `tlstest` use, and lists
-every check a passing test skipped. Run one VM at a time: `qemu_run.sh` waits up
+It starts the two host-side servers that `nettest` and `tlstest` use, on ports
+8080 and 8443 of 127.0.0.1, and lists every check a passing test skipped. When
+one of the ports is taken it stops before the build and says by which program:
+another run's server has other certificates and other answers. Run one VM at a time: `qemu_run.sh` waits up
 to 15 minutes for other VMs to finish (`--wait-vm`).
 
 `nettest` needs outside DNS from the VM; skip it with `--skip nettest` on a

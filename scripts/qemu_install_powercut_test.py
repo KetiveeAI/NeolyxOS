@@ -149,17 +149,20 @@ class Vm:
         else:
             stop("OVMF firmware not found")
         self.image = image
-        self.serial, mon = serial, os.path.join(work, "mon.sock")
+        self.serial = serial
         open(serial, "wb").close()
-        if os.path.exists(mon):
-            os.unlink(mon)
+        # Always below /tmp: a socket path must be shorter than 108 bytes, and
+        # TMPDIR can be longer than that. Nothing large is written there.
+        self.sockdir = tempfile.mkdtemp(prefix="nxmon-", dir="/tmp")
+        mon, errors = os.path.join(self.sockdir, "mon.sock"), os.path.join(self.sockdir, "stderr")
         drive = "file=%s,format=raw,if=none,id=boot" % image
-        self.p = subprocess.Popen(
-            ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-bios", ovmf, "-machine", "usb=off",
-             "-device", "ahci,id=ahci0", "-drive", drive, "-device", "ide-hd,drive=boot,bus=ahci0.0",
-             "-m", "1G", "-smp", "2", "-display", "none", "-serial", "file:" + serial,
-             "-monitor", "unix:%s,server,nowait" % mon, "-no-reboot"] + list(extra),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(errors, "wb") as err:
+            self.p = subprocess.Popen(
+                ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-bios", ovmf, "-machine", "usb=off",
+                 "-device", "ahci,id=ahci0", "-drive", drive, "-device", "ide-hd,drive=boot,bus=ahci0.0",
+                 "-m", "1G", "-smp", "2", "-display", "none", "-serial", "file:" + serial,
+                 "-monitor", "unix:%s,server,nowait" % mon, "-no-reboot"] + list(extra),
+                stdout=subprocess.DEVNULL, stderr=err)
         end = time.time() + 10
         self.mon = socket.socket(socket.AF_UNIX)
         while True:
@@ -168,8 +171,10 @@ class Vm:
                 break
             except OSError:
                 if time.time() > end or self.p.poll() is not None:
+                    with open(errors, encoding="utf-8", errors="replace") as f:
+                        said = f.read().strip()
                     self.kill()
-                    stop("QEMU did not start")
+                    stop("QEMU did not start: " + (said or "no monitor on %s after 10 s, and QEMU gave no reason" % mon))
                 time.sleep(0.05)
         self.mon.settimeout(10)
         self.answer()
@@ -212,6 +217,7 @@ class Vm:
         if self.p.poll() is None:
             self.p.kill()
         self.p.wait()
+        shutil.rmtree(self.sockdir, ignore_errors=True)
 
     def key(self, name, wait=0.15):
         self.cmd("sendkey " + name, wait)
