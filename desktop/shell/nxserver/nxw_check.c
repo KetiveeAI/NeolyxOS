@@ -241,7 +241,6 @@ int nxw_close_other_check(int caller_is_task_manager, uint32_t caller_pid,
     if (t->system || t->owner_pid == 0) { *why = "the desktop's own window"; return -NXW_EPERM; }
     if (t->owner_pid != m->pid) { *why = "the window now belongs to another process"; return -NXW_EBADF; }
     if (t->owner_pid == caller_pid) { *why = "the caller's own window (use WIN_DESTROY)"; return -NXW_EPERM; }
-    if (t->owner_pid == 1u) { *why = "a window of the first process"; return -NXW_EPERM; }
     if (t->closing) { *why = "the window is already closing"; return -NXW_EBADF; }
     return 0;
 }

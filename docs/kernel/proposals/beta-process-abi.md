@@ -702,7 +702,8 @@ system process such as the desktop" only.
 
 As taskmgr.md: a user process may end or lower its own descendants; a
 system process any non-system process; nobody a system process, kernel
-thread, pid 1 or the idle process. One change is needed because S2 moves the
+thread or the idle process. (Until 2026-12-24 PID 1 was listed too; once the
+desktop can be started again, PID 1 can be any program.) One change is needed because S2 moves the
 Task Manager out of the desktop: as a normal app it is not the parent of the
 apps it lists. Proposed (decision Q2):
 
