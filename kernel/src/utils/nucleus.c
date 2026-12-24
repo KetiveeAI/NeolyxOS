@@ -3,6 +3,7 @@
 #include "storage/ahci_block.h"
 #include "drivers/ahci.h"
 #include "fs/vfs.h"
+#include "fs/nxfs.h"
 #include "ui/vector_icons_v2.h"
 #include "ui/disk_icons.h"
 #include "ui/nxfont.h"
@@ -1894,200 +1895,22 @@ int nucleus_format_partition(int disk_idx, int part_idx, const char *fs_type) {
     
     int result = 0;
     
-    /* === NXFS Filesystem (Complete format with direct AHCI writes) === */
+    /* === NXFS Filesystem === */
     if (nx_strcmp(fs_type, "NXFS") == 0) {
-        /*
-         * NXFS FORMAT - Direct AHCI implementation for Nucleus Disk
-         * Works on both VM (QEMU) and real hardware.
-         * 
-         * Layout:
-         *   Block 0: Superblock (4KB = 8 sectors)
-         *   Block 1+: Block bitmap
-         *   Block N: Inode bitmap
-         *   Block M: Inode table
-         *   Block X: Root directory (first data block)
-         */
+        ahci_block_dev_t dev;
+        dev.port = port;
+        dev.sector_count = part->sector_count;
+        dev.block_count = part->sector_count / 8;
+        dev.partition_offset = part->lba_start;
         
-        uint64_t total_blocks = part->sector_count / 8;  /* 512-byte sectors to 4KB blocks */
-        uint64_t lba = part->lba_start;
-        
-        if (total_blocks < 128) {
-            serial_puts("[NUCLEUS] ERROR: Partition too small for NXFS (min 512KB)\n");
-            pmm_free_page(buffer_phys);
-            return -5;
+        ahci_block_init();      /* NXFS goes through the AHCI adapter */
+        if (nxfs_format(&dev, dev.block_count, part->label, 0, NULL) == 0) {
+            nx_strcpy(part->fs_type, "NXFS", 16);
+            part->color_code = COLOR_PURPLE;  /* NXFS color */
+        } else {
+            serial_puts("[NUCLEUS] ERROR: NXFS format failed\n");
+            result = -4;
         }
-        
-        serial_puts("[NUCLEUS] Formatting NXFS with ");
-        char blk_str[16];
-        int bi = 0;
-        uint64_t tb = total_blocks;
-        if (tb >= 10000) blk_str[bi++] = '0' + (tb / 10000) % 10;
-        if (tb >= 1000) blk_str[bi++] = '0' + (tb / 1000) % 10;
-        if (tb >= 100) blk_str[bi++] = '0' + (tb / 100) % 10;
-        if (tb >= 10) blk_str[bi++] = '0' + (tb / 10) % 10;
-        blk_str[bi++] = '0' + tb % 10;
-        blk_str[bi] = '\0';
-        serial_puts(blk_str);
-        serial_puts(" blocks\n");
-        
-        /* Calculate geometry */
-        uint64_t inode_count = total_blocks / 16;
-        if (inode_count < 16) inode_count = 16;
-        if (inode_count > 65536) inode_count = 65536;
-        
-        uint64_t block_bitmap_blocks = (total_blocks / 8 + 4095) / 4096;
-        if (block_bitmap_blocks == 0) block_bitmap_blocks = 1;
-        uint64_t inode_bitmap_blocks = (inode_count / 8 + 4095) / 4096;
-        if (inode_bitmap_blocks == 0) inode_bitmap_blocks = 1;
-        uint64_t inode_table_blocks = (inode_count * 128 + 4095) / 4096;  /* 128 bytes per inode */
-        
-        uint64_t block_bitmap_start = 1;
-        uint64_t inode_bitmap_start = block_bitmap_start + block_bitmap_blocks;
-        uint64_t inode_table_start = inode_bitmap_start + inode_bitmap_blocks;
-        uint64_t data_start = inode_table_start + inode_table_blocks;
-        uint64_t reserved_blocks = data_start + 1;  /* +1 for root dir */
-        
-        /* === Step 1: Write Superblock === */
-        serial_puts("[NUCLEUS] Step 1: Writing superblock...\n");
-        for (int i = 0; i < 4096; i++) buffer[i] = 0;
-        
-        /* Superblock fields (matches nxfs.h nxfs_superblock_t) */
-        uint32_t *magic = (uint32_t*)(buffer + 0);
-        uint32_t *version = (uint32_t*)(buffer + 4);
-        uint32_t *blk_size = (uint32_t*)(buffer + 8);
-        uint32_t *flags = (uint32_t*)(buffer + 12);
-        uint64_t *total_blks = (uint64_t*)(buffer + 16);
-        uint64_t *free_blks = (uint64_t*)(buffer + 24);
-        uint64_t *total_inodes = (uint64_t*)(buffer + 32);
-        uint64_t *free_inodes = (uint64_t*)(buffer + 40);
-        uint64_t *block_bmp_blk = (uint64_t*)(buffer + 48);
-        uint64_t *inode_bmp_blk = (uint64_t*)(buffer + 56);
-        uint64_t *inode_tbl_blk = (uint64_t*)(buffer + 64);
-        uint64_t *root_inode = (uint64_t*)(buffer + 72);
-        
-        *magic = 0x4E584653;  /* "NXFS" */
-        *version = 1;
-        *blk_size = 4096;
-        *flags = 0;
-        *total_blks = total_blocks;
-        *free_blks = total_blocks - reserved_blocks;
-        *total_inodes = inode_count;
-        *free_inodes = inode_count - 2;  /* -2 for reserved and root */
-        *block_bmp_blk = block_bitmap_start;
-        *inode_bmp_blk = inode_bitmap_start;
-        *inode_tbl_blk = inode_table_start;
-        *root_inode = 1;  /* Root is inode 1 */
-        
-        /* Volume name at offset 128 */
-        char *vol_name = (char*)(buffer + 128);
-        nx_strcpy(vol_name, part->label[0] ? part->label : "NeolyxOS", 64);
-        
-        /* Write superblock (8 sectors = 4KB) */
-        if (nucleus_write_disk(port, lba, 8, buffer) != 0) {
-            serial_puts("[NUCLEUS] ERROR: Failed to write superblock\n");
-            pmm_free_page(buffer_phys);
-            return -4;
-        }
-        
-        /* === Step 2: Initialize Block Bitmap === */
-        serial_puts("[NUCLEUS] Step 2: Writing block bitmap...\n");
-        for (int i = 0; i < 4096; i++) buffer[i] = 0;
-        
-        /* Mark reserved blocks as used */
-        for (uint64_t b = 0; b < reserved_blocks && b < 4096 * 8; b++) {
-            buffer[b / 8] |= (1 << (b % 8));
-        }
-        
-        /* Write first bitmap block */
-        if (nucleus_write_disk(port, lba + block_bitmap_start * 8, 8, buffer) != 0) {
-            serial_puts("[NUCLEUS] ERROR: Failed to write block bitmap\n");
-            pmm_free_page(buffer_phys);
-            return -4;
-        }
-        
-        /* Zero remaining bitmap blocks */
-        for (int i = 0; i < 4096; i++) buffer[i] = 0;
-        for (uint64_t bb = 1; bb < block_bitmap_blocks; bb++) {
-            nucleus_write_disk(port, lba + (block_bitmap_start + bb) * 8, 8, buffer);
-        }
-        
-        /* === Step 3: Initialize Inode Bitmap === */
-        serial_puts("[NUCLEUS] Step 3: Writing inode bitmap...\n");
-        for (int i = 0; i < 4096; i++) buffer[i] = 0;
-        buffer[0] = 0x03;  /* Inodes 0 (reserved) and 1 (root) used */
-        
-        if (nucleus_write_disk(port, lba + inode_bitmap_start * 8, 8, buffer) != 0) {
-            serial_puts("[NUCLEUS] ERROR: Failed to write inode bitmap\n");
-            pmm_free_page(buffer_phys);
-            return -4;
-        }
-        
-        /* === Step 4: Initialize Inode Table === */
-        serial_puts("[NUCLEUS] Step 4: Writing inode table...\n");
-        for (int i = 0; i < 4096; i++) buffer[i] = 0;
-        
-        /* Root inode at index 1 (offset 128 bytes in first block) */
-        uint8_t *root = buffer + 128;  /* 128 bytes per inode */
-        uint16_t *mode = (uint16_t*)(root + 0);
-        uint32_t *size = (uint32_t*)(root + 8);
-        uint64_t *blocks = (uint64_t*)(root + 16);
-        uint64_t *first_block = (uint64_t*)(root + 24);
-        
-        *mode = 0x4000 | 0755;  /* Directory with rwxr-xr-x */
-        *size = 4096;           /* One block for root dir */
-        *blocks = 1;
-        *first_block = data_start;  /* First data block is root dir */
-        
-        if (nucleus_write_disk(port, lba + inode_table_start * 8, 8, buffer) != 0) {
-            serial_puts("[NUCLEUS] ERROR: Failed to write inode table\n");
-            pmm_free_page(buffer_phys);
-            return -4;
-        }
-        
-        /* Zero remaining inode table blocks */
-        for (int i = 0; i < 4096; i++) buffer[i] = 0;
-        for (uint64_t it = 1; it < inode_table_blocks; it++) {
-            nucleus_write_disk(port, lba + (inode_table_start + it) * 8, 8, buffer);
-        }
-        
-        /* === Step 5: Initialize Root Directory === */
-        serial_puts("[NUCLEUS] Step 5: Writing root directory...\n");
-        for (int i = 0; i < 4096; i++) buffer[i] = 0;
-        
-        /* Add . and .. entries */
-        /* Entry format: inode(8) + name_len(2) + type(2) + name(variable) */
-        uint64_t *dot_inode = (uint64_t*)(buffer + 0);
-        uint16_t *dot_len = (uint16_t*)(buffer + 8);
-        uint16_t *dot_type = (uint16_t*)(buffer + 10);
-        char *dot_name = (char*)(buffer + 12);
-        
-        *dot_inode = 1;  /* . points to root */
-        *dot_len = 1;
-        *dot_type = 2;   /* Directory */
-        dot_name[0] = '.';
-        
-        /* .. entry at offset 16 */
-        uint64_t *dotdot_inode = (uint64_t*)(buffer + 16);
-        uint16_t *dotdot_len = (uint16_t*)(buffer + 24);
-        uint16_t *dotdot_type = (uint16_t*)(buffer + 26);
-        char *dotdot_name = (char*)(buffer + 28);
-        
-        *dotdot_inode = 1;  /* .. also points to root (at top level) */
-        *dotdot_len = 2;
-        *dotdot_type = 2;
-        dotdot_name[0] = '.';
-        dotdot_name[1] = '.';
-        
-        if (nucleus_write_disk(port, lba + data_start * 8, 8, buffer) != 0) {
-            serial_puts("[NUCLEUS] ERROR: Failed to write root directory\n");
-            pmm_free_page(buffer_phys);
-            return -4;
-        }
-        
-        nx_strcpy(part->fs_type, "NXFS", 16);
-        part->color_code = COLOR_PURPLE;  /* NXFS color */
-        serial_puts("[NUCLEUS] NXFS format complete!\n");
-        result = 0;
     }
 
     /* === FAT32 Filesystem (use proper fat_format) === */

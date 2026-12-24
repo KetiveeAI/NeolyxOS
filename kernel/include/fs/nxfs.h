@@ -1,19 +1,16 @@
 /*
  * NeolyxOS NXFS - Native Filesystem
  * 
- * Custom filesystem for NeolyxOS with optional encryption.
- * Modern, fast, secure.
+ * Custom filesystem for NeolyxOS.
  * 
  * Features:
  *   - 64-bit addressing (supports huge files)
- *   - B+tree directories (fast lookup)
  *   - Extent-based allocation (less fragmentation)
- *   - Optional AES-256 encryption per-volume
- *   - Checksums for data integrity
+ *   - Superblock checksum
  * 
  * Two modes:
  *   - NXFS (standard, unencrypted)
- *   - NXFS-E (encrypted, for sensitive data)
+ *   - NXFS-E (encrypted): planned; such volumes are refused
  * 
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT
@@ -84,10 +81,14 @@ typedef struct {
     char     uuid[16];              /* Volume UUID */
     
     uint32_t checksum;              /* Superblock checksum */
-    uint8_t  reserved[3896];        /* Pad to 4096 bytes */
+    uint8_t  reserved[3856];        /* Pad to 4096 bytes */
 } __attribute__((packed)) nxfs_superblock_t;
 
-/* Inode - 256 bytes */
+/* The checksum covers everything before it */
+#define NXFS_SUPERBLOCK_SUMMED  __builtin_offsetof(nxfs_superblock_t, checksum)
+_Static_assert(sizeof(nxfs_superblock_t) == NXFS_BLOCK_SIZE, "the superblock is one block");
+
+/* Inode - 272 bytes, 15 to a block */
 typedef struct {
     uint32_t flags;                 /* Inode flags */
     uint32_t permissions;           /* rwxrwxrwx */
@@ -113,16 +114,19 @@ typedef struct {
     
     uint64_t extent_tree;           /* Block of extent tree (if > 12 extents) */
     
-    uint8_t  reserved[8];           /* Padding to 256 bytes */
+    uint8_t  reserved[8];
 } __attribute__((packed)) nxfs_inode_t;
 
-/* Directory entry - 32 bytes */
+_Static_assert(sizeof(nxfs_inode_t) == 272, "the inode size is part of the disk format");
+
+/* Directory entry - 12 bytes, then the name. record_len covers both and any
+ * free space behind them; records fill their block. Inode 0: a free record. */
 typedef struct {
     uint64_t inode;                 /* Inode number */
     uint16_t record_len;            /* Total record length */
     uint8_t  name_len;              /* Name length */
     uint8_t  file_type;             /* File type */
-    char     name[20];              /* Filename (variable, up to 255) */
+    char     name[20];              /* Filename (variable, up to 255, no NUL) */
 } __attribute__((packed)) nxfs_dirent_t;
 
 /* ============ In-Memory Structures ============ */
@@ -131,8 +135,8 @@ typedef struct {
 typedef struct {
     nxfs_superblock_t superblock;
     void *device;                   /* Block device */
-    uint8_t *block_bitmap;          /* Block allocation bitmap */
-    uint8_t *inode_bitmap;          /* Inode allocation bitmap */
+    uint64_t data_start;            /* First block after the inode table */
+    uint64_t first_free;            /* No block below this one is free */
     vfs_node_t *root;               /* Root directory vnode */
     uint32_t flags;                 /* Mount flags */
     
@@ -154,8 +158,8 @@ void nxfs_init(void);
  * @param device        Block device
  * @param total_blocks  Total blocks
  * @param volume_name   Volume label
- * @param encrypted     Enable encryption
- * @param key           Encryption key (32 bytes, NULL if not encrypted)
+ * @param encrypted     Must be 0: encrypted volumes are not supported and refused
+ * @param key           Unused
  * @return 0 on success
  */
 int nxfs_format(void *device, uint64_t total_blocks, const char *volume_name,
