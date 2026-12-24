@@ -32,6 +32,9 @@
 #
 # Usage: scripts/regression.sh [--out DIR] [--profiles "low normal"]
 #                              [--skip-build] [--skip "test ..."] [--fs nxfs]
+#                              [--normal-mem SIZE]
+#   --normal-mem  RAM of the "normal" VM (default 4G), for a build machine
+#            with little to spare. The report names the size used.
 #   --fs     nxfs: every VM starts from a disk as the installer leaves it, with
 #            a FAT32 EFI partition and the system on NXFS (scripts/
 #            make_gpt_image.sh), and the volume is checked for damage after
@@ -51,6 +54,7 @@ PROFILES="low normal"
 SKIP_BUILD=0
 SKIP_TESTS=""
 FS=fat
+NORMAL_MEM=4G
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -58,6 +62,7 @@ while [ $# -gt 0 ]; do
         --profiles)   [ $# -ge 2 ] || { echo "--profiles needs names" >&2; exit 2; }; PROFILES="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
         --skip)       [ $# -ge 2 ] || { echo "--skip needs test names" >&2; exit 2; }; SKIP_TESTS="$2"; shift 2 ;;
+        --normal-mem) [ $# -ge 2 ] || { echo "--normal-mem needs a size" >&2; exit 2; }; NORMAL_MEM="$2"; shift 2 ;;
         --fs)         [ $# -ge 2 ] || { echo "--fs needs fat or nxfs" >&2; exit 2; }; FS="$2"; shift 2 ;;
         -h|--help)    sed -n '2,/^# Copyright/p' "$0"; exit 0 ;;
         *)            echo "unknown option: $1" >&2; exit 2 ;;
@@ -235,7 +240,7 @@ wants tlstest && start_server tlstest 8443 "$OUT/tls-server.log" \
 for p in $PROFILES; do
     case "$p" in
         low)    cpus=1; mem=1G ;;
-        normal) cpus=2; mem=4G ;;
+        normal) cpus=2; mem="$NORMAL_MEM" ;;
     esac
     dir="$OUT/vm-$p"
     args=(--image "$IMAGE" --cpus "$cpus" --mem "$mem" --boot-timeout 600 --idle 30 --screenshot --out "$dir")
