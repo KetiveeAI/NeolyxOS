@@ -208,7 +208,7 @@ beta.
 
 ## What the prototype showed
 
-The prototype was about 230 lines in the kernel, run in QEMU with KVM, 1 GB and
+The prototype was about 180 lines in the kernel plus a few hooks, run in QEMU with KVM, 1 GB and
 one processor. Times will be longer on slower computers.
 
 | Tested | Result |
