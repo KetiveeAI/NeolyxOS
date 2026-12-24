@@ -655,6 +655,33 @@ int64_t sys_statfs_impl(uint64_t path_ptr, uint64_t buf_ptr, uint64_t a3, uint64
     return result;
 }
 
+/*
+ * int64_t fs.reclaim(const char *path, uint64_t from)  (104, fs-reclaim.md)
+ *
+ * Frees blocks of the volume that holds @path which are marked as used and
+ * have no name, a part of the volume per call. Returns where to go on (pass it
+ * as @from), 0 when the volume is done, or -errno: -EPERM (not a system
+ * process), -EINVAL (bad @from, or a filesystem without this), -EROFS,
+ * -ENOMEM, -EIO (also a damaged volume: nothing was freed in this part).
+ */
+int64_t sys_fs_reclaim_impl(uint64_t path_ptr, uint64_t from, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    process_t *proc = process_current();
+    if (!proc || !(proc->flags & PROC_FLAG_SYSTEM)) {
+        log_pid_msg(proc, ": fs.reclaim refused, not a system process\n");
+        return -EPERM;
+    }
+    char path[NX_PATH_MAX];
+    int rc = nx_path_from_user(proc, (const char *)path_ptr, path);
+    if (rc < 0) return rc;
+
+    vfs_reclaim_t r;
+    rc = vfs_reclaim(path, from, &r);
+    if (rc != VFS_OK) return nx_errno_from_vfs(rc);
+    if (r.next >> 63) return -EIO;             /* would look like an error */
+    return (int64_t)r.next;
+}
+
 int64_t sys_readdir_impl(uint64_t path_ptr, uint64_t entries_ptr, uint64_t count, uint64_t read_ptr, uint64_t a5) {
     (void)a5;
     char path[NX_PATH_MAX];

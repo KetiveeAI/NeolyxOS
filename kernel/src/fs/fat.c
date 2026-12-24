@@ -586,13 +586,18 @@ static int fat_update_dirent(fat_mount_t *fat, vfs_node_t *node, uint8_t *scratc
     uint32_t dcl = (uint32_t)(node->inode >> 32);
     uint32_t idx = (uint32_t)(node->inode & 0xFFFFFFFF) - 1;
     if (idx >= fat->bytes_per_cluster / sizeof(fat_dirent_t)) return VFS_ERR_INVALID;
-    if (fat_read_cluster(fat, dcl, scratch) != 0) return VFS_ERR_IO;
+    if (fat_read_cluster(fat, dcl, scratch) != 0) {
+        fat->entry_failed = 1;
+        return VFS_ERR_IO;
+    }
     fat_dirent_t *de = &((fat_dirent_t *)scratch)[idx];
     uint32_t first = (uint32_t)(uintptr_t)node->private_data;
     de->first_cluster_lo = first & 0xFFFF;
     de->first_cluster_hi = (first >> 16) & 0xFFFF;
     if (node->type != VFS_DIRECTORY) de->file_size = (uint32_t)node->size;
-    return fat_write_cluster(fat, dcl, scratch) == 0 ? VFS_OK : VFS_ERR_IO;
+    if (fat_write_cluster(fat, dcl, scratch) == 0) return VFS_OK;
+    fat->entry_failed = 1;
+    return VFS_ERR_IO;
 }
 
 /* ============ Directory Iteration ============ */
@@ -2213,6 +2218,228 @@ int fat_sync(vfs_mount_t *mount) {
     return VFS_OK;
 }
 
+/* ============ Lost Space ============ */
+
+/*
+ * As on NXFS (nxfs_reclaim): frees clusters that the FAT has as used and that
+ * no name leads to, a window of the FAT at a time. Every window follows all
+ * names from the root first, and changes nothing unless each directory could
+ * be read and makes sense.
+ */
+#define FAT_WINDOW_MAX  (1024u * 1024)      /* bytes, a bit per cluster */
+#define FAT_WINDOW_MIN  (64u * 1024)
+#define FAT_MAX_DIRS    65536u              /* on one volume, for the time it takes */
+#define FAT_TABLE_ENTRIES (FAT_COUNT_SECTORS * (FAT_SECTOR_SIZE / 4))   /* read at once */
+
+typedef struct {
+    fat_mount_t *fat;
+    uint32_t from, end;             /* the window, in FAT entries */
+    uint8_t *owned;                 /* a bit per entry of the window */
+    uint32_t *table;                /* FAT_TABLE_ENTRIES of the first FAT */
+    uint32_t loaded;                /* its first entry, or ~0 */
+    uint32_t *dirs;                 /* first cluster of every directory seen */
+    uint32_t dir_count, dir_cap;
+} fat_walk_t;
+
+static int fat_walk_damaged(const char *what) {
+    serial_puts("[FAT] Lost space is not looked for, the volume is damaged: ");
+    serial_puts(what);
+    serial_puts("\n");
+    return VFS_ERR_IO;
+}
+
+/* Sectors of FAT copy @copy with the entries from @first on into w->table */
+static int fat_walk_table(fat_walk_t *w, uint32_t copy, uint32_t first, int write) {
+    fat_mount_t *fat = w->fat;
+    uint32_t at = first / (FAT_SECTOR_SIZE / 4), n = FAT_COUNT_SECTORS;
+    if (n > fat->fat_sectors - at) n = fat->fat_sectors - at;
+    uint64_t sector = (uint64_t)fat->fat_start + (uint64_t)copy * fat->fat_sectors + at;
+    int rc = write ? fat_write_sectors(fat->device, sector, n, w->table) : fat_read_sectors(fat->device, sector, n, w->table);
+    if (rc == 0) return VFS_OK;
+    serial_puts("[FAT] ERROR: cannot read or write the FAT\n");
+    return VFS_ERR_IO;
+}
+
+/* A name leads to the chain from @first: all of it is in use */
+static int fat_walk_chain(fat_walk_t *w, uint32_t first) {
+    uint32_t end = w->fat->total_clusters + 2;
+    uint32_t c = first;
+    for (uint32_t n = 0; ; n++) {
+        if (c < 2 || c >= end) return fat_walk_damaged("a chain leads to a cluster that is free or does not exist");
+        if (n >= end) return fat_walk_damaged("a chain never ends");
+        if (c >= w->from && c < w->end) {
+            uint32_t i = c - w->from;
+            if (w->owned[i / 8] & (1u << (i % 8))) return fat_walk_damaged("a cluster has two owners");
+            w->owned[i / 8] |= (uint8_t)(1u << (i % 8));
+        }
+        uint32_t base = c - c % FAT_TABLE_ENTRIES;
+        if (base != w->loaded) {
+            w->loaded = 0xFFFFFFFFu;
+            int rc = fat_walk_table(w, 0, base, 0);
+            if (rc != VFS_OK) return rc;
+            w->loaded = base;
+        }
+        c = w->table[c - base] & 0x0FFFFFFF;
+        if (c >= FAT32_EOC) return VFS_OK;
+    }
+}
+
+static int fat_walk_add_dir(fat_walk_t *w, uint32_t cluster) {
+    for (uint32_t i = 0; i < w->dir_count; i++) {
+        if (w->dirs[i] == cluster) return fat_walk_damaged("a folder has two names");
+    }
+    if (w->dir_count >= FAT_MAX_DIRS) {
+        serial_puts("[FAT] Lost space is not looked for: too many folders\n");
+        return VFS_ERR_NO_MEM;
+    }
+    if (w->dir_count == w->dir_cap) {
+        uint32_t cap = w->dir_cap ? w->dir_cap * 2 : 64;
+        uint32_t *bigger = (uint32_t *)kmalloc((size_t)cap * sizeof(uint32_t));
+        if (!bigger) return VFS_ERR_NO_MEM;
+        if (w->dirs) fat_memcpy(bigger, w->dirs, w->dir_count * sizeof(uint32_t));
+        kfree(w->dirs);
+        w->dirs = bigger;
+        w->dir_cap = cap;
+    }
+    w->dirs[w->dir_count++] = cluster;
+    return VFS_OK;
+}
+
+/* All names in directory @dir. Sets *again when it ended an interrupted move,
+ * which changes what the walk has seen. */
+static int fat_walk_dir(fat_walk_t *w, uint32_t dir, int *again) {
+    fat_dir_iter_t it;
+    fat_dir_item_t item;
+    int rc = fat_dir_iter_open(&it, w->fat, dir);
+    if (rc != VFS_OK) return rc;
+    int self = dir == w->fat->root_cluster;     /* the root has no "." */
+    while ((rc = fat_dir_iter_next(&it, &item)) > 0) {
+        uint32_t first = fat_entry_cluster(&item.de);
+        if (fat_is_dot_entry(&item.de)) {
+            if (item.de.name[1] == ' ' && first == dir) self = 1;
+            continue;
+        }
+        if (item.de.nt_reserved & FAT_MOVE_MASK) {
+            fat_dir_iter_close(&it);
+            int gone;
+            rc = fat_settle_move(w->fat, dir, &item, &gone);
+            *again = rc == VFS_OK;
+            return rc;
+        }
+        int is_dir = (item.de.attr & FAT_ATTR_DIRECTORY) != 0;
+        if (first == 0 && !is_dir) continue;    /* an empty file */
+        rc = fat_walk_chain(w, first);
+        if (rc == VFS_OK && is_dir) rc = fat_walk_add_dir(w, first);
+        if (rc != VFS_OK) break;
+    }
+    fat_dir_iter_close(&it);
+    if (rc == VFS_OK && !self) rc = fat_walk_damaged("a folder is not where its name says");
+    return rc;
+}
+
+static int fat_walk_volume(fat_walk_t *w) {
+    int rc = VFS_OK, again = 1;
+    /* A mark that the disk refuses to clear would start this over for ever */
+    for (int tries = 0; rc == VFS_OK && again; tries++) {
+        if (tries >= 64) return fat_walk_damaged("interrupted moves do not end");
+        again = 0;
+        fat_memset(w->owned, 0, (w->end - w->from + 7) / 8);
+        w->loaded = 0xFFFFFFFFu;
+        w->dir_count = 0;
+        if (w->from == 0) w->owned[0] |= 3;     /* entries 0 and 1 are not clusters */
+        rc = fat_walk_chain(w, w->fat->root_cluster);
+        if (rc == VFS_OK) rc = fat_walk_add_dir(w, w->fat->root_cluster);
+        for (uint32_t d = 0; rc == VFS_OK && !again && d < w->dir_count; d++) rc = fat_walk_dir(w, w->dirs[d], &again);
+    }
+    return rc;
+}
+
+/* Count in *lost the clusters of the window that only the FAT has as used, and
+ * with @free give them back in every copy. Bad clusters stay marked. */
+static int fat_sweep(fat_walk_t *w, int free, uint32_t *lost) {
+    uint32_t copies = free && w->fat->num_fats ? w->fat->num_fats : 1;
+    *lost = 0;
+    w->loaded = 0xFFFFFFFFu;
+    for (uint32_t base = w->from; base < w->end; base += FAT_TABLE_ENTRIES) {
+        for (uint32_t copy = 0; copy < copies; copy++) {
+            uint32_t found = 0;
+            int rc = fat_walk_table(w, copy, base, 0);
+            if (rc != VFS_OK) return rc;
+            for (uint32_t c = base; c < w->end && c - base < FAT_TABLE_ENTRIES; c++) {
+                uint32_t i = c - w->from, value = w->table[c - base] & 0x0FFFFFFF;
+                if ((w->owned[i / 8] & (1u << (i % 8))) || value == FAT32_FREE || value == FAT32_BAD) continue;
+                w->table[c - base] &= 0xF0000000;
+                found++;
+            }
+            if (found && free) rc = fat_walk_table(w, copy, base, 1);
+            if (rc != VFS_OK) return rc;
+            if (copy == 0) {
+                *lost += found;
+                if (free) w->fat->free_count += found;
+            }
+        }
+    }
+    return VFS_OK;
+}
+
+/*
+ * fat_reclaim - Free the lost clusters of one window. See vfs_reclaim().
+ *
+ * Refused while two names may share a file (keep_clusters), and after a
+ * directory entry could not be written: an open file may then have clusters
+ * that the disk does not lead to. A new mount settles both.
+ */
+static int fat_reclaim(vfs_mount_t *mount, uint64_t from, vfs_reclaim_t *out) {
+    if (!mount || !mount->private_data || !out) return VFS_ERR_INVALID;
+    fat_mount_t *fat = (fat_mount_t *)mount->private_data;
+    if (fat->fat_type != FAT_TYPE_FAT32) return VFS_ERR_READ_ONLY;
+    if (fat->bytes_per_sector != FAT_SECTOR_SIZE) return VFS_ERR_INVALID;
+    uint64_t total = (uint64_t)fat->total_clusters + 2;
+    if (total > (uint64_t)fat->fat_sectors * (FAT_SECTOR_SIZE / 4) || total > 0x0FFFFFF0) {
+        return fat_walk_damaged("the FAT is smaller than the volume needs");
+    }
+    if (from >= total || from % FAT_TABLE_ENTRIES != 0) return VFS_ERR_INVALID;
+    if (fat->keep_clusters || fat->entry_failed) {
+        serial_puts("[FAT] Lost space is not looked for: a write failed since the start\n");
+        return VFS_ERR_IO;
+    }
+    
+    fat_walk_t w;
+    fat_memset(&w, 0, sizeof(w));
+    w.fat = fat;
+    w.from = (uint32_t)from;
+    uint32_t window = FAT_WINDOW_MAX;
+    if ((total - from + 7) / 8 < window) window = (uint32_t)((total - from + 7) / 8);
+    w.table = (uint32_t *)kmalloc(FAT_TABLE_ENTRIES * sizeof(uint32_t));
+    w.owned = (uint8_t *)kmalloc(window);
+    if (!w.owned && window > FAT_WINDOW_MIN) {
+        window = FAT_WINDOW_MIN;                /* little memory: smaller steps */
+        w.owned = (uint8_t *)kmalloc(window);
+    }
+    uint64_t end = from + (uint64_t)window * 8;
+    w.end = (uint32_t)(end < total ? end : total);
+    
+    uint32_t lost = 0;
+    int rc = w.table && w.owned ? fat_walk_volume(&w) : VFS_ERR_NO_MEM;
+    if (rc == VFS_OK) rc = fat_sweep(&w, 0, &lost);
+    if (rc == VFS_OK && lost > 0) {
+        /* That nothing leads to them must be on the media before others get them */
+        rc = fat_barrier(fat);
+        fat_chain_forget(fat);
+        fat->free_hint = 0;
+        if (rc == VFS_OK) rc = fat_sweep(&w, 1, &lost);
+    }
+    kfree(w.dirs);
+    kfree(w.owned);
+    kfree(w.table);
+    if (rc == VFS_OK) {
+        out->next = w.end < total ? w.end : 0;
+        out->blocks = lost;
+        out->files = 0;
+    }
+    return rc;
+}
+
 /* statfs: blocks are clusters. FAT12/16 volumes are mounted read-only. */
 static int fat_statfs(vfs_mount_t *mount, vfs_statfs_t *out) {
     if (!mount || !mount->private_data || !out) return VFS_ERR_INVALID;
@@ -2678,6 +2905,7 @@ static vfs_fs_type_t fat_fs_type = {
     .unmount = fat_unmount,
     .sync = fat_sync,
     .statfs = fat_statfs,
+    .reclaim = fat_reclaim,
 };
 
 static vfs_fs_type_t fat32_fs_type = {
@@ -2686,6 +2914,7 @@ static vfs_fs_type_t fat32_fs_type = {
     .unmount = fat_unmount,
     .sync = fat_sync,
     .statfs = fat_statfs,
+    .reclaim = fat_reclaim,
 };
 
 static vfs_fs_type_t fat32_efi_fs_type = {

@@ -134,6 +134,7 @@
 
 /* System Control (requires SYS privilege) */
 #define SYS_REBOOT      100 /* int64_t sys_reboot(uint32_t flags) - system processes; core/nx_power.h */
+#define SYS_FS_RECLAIM  104 /* int64_t sys_fs_reclaim(const char *path, uint64_t from) - system processes; docs/kernel/proposals/fs-reclaim.md */
 #define SYS_SHUTDOWN    101 /* int64_t sys_shutdown(uint32_t flags) - system processes; core/nx_power.h */
 /* --- S9: Platform and boot (102-109: mount, umount, power, boot volume) --- */
 #define SYS_MOUNT       102 /* int sys_mount(...) - SYS ONLY */

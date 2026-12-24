@@ -54,6 +54,10 @@ typedef struct {
     int (*zero)(void *ctx, const char *path, uint64_t offset, uint32_t size, int create);
     /* Everything so far is on the disk, the drive's cache included */
     int (*flush)(void *ctx);
+    /* Space that is in use but belongs to no file, from a power cut or a disk
+     * error, becomes free. A part of the disk per call: *at is 0 at first and
+     * 0 again when all of it is done. */
+    int (*reclaim)(void *ctx, uint64_t *at);
     /* Free bytes, or 0 when unknown (only for the progress) */
     uint64_t (*free_bytes)(void *ctx);
 } erase_fs_t;
@@ -66,6 +70,7 @@ typedef struct {
     int      opened;            /* the phase has begun */
     char     path[ERASE_PATH_MAX];  /* folder being emptied */
     uint64_t file_at;           /* zeros written over the file at hand */
+    uint64_t lost_at;           /* how far the search for lost space is */
     uint64_t removed;           /* files and folders so far */
     uint64_t fill_total, filled;
     uint32_t fill_file, fill_chunk;

@@ -253,6 +253,12 @@ run_test boot_menu_test -- -std=gnu11 -O1 -Wall -Wextra -iquote kernel/include \
     tests/host/boot_menu_test.c kernel/src/video/boot_menu.c
 run_test erase_test -- -std=gnu11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/erase_test.c desktop/shell/erase.c
+ERASE_CUT="-std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -D_GNU_SOURCE -idirafter kernel/include -Idesktop/include
+    tests/host/erase_powercut_test.c desktop/shell/erase.c kernel/src/fs/vfs.c"
+# shellcheck disable=SC2086
+run_test erase_powercut_test -- $ERASE_CUT kernel/src/fs/fat.c
+# shellcheck disable=SC2086
+run_test erase_powercut_nxfs_test -- $ERASE_CUT -DPOWERCUT_NXFS kernel/src/fs/nxfs.c
 run_test rescue_flow_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/rescue_flow_test.c desktop/shell/rescue_flow.c
 run_test nxsec_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \

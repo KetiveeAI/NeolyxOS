@@ -638,6 +638,41 @@ int vfs_statfs(const char *path, vfs_statfs_t *out) {
     return VFS_OK;
 }
 
+static void vfs_log_number(uint64_t n) {
+    char text[21];
+    int i = 20;
+    text[i] = '\0';
+    do { text[--i] = (char)('0' + n % 10); n /= 10; } while (n);
+    serial_puts(text + i);
+}
+
+int vfs_reclaim(const char *path, uint64_t from, vfs_reclaim_t *out) {
+    if (!path || !out) return VFS_ERR_INVALID;
+    vfs_memset(out, 0, sizeof(*out));
+    vfs_node_t *node = vfs_resolve(path);
+    if (!node) return VFS_ERR_NOT_FOUND;
+    vfs_mount_t *m = node->mount;
+    vfs_node_put(node);
+    if (!m || !m->root || !m->fs_type || !m->fs_type->reclaim) return VFS_ERR_INVALID;
+    
+    int rc = m->fs_type->reclaim(m, from, out);
+    if (rc != VFS_OK) {
+        vfs_memset(out, 0, sizeof(*out));
+        serial_puts("[VFS] Lost space could not be freed on ");
+        serial_puts(m->path);
+        serial_puts("\n");
+    } else if (out->blocks || out->files) {
+        serial_puts("[VFS] Freed lost space on ");
+        serial_puts(m->path);
+        serial_puts(": blocks ");
+        vfs_log_number(out->blocks);
+        serial_puts(", files ");
+        vfs_log_number(out->files);
+        serial_puts("\n");
+    }
+    return rc;
+}
+
 int64_t vfs_seek(vfs_file_t *file, int64_t offset, int whence) {
     if (!file || !file->node) return VFS_ERR_INVALID;
     
