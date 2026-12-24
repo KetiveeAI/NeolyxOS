@@ -12,6 +12,7 @@
 #include "fs/fs_log.h"
 #include "fs/nxfs.h"  /* For block_ops */
 #include "mm/kheap.h"
+#include "storage/ahci_block.h"
 
 /* ============ External Dependencies ============ */
 
@@ -41,48 +42,45 @@ static void fat_strcpy(char *dst, const char *src, int max) {
 
 /* ============ Sector I/O ============ */
 
-/* Use raw AHCI for 512-byte sector access */
+/* Use raw AHCI for 512-byte sector access. Reads and writes of a mounted
+ * volume go through fat_read_sectors() and fat_write_sectors() only: they keep
+ * them inside the volume's partition. */
 extern int ahci_read(int port, uint64_t sector, uint32_t count, void *buffer);
 extern int ahci_write(int port, uint64_t sector, uint32_t count, const void *buffer);
 extern int ahci_flush(int port);
 
-/* ahci_block_dev_t structure (must match ahci_block.h) */
-typedef struct {
-    int port;
-    uint64_t sector_count;
-    uint64_t block_count;
-    uint64_t partition_offset;  /* LBA offset for partition */
-} fat_ahci_dev_t;
+typedef ahci_block_dev_t fat_ahci_dev_t;
 
-static int fat_read_sector(void *device, uint32_t sector, void *buffer) {
-    if (!device) {
-        serial_puts("[FAT] read_sector: null device\n");
+static int fat_read_sectors(void *device, uint64_t sector, uint32_t count, void *buffer) {
+    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)device;
+    uint64_t lba;
+    if (ahci_block_locate(dev, sector, count, &lba) != 0) {
+        serial_puts("[FAT] ERROR: read outside the volume refused\n");
         return -1;
     }
-    
-    /* Use partition offset from device structure */
-    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)device;
-    uint64_t absolute_sector = dev->partition_offset + sector;
-    
-    int result = ahci_read(dev->port, absolute_sector, 1, buffer);
-    if (result != 0) {
-        serial_puts("[FAT] AHCI read failed at sector\n");
-    }
+    int result = ahci_read(dev->port, lba, count, buffer);
+    if (result != 0) serial_puts("[FAT] AHCI read failed at sector\n");
     return result;
 }
 
-static int fat_write_sector(void *device, uint32_t sector, const void *buffer) {
-    if (!device) return -1;
-    
-    /* Use partition offset from device structure */
+static int fat_write_sectors(void *device, uint64_t sector, uint32_t count, const void *buffer) {
     fat_ahci_dev_t *dev = (fat_ahci_dev_t *)device;
-    uint64_t absolute_sector = dev->partition_offset + sector;
-    
-    int result = ahci_write(dev->port, absolute_sector, 1, buffer);
-    if (result != 0) {
-        serial_puts("[FAT] AHCI write failed at sector\n");
+    uint64_t lba;
+    if (ahci_block_locate(dev, sector, count, &lba) != 0) {
+        serial_puts("[FAT] ERROR: write outside the volume refused\n");
+        return -1;
     }
+    int result = ahci_write(dev->port, lba, count, buffer);
+    if (result != 0) serial_puts("[FAT] AHCI write failed at sector\n");
     return result;
+}
+
+static int fat_read_sector(void *device, uint32_t sector, void *buffer) {
+    return fat_read_sectors(device, sector, 1, buffer);
+}
+
+static int fat_write_sector(void *device, uint32_t sector, const void *buffer) {
+    return fat_write_sectors(device, sector, 1, buffer);
 }
 
 /* For compatibility - can be used to set block ops if needed */
@@ -271,8 +269,6 @@ static int fat_count_free(fat_mount_t *fat, uint32_t *out) {
     if (fat->free_known) { *out = fat->free_count; return VFS_OK; }
     if (fat->bytes_per_sector != FAT_SECTOR_SIZE) return VFS_ERR_INVALID;
     
-    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)fat->device;
-    if (!dev) return VFS_ERR_INVALID;
     uint32_t *buf = (uint32_t *)kmalloc(FAT_COUNT_SECTORS * FAT_SECTOR_SIZE);
     if (!buf) return VFS_ERR_NO_MEM;
     
@@ -287,7 +283,7 @@ static int fat_count_free(fat_mount_t *fat, uint32_t *out) {
     uint32_t count = 0;
     for (uint32_t s = 0; s < sectors; s += FAT_COUNT_SECTORS) {
         uint32_t n = sectors - s < FAT_COUNT_SECTORS ? sectors - s : FAT_COUNT_SECTORS;
-        if (ahci_read(dev->port, dev->partition_offset + fat->fat_start + s, n, buf) != 0) {
+        if (fat_read_sectors(fat->device, (uint64_t)fat->fat_start + s, n, buf) != 0) {
             serial_puts("[FAT] ERROR: cannot read the FAT to count free space\n");
             kfree(buf);
             return VFS_ERR_IO;
@@ -337,11 +333,10 @@ int fat_free_chain(fat_mount_t *fat, uint32_t start) {
  * sectors (64 KB, the largest FAT32 cluster), well within one AHCI command.
  */
 static int fat_cluster_io(fat_mount_t *fat, uint32_t first_sector, void *buffer, int write) {
-    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)fat->device;
     uint32_t n = fat->sectors_per_cluster;
-    if (!dev || !buffer || n == 0 || n > 128 || fat->bytes_per_sector != FAT_SECTOR_SIZE) return -1;
-    uint64_t lba = dev->partition_offset + first_sector;
-    int rc = write ? ahci_write(dev->port, lba, n, buffer) : ahci_read(dev->port, lba, n, buffer);
+    if (!fat->device || !buffer || n == 0 || n > 128 || fat->bytes_per_sector != FAT_SECTOR_SIZE) return -1;
+    int rc = write ? fat_write_sectors(fat->device, first_sector, n, buffer)
+                   : fat_read_sectors(fat->device, first_sector, n, buffer);
     if (rc != 0) {
         serial_puts(write ? "[FAT] ERROR: cluster write failed\n" : "[FAT] ERROR: cluster read failed\n");
         return -1;
@@ -1908,6 +1903,12 @@ static vfs_operations_t fat_ops = {
 
 /* ============ Directory Operations ============ */
 
+/* Is this the folder that is mounted instead of the whole volume? See
+ * fat_mount_efi_folder(). Never true for a volume mounted as a whole. */
+static int fat_is_volume_folder(const fat_mount_t *fat, uint32_t dir_cluster) {
+    return fat->folder_cluster >= 2 && dir_cluster == fat->folder_cluster;
+}
+
 static int fat_vfs_readdir(vfs_node_t *dir, vfs_dirent_t *entries, uint32_t count, uint32_t *read) {
     if (!dir || !entries || !read) return VFS_ERR_INVALID;
     if (dir->type != VFS_DIRECTORY) return VFS_ERR_NOT_DIR;
@@ -1934,6 +1935,7 @@ again:
             settle = fat_settle_move(fat, dir_cluster, &item, &gone) == VFS_OK ? settle - 1 : 0;
             goto again;
         }
+        if (fat_is_dot_entry(&item.de) && fat_is_volume_folder(fat, dir_cluster)) continue;
         vfs_dirent_t *e = &entries[*read];
         fat_strcpy(e->name, item.name, sizeof(e->name));
         e->type = (item.de.attr & FAT_ATTR_DIRECTORY) ? VFS_DIRECTORY : VFS_FILE;
@@ -1949,6 +1951,11 @@ static vfs_node_t *fat_vfs_finddir(vfs_node_t *dir, const char *name) {
     if (!dir || !name || !dir->mount || dir->type != VFS_DIRECTORY) return NULL;
     fat_mount_t *fat = (fat_mount_t *)dir->mount->private_data;
     if (!fat) return NULL;
+    
+    /* The root of a volume has no "..": it must not lead out of the folder
+     * that is mounted */
+    if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2])) &&
+        fat_is_volume_folder(fat, fat_node_cluster(fat, dir))) return NULL;
     
     fat_dir_item_t item;
     if (fat_dir_lookup_settled(fat, fat_node_cluster(fat, dir), name, 0, &item) != VFS_OK) return NULL;
@@ -2048,7 +2055,15 @@ int fat_mount(vfs_mount_t *mount) {
     fat->root_sectors = (bpb->bpb.root_entry_count * 32 + fat->bytes_per_sector - 1) / fat->bytes_per_sector;
     fat->data_start = fat->root_start + fat->root_sectors;
     
+    fat_ahci_dev_t *dev = (fat_ahci_dev_t *)mount->device;
     uint32_t total_sectors = bpb->bpb.total_sectors_16 ? bpb->bpb.total_sectors_16 : bpb->bpb.total_sectors_32;
+    /* On a partition the volume must fit in it. The reads and writes are
+     * checked too, but a volume that cannot be whole is not used at all. */
+    if (dev->partition_offset != 0 && (total_sectors > dev->sector_count || fat->data_start >= total_sectors)) {
+        serial_puts("[FAT] ERROR: the volume does not fit in its partition\n");
+        kfree(fat);
+        return VFS_ERR_INVALID;
+    }
     uint32_t data_sectors = total_sectors - fat->data_start;
     fat->total_clusters = data_sectors / fat->sectors_per_cluster;
     
@@ -2100,6 +2115,38 @@ int fat_mount(vfs_mount_t *mount) {
     
     serial_puts("[FAT] Mounted successfully\n");
     return VFS_OK;
+}
+
+/*
+ * fat_mount_efi_folder - Mount the EFI folder of an EFI partition.
+ *
+ * The root of the mount is \\EFI, not the root of the volume, so with the mount
+ * at /EFI every path is the same as on a disk without partitions
+ * (docs/kernel/proposals/installer.md, "Paths in the running system"). The
+ * rest of the volume cannot be reached through it. FAT32 only.
+ */
+static int fat_mount_efi_folder(vfs_mount_t *mount) {
+    int rc = fat_mount(mount);
+    if (rc != VFS_OK) return rc;
+    
+    fat_mount_t *fat = (fat_mount_t *)mount->private_data;
+    fat_dir_item_t item;
+    rc = fat->fat_type == FAT_TYPE_FAT32 ? fat_dir_lookup(fat, fat->root_cluster, "EFI", &item) : VFS_ERR_INVALID;
+    if (rc == VFS_OK) {
+        uint32_t cluster = fat_entry_cluster(&item.de);
+        if (!(item.de.attr & FAT_ATTR_DIRECTORY)) rc = VFS_ERR_NOT_DIR;
+        else if (cluster < 2 || cluster >= fat->total_clusters + 2 || cluster == fat->root_cluster) rc = VFS_ERR_INVALID;
+        else {
+            fat->folder_cluster = cluster;
+            mount->root->private_data = (void *)(uintptr_t)cluster;
+        }
+    }
+    if (rc != VFS_OK) {
+        serial_puts("[FAT] ERROR: no usable EFI folder on this volume\n");
+        kfree(mount->root);
+        fat_unmount(mount);
+    }
+    return rc;
 }
 
 int fat_unmount(vfs_mount_t *mount) {
@@ -2336,6 +2383,10 @@ int fat_format(void *device, uint64_t total_sectors, const char *volume_label) {
     }
     
     fat_ahci_dev_t *dev = (fat_ahci_dev_t *)device;
+    if (total_sectors > dev->sector_count) {
+        serial_puts("[FAT] Format error: larger than the partition\n");
+        return -1;
+    }
     int port = dev->port;
     uint64_t part_offset = dev->partition_offset;
     
@@ -2562,16 +2613,24 @@ int fat_format(void *device, uint64_t total_sectors, const char *volume_label) {
         return -5;
     }
     
-    /* Zero remaining FAT sectors (quick format) */
-    fat_memset(buffer, 0, FAT_SECTOR_SIZE);
-    uint32_t fat_clear = (fat_sectors < 16) ? fat_sectors : 16;
-    for (uint32_t s = 1; s < fat_clear; s++) {
-        if (ahci_write(port, part_offset + fat1_start + s, 1, buffer) != 0 ||
-            ahci_write(port, part_offset + fat2_start + s, 1, buffer) != 0) {
+    /* Zero the rest of both FATs, all of it: what an earlier volume left there
+     * would count as used space, or give a new file clusters of an old one */
+    uint32_t clear_n = 64;
+    uint8_t *zeros = (uint8_t *)kzalloc(clear_n * FAT_SECTOR_SIZE);
+    if (!zeros) {
+        serial_puts("[FAT] Error: No memory to clear the FAT\n");
+        return -5;
+    }
+    for (uint32_t s = 1; s < fat_sectors; s += clear_n) {
+        uint32_t n = fat_sectors - s < clear_n ? fat_sectors - s : clear_n;
+        if (ahci_write(port, part_offset + fat1_start + s, n, zeros) != 0 ||
+            ahci_write(port, part_offset + fat2_start + s, n, zeros) != 0) {
             serial_puts("[FAT] Error: Failed to clear the FAT\n");
+            kfree(zeros);
             return -5;
         }
     }
+    kfree(zeros);
     
     /* === STEP 4: Zero root directory === */
     serial_puts("[FAT] Step 4: Zeroing root directory...\n");
@@ -2593,6 +2652,17 @@ int fat_format(void *device, uint64_t total_sectors, const char *volume_label) {
                 serial_puts("[FAT] Error: Failed to zero root directory\n");
                 return -6;
             }
+        }
+    }
+    
+    /* The label once more, as an entry of the root folder: with one only in the
+     * boot sector the volume is not consistent (fsck.fat) */
+    if (fat_type == 32) {
+        for (int i = 0; i < 11; i++) buffer[i] = (uint8_t)valid_label[i];
+        buffer[11] = FAT_ATTR_VOLUME_ID;
+        if (ahci_write(port, part_offset + data_start_sector, 1, buffer) != 0) {
+            serial_puts("[FAT] Error: Failed to write the volume label\n");
+            return -6;
         }
     }
     
@@ -2618,10 +2688,19 @@ static vfs_fs_type_t fat32_fs_type = {
     .statfs = fat_statfs,
 };
 
+static vfs_fs_type_t fat32_efi_fs_type = {
+    .name = "fat32-efi",
+    .mount = fat_mount_efi_folder,
+    .unmount = fat_unmount,
+    .sync = fat_sync,
+    .statfs = fat_statfs,
+};
+
 void fat_init(void) {
     serial_puts("[FAT] Initializing FAT filesystem driver...\n");
     /* FAT uses direct AHCI access - block_ops will be set by fat_mount if needed */
     vfs_register_fs(&fat_fs_type);
     vfs_register_fs(&fat32_fs_type);
+    vfs_register_fs(&fat32_efi_fs_type);
     serial_puts("[FAT] Ready (FAT12/16/32)\n");
 }

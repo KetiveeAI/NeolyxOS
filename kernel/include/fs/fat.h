@@ -143,6 +143,7 @@ typedef struct {
     uint32_t total_clusters;
     
     uint32_t root_cluster;      /* Root cluster (FAT32) */
+    uint32_t folder_cluster;    /* "fat32-efi": the folder mounted instead of the root, else 0 */
     uint32_t num_fats;          /* FAT copies kept in step on writes */
     
     /* Free space, kept in step by fat_set_entry(). Every cluster below

@@ -50,6 +50,15 @@
 #   --flag NAME         write \EFI\BOOT\NAME into the image copy, for the
 #                       loader's switches (NAME ends in .flg, e.g.
 #                       novirtiogpu.flg). Repeatable.
+#   --port N            AHCI port (0..5) of the boot disk (default: 0)
+#   --disk N:FILE       attach a private copy of FILE as one more disk on AHCI
+#                       port N. The firmware still starts from the boot disk.
+#                       Repeatable.
+#   --keep-disks        afterwards leave the disks as the guest left them in
+#                       --out: boot.img and disk-N.img
+#
+# An image with a partition table (scripts/make_gpt_image.sh) boots too. The
+# Setup marker is then not added here: make the image with --setup-done.
 #
 # Output in --out: serial.log, summary.txt (key=value lines), screen.ppm
 # (and screen-virtio.ppm with --virtio-gpu --screenshot).
@@ -84,6 +93,9 @@ VGPU=0
 RUNS=()
 FLAGS=()
 INPUTS=()
+PORT=0
+DISKS=()
+KEEP=0
 
 READY_LINE='[DESKTOP] Initial render complete'
 EXIT_WAIT=30   # seconds to wait for a --run program to exit after its result
@@ -108,6 +120,9 @@ while [ $# -gt 0 ]; do
         --no-net)       NET=0; shift ;;
         --virtio-gpu)   VGPU=1; shift ;;
         --flag)         [ $# -ge 2 ] || fail "--flag needs a file name"; FLAGS+=("$2"); shift 2 ;;
+        --port)         [ $# -ge 2 ] || fail "--port needs a number"; PORT="$2"; shift 2 ;;
+        --disk)         [ $# -ge 2 ] || fail "--disk needs PORT:FILE"; DISKS+=("$2"); shift 2 ;;
+        --keep-disks)   KEEP=1; shift ;;
         -h|--help)      sed -n '2,/^# Copyright/p' "$0"; exit 0 ;;
         *)              fail "unknown option: $1 (see --help)" ;;
     esac
@@ -123,6 +138,14 @@ case "$MACHINE" in pc|q35) ;; *) fail "--machine must be pc or q35" ;; esac
 case "$MEM" in *[!0-9MG]*|'') fail "--mem must look like 1024M or 4G" ;; esac
 case "$LOW_RAM" in *[!0-9MG]*) fail "--low-ram must look like 1024M or 1G" ;; esac
 [ -f "$IMAGE" ] || fail "image not found: $IMAGE (run ./build_all.sh and ./rebuild_image.sh)"
+case "$PORT" in [0-5]) ;; *) fail "--port must be 0..5" ;; esac
+used_ports=" $PORT "
+for d in "${DISKS[@]}"; do
+    case "$d" in [0-5]:?*) ;; *) fail "--disk must be PORT:FILE with a port 0..5: '$d'" ;; esac
+    case "$used_ports" in *" ${d%%:*} "*) fail "AHCI port ${d%%:*} is used twice" ;; esac
+    used_ports+="${d%%:*} "
+    [ -f "${d#*:}" ] || fail "image not found: ${d#*:}"
+done
 for r in "${RUNS[@]}"; do
     name="${r%%:*}"
     case "$name" in ''|*[!A-Za-z0-9_.-]*|.*) fail "bad program name in --run: '$name'" ;; esac
@@ -176,6 +199,9 @@ cleanup() {
         sleep 1
         kill -9 "$QEMU_PID" 2>/dev/null
     fi
+    if [ "$KEEP" -eq 1 ]; then
+        for f in "$WORK"/*.img; do [ -f "$f" ] && mv "$f" "$OUT/"; done
+    fi
     rm -rf "$WORK" "$SOCKDIR"
 }
 trap cleanup EXIT
@@ -186,15 +212,29 @@ summary() { echo "$1=$2" >> "$SUMMARY"; }
 
 # ---- Private copy of the image, with the Setup marker ----
 cp "$IMAGE" "$WORK/boot.img" || fail "cannot copy $IMAGE"
-mdir -i "$WORK/boot.img" ::/System >/dev/null 2>&1 || mmd -i "$WORK/boot.img" ::/System
-mdir -i "$WORK/boot.img" ::/System/Config >/dev/null 2>&1 || mmd -i "$WORK/boot.img" ::/System/Config
-printf '# NeolyxOS first-run setup marker (written by scripts/qemu_run.sh)\n[setup]\n' \
-    | mcopy -o -i "$WORK/boot.img" - ::/System/Config/setup_complete.nlc \
-    || fail "cannot write the Setup marker into the image copy"
+# The FAT volume with \EFI: the whole image, or the partition at sector 2048
+FAT="$WORK/boot.img"
+if [ "$(dd if="$IMAGE" bs=1 skip=512 count=8 status=none | tr -d '\0')" = "EFI PART" ]; then
+    FAT="$WORK/boot.img@@1048576"
+    mdir -i "$FAT" ::/EFI/BOOT >/dev/null 2>&1 || fail "$IMAGE has no EFI partition at sector 2048"
+    log "partitioned image: started as it is, without adding the Setup marker"
+else
+    mdir -i "$FAT" ::/System >/dev/null 2>&1 || mmd -i "$FAT" ::/System
+    mdir -i "$FAT" ::/System/Config >/dev/null 2>&1 || mmd -i "$FAT" ::/System/Config
+    printf '# NeolyxOS first-run setup marker (written by scripts/qemu_run.sh)\n[setup]\n' \
+        | mcopy -o -i "$FAT" - ::/System/Config/setup_complete.nlc \
+        || fail "cannot write the Setup marker into the image copy"
+fi
 for f in "${FLAGS[@]}"; do
-    printf 'written by scripts/qemu_run.sh\n' | mcopy -o -i "$WORK/boot.img" - "::/EFI/BOOT/$f" \
+    printf 'written by scripts/qemu_run.sh\n' | mcopy -o -i "$FAT" - "::/EFI/BOOT/$f" \
         || fail "cannot write \\EFI\\BOOT\\$f into the image copy"
     log "flag file \\EFI\\BOOT\\$f added"
+done
+DISK_ARGS=()
+for d in "${DISKS[@]}"; do
+    n="${d%%:*}"
+    cp "${d#*:}" "$WORK/disk-$n.img" || fail "cannot copy ${d#*:}"
+    DISK_ARGS+=(-drive "file=$WORK/disk-$n.img,format=raw,if=none,id=disk$n" -device "ide-hd,drive=disk$n,bus=ahci0.$n")
 done
 
 # ---- Boot ----
@@ -217,6 +257,8 @@ summary machine "$MACHINE"
 [ -n "$LOW_RAM" ] && summary low_ram "$LOW_RAM"
 summary virtio_gpu "$VGPU"
 summary flags "\"${FLAGS[*]:-}\""
+summary port "$PORT"
+summary disks "\"${DISKS[*]:-}\""
 
 # One VM at a time. The process name is cut to 15 characters by the kernel.
 other_vms() { pgrep -c -x qemu-system-x86; }
@@ -233,7 +275,8 @@ qemu-system-x86_64 "${ACCEL[@]}" -bios "$OVMF" \
     -machine "$MACHINE,usb=off${LOW_RAM:+,max-ram-below-4g=$LOW_RAM}" \
     -device ahci,id=ahci0 \
     -drive file="$WORK/boot.img",format=raw,if=none,id=boot \
-    -device ide-hd,drive=boot,bus=ahci0.0 \
+    -device "ide-hd,drive=boot,bus=ahci0.$PORT,bootindex=1" \
+    "${DISK_ARGS[@]}" \
     -m "$MEM" -smp "$CPUS" \
     "${NET_ARGS[@]}" \
     "${GPU_ARGS[@]}" \

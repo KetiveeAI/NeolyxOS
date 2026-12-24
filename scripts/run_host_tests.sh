@@ -106,6 +106,16 @@ run_test fat_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
 # Known NXFS bugs are listed in the test and do not fail it
 run_test nxfs_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -idirafter kernel/include \
     tests/host/nxfs_test.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
+# Partition tables, and which volume is mounted at start, on several disks
+run_test gpt_test -- -std=gnu11 -O2 -Wall -Wextra -fsanitize=address,undefined -idirafter kernel/include \
+    tests/host/gpt_test.c kernel/src/storage/gpt.c
+run_test boot_volume_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
+    -idirafter kernel/include tests/host/boot_volume_test.c kernel/src/storage/boot_volume.c kernel/src/storage/gpt.c \
+    kernel/src/storage/ahci_block.c kernel/src/fs/vfs.c kernel/src/fs/fat.c kernel/src/fs/nxfs.c
+# Installing on another disk; sgdisk and fsck.fat check the result when they are there
+run_test install_core_test "$OUT" -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -idirafter kernel/include \
+    tests/host/install_core_test.c kernel/src/core/install_core.c kernel/src/storage/gpt.c kernel/src/storage/gpt_write.c \
+    kernel/src/storage/ahci_block.c kernel/src/fs/fat.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
 # The same calls, names and System Integrity Protection doors on FAT32 and NXFS
 run_test fs_parity_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -idirafter kernel/include \
     tests/host/fs_parity_test.c kernel/src/fs/fat.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c

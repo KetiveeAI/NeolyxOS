@@ -50,6 +50,23 @@ starts each `--run` program from the app drawer with the QEMU monitor's
 ordinary processes are counted, not failed, because several tests crash a
 child on purpose. `--help` lists every option.
 
+### A disk with partitions
+
+`neolyx.img` is one FAT32 volume without partitions. An installed system is on a
+GPT disk (`docs/kernel/proposals/installer.md`, "The disk contract"). To test one:
+
+```
+scripts/make_gpt_image.sh --setup-done --fs nxfs build/gpt-nxfs.img
+scripts/make_gpt_image.sh --setup-done --fs fat build/gpt-fat.img
+scripts/qemu_run.sh --mem 2G --image build/gpt-nxfs.img --port 3 --disk 0:neolyx.img --keep-disks
+```
+
+`--port` is the AHCI port of the disk it starts from, `--disk PORT:FILE` attaches
+another one, and `--keep-disks` leaves both in the output folder. The kernel's
+`[BOOTVOL]` lines in `serial.log` say what it found and mounted. To read an NXFS
+partition of an image on this machine, build `tools/nxfs_image` (its header has the
+command) and use `ls` or `cat`.
+
 ## Regression on main (twice a week)
 
 ```

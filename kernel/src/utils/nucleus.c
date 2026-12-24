@@ -1669,6 +1669,12 @@ nucleus_disk_t* nucleus_get_disk(int index) {
     return 0;
 }
 
+void nucleus_set_boot_port(int port) {
+    for (int i = 0; i < nucleus_disk_count; i++) {
+        nucleus_disks[i].is_boot_disk = (nucleus_disks[i].port == port);
+    }
+}
+
 int nucleus_get_disk_count(void) {
     return nucleus_disk_count;
 }
