@@ -705,6 +705,20 @@ static int vfs_is_dot_name(const char *name) {
 }
 
 /*
+ * May @name be given to something new? The rules every file system shares: a
+ * "/" (from a path that ends in one) would make a name no path can reach, and
+ * control characters forge lines in logs and listings. A driver may refuse
+ * more; FAT does.
+ */
+static int vfs_name_ok(const char *name) {
+    if (!name || !name[0] || vfs_is_dot_name(name)) return 0;
+    for (const char *p = name; *p; p++) {
+        if (*p == '/' || (unsigned char)*p < 0x20 || *p == 0x7F) return 0;
+    }
+    return 1;
+}
+
+/*
  * Is the on-disk object behind @node held open? FAT nodes are created per
  * lookup, so compare the mount and the entry location (inode), not the
  * node pointer. Deleting or moving an open file would leave its handle
@@ -724,7 +738,7 @@ int vfs_create(const char *path, vfs_type_t type, uint32_t perms) {
     if (vfs_strlen(path) >= VFS_PATH_MAX) return VFS_ERR_INVALID;
     
     const char *name = vfs_basename(path);
-    if (!name[0] || name[0] == '/' || vfs_is_dot_name(name)) return VFS_ERR_INVALID;
+    if (!vfs_name_ok(name)) return VFS_ERR_INVALID;
     
     /* Existing entries are reported as such, not as a protection hit */
     vfs_node_t *existing = vfs_resolve(path);
@@ -822,7 +836,7 @@ int vfs_rename(const char *old_path, const char *new_path) {
     const char *old_name = vfs_basename(old_path);
     const char *new_name = vfs_basename(new_path);
     if (!old_name[0] || old_name[0] == '/' || vfs_is_dot_name(old_name) ||
-        !new_name[0] || new_name[0] == '/' || vfs_is_dot_name(new_name)) {
+        !vfs_name_ok(new_name)) {
         return VFS_ERR_INVALID;
     }
     
