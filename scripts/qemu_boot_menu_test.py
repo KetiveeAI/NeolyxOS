@@ -13,7 +13,9 @@ personal files. At once, on a machine each:
   rescue   a program running in NeolyxOS Rescue in the browser's place can not
            list, read or change anything under /Users; the files stay as they were
   normal   the same program can, after a normal start
-  install  nothing in the menu installs or changes another disk
+  install  the installer changes no disk until ERASE was typed
+
+Installing itself: scripts/qemu_install_test.py.
 
 Usage: scripts/qemu_boot_menu_test.py [--image FILE] [--out DIR] [--only NAMES]
   --image FILE  image from build_all.sh and rebuild_image.sh (never written)
@@ -84,16 +86,16 @@ def menu(vm, out, check):
         vm.key("up", 0.05)
     vm.key("ret", 0.2)
     vm.key("ret", 0.2)                      # the switch, on and off
-    for _ in range(3):
+    for _ in range(4):
         vm.key("down", 0.1)
-        vm.key("ret", 0.3)
-        vm.key("esc", 0.3)
+        vm.key("ret", 0.5)
+        vm.key("esc", 0.5)
     for _ in range(9):
         vm.key("down", 0.05)
     vm.key("ret", 0.3)
     switch = "Show messages while starting"
-    check(said(vm) == ["Options", switch, switch, "Back", "Help", "Back", "About", "Back", "Back"],
-          "Options holds the switch, firmware settings, Help and About: no Terminal, no disk tool")
+    check(said(vm) == ["Options", switch, switch, "Install NeolyxOS", "Back", "Help", "Back", "About", "Back", "Back"],
+          "Options holds the switch, Install, firmware settings, Help and About: no Terminal, no disk tool")
     check(b"Launching Terminal Shell" not in vm.text(), "no terminal was started")
 
 
@@ -199,13 +201,20 @@ def install(vm, out, check):
         return
     written = os.stat(disk).st_mtime_ns
     b.pick(vm, 3)
+    vm.key("down", 0.2)
+    for state in (b"Welcome", b"Disk selection", b"Summary", b"Typed confirmation"):
+        vm.key("ret", 0.5)
+        if not check(vm.wait(b"STATE: " + state, 5), "the installer goes on to: " + state.decode()):
+            return
+    for word in ("", "yes", "eras"):
+        for c in word:
+            vm.key(c, 0.1)
+        vm.key("ret", 0.3)
     shot(vm, out, "install")
-    for _ in range(4):                      # to Back, the last one
-        vm.key("down", 0.1)
-        vm.key("ret", 0.2)
-        vm.key("esc", 0.2)
-    check("Install NeolyxOS" not in said(vm), "the menu does not offer to install, which does not work yet")
-    check(b"[INSTALL]" not in vm.text() and names(part, NOTES) == old and os.stat(disk).st_mtime_ns == written,
+    for _ in range(4):
+        vm.key("esc", 0.4)
+    check(vm.wait(b"[BOOT] Installer cancelled", 5), "Esc leads back to the menu")
+    check(b"Erasing" not in vm.text() and names(part, NOTES) == old and os.stat(disk).st_mtime_ns == written,
           "no disk was changed")
 
 
