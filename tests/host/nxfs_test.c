@@ -57,12 +57,17 @@ static void fail(int line, const char *fmt, ...) {
 
 #define CHECK(cond, ...) do { if (!(cond)) fail(__LINE__, __VA_ARGS__); } while (0)
 
+/* Does @path exist? Gives the lookup's node back (vfs_resolve's contract). */
+static int path_exists(const char *path);
+
 /* ============ Kernel services ============ */
 
 static int verbose;
-void *kmalloc(size_t n) { return malloc(n); }
-void *kzalloc(size_t n) { return calloc(1, n); }
-void kfree(void *p) { free(p); }
+static int64_t live, allocs, fail_alloc_at;     /* blocks not freed; calls; the call that fails */
+static int refuse(void) { return ++allocs == fail_alloc_at; }
+void *kmalloc(size_t n) { if (refuse()) return NULL; live++; return malloc(n); }
+void *kzalloc(size_t n) { if (refuse()) return NULL; live++; return calloc(1, n); }
+void kfree(void *p) { live -= p != NULL; free(p); }
 void serial_puts(const char *s) { if (verbose) fputs(s, stderr); }
 void serial_putc(char c) { if (verbose) fputc(c, stderr); }
 int sip_check_path(const char *path, int operation) { (void)path; (void)operation; return 0; }
@@ -377,6 +382,21 @@ static const char *sound(void) {
 }
 #define SOUND(when) do { const char *w_ = sound(); CHECK(!*w_, "%s: %s", when, w_); } while (0)
 
+static int path_exists(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    int found = n != NULL;
+    vfs_node_put(n);
+    return found;
+}
+
+static uint64_t inode_of(const char *path) {
+    vfs_node_t *n = vfs_resolve(path);
+    CHECK(n, "%s is not there", path);
+    uint64_t i = n->inode;
+    vfs_node_put(n);
+    return i;
+}
+
 /* ============ Cases: format and mount ============ */
 
 static void t_format(void) {
@@ -563,21 +583,21 @@ static void t_two_names(void) {
     CHECK(vfs_create("/a/second.txt", VFS_FILE, 0644) == VFS_OK, "create the second");
     vfs_dirent_t e[8];
     uint32_t n = names("/a", e, 8);
-    CHECK(vfs_resolve("/a/first.txt"), "first.txt is gone after second.txt was created");
-    CHECK(n == 2 && vfs_resolve("/a/second.txt"), "%u names listed, not 2", n);
+    CHECK(path_exists("/a/first.txt"), "first.txt is gone after second.txt was created");
+    CHECK(n == 2 && path_exists("/a/second.txt"), "%u names listed, not 2", n);
 }
 
 static void t_dots(void) {
     volume();
     CHECK(vfs_create("/a/f", VFS_FILE, 0644) == VFS_OK, "create");
-    CHECK(vfs_resolve("/a/.."), ".. is gone after a file was created");
+    CHECK(path_exists("/a/.."), ".. is gone after a file was created");
 }
 
 static void t_long_name(void) {
     volume();
     const char *p = "/a/Quarterly report 2026 final.txt";
     int rc = vfs_create(p, VFS_FILE, 0644);
-    CHECK(rc != VFS_OK || vfs_resolve(p), "a 31-character name was created and cannot be found");
+    CHECK(rc != VFS_OK || path_exists(p), "a 31-character name was created and cannot be found");
     CHECK(rc == VFS_OK, "a 31-character name was refused (%d)", rc);
 }
 
@@ -590,7 +610,7 @@ static void t_many(void) {
     }
     for (int i = 0; i < 40; i++) {
         snprintf(p, sizeof(p), "/a/n%02d", i);
-        CHECK(vfs_resolve(p), "file %d of 40 cannot be found", i + 1);
+        CHECK(path_exists(p), "file %d of 40 cannot be found", i + 1);
     }
 }
 
@@ -609,8 +629,8 @@ static void t_find_many(void) {
     remount();
     vfs_dirent_t e[50];
     CHECK(names("/a", e, 50) == 40, "listing");
-    CHECK(vfs_resolve("/a/n05"), "n05");
-    CHECK(vfs_resolve("/a/n39"), "the last of 40 files is listed but cannot be opened");
+    CHECK(path_exists("/a/n05"), "n05");
+    CHECK(path_exists("/a/n39"), "the last of 40 files is listed but cannot be opened");
 }
 
 static void t_mkdir(void) {
@@ -656,9 +676,9 @@ static void t_delete_first(void) {
         entry(b + 64 + i * 32, (uint64_t)(4 + i), i ? BS - 96 : 32, i ? "two" : "one", 0);
     }
     remount();
-    CHECK(vfs_resolve("/a/one") && vfs_resolve("/a/two"), "both files");
+    CHECK(path_exists("/a/one") && path_exists("/a/two"), "both files");
     CHECK(vfs_unlink("/a/one") == VFS_OK, "delete");
-    CHECK(vfs_resolve("/a/two"), "deleting one file hid the next one");
+    CHECK(path_exists("/a/two"), "deleting one file hid the next one");
 }
 
 static void t_move(void) {
@@ -677,7 +697,7 @@ static void t_rename(void) {
     STORE("/a/f", 1, 9000);
     CHECK(vfs_rename("/a/f", "/a/g") == VFS_OK, "rename");
     HOLDS("/a/g", 1, 9000, "renamed");
-    CHECK(!vfs_resolve("/a/f"), "the old name is still there");
+    CHECK(!path_exists("/a/f"), "the old name is still there");
 }
 
 /* ============ Cases: limits and errors ============ */
@@ -711,7 +731,7 @@ static void t_no_inodes(void) {
     remount();
     CHECK(vfs_create("/a/f", VFS_FILE, 0644) == VFS_OK, "the last inode");
     CHECK(vfs_create("/b/g", VFS_FILE, 0644) == VFS_ERR_NO_SPACE, "a file without an inode");
-    CHECK(vfs_resolve("/a/f") && !vfs_resolve("/b/g"), "names");
+    CHECK(path_exists("/a/f") && !path_exists("/b/g"), "names");
 }
 
 static void t_read_error(void) {
@@ -748,6 +768,7 @@ static const char *old_or_new(int (*op)(void)) {
     vfs_node_t *n = vfs_resolve("/b/f");
     if (!n) return "the file is gone";
     uint64_t size = n->size;
+    vfs_node_put(n);
     if (op != op_gap) return look("/b/f", 2, size);
     vfs_file_t *f = vfs_open("/b/f", VFS_O_RDONLY);
     if (!f) return "cannot open";
@@ -811,6 +832,10 @@ static void write_errors(int (*op)(void), int with_file) {
         CHECK(!*w, "write %u of %u failed (kind %d): %s", k, total, (int)fail_how, w);
         w = old_or_new(op);
         CHECK(!*w, "write %u of %u failed (kind %d): %s", k, total, (int)fail_how, w);
+        if (op == op_move) {
+            CHECK(twins == 0 || fail_how == AND_ALL_LATER, "write %u of %u failed (kind %d): the file has two names", k, total, (int)fail_how);
+            CHECK(!*look("/b/f", 2, 3 * BS) || !*look("/a/d/m", 2, 3 * BS), "write %u of %u failed (kind %d): the moved file is gone", k, total, (int)fail_how);
+        }
         still_good("failed write", k);
     }
 }
@@ -822,6 +847,7 @@ static void t_err_shorten_mid(void) { write_errors(op_shorten_mid, 1); }
 static void t_err_gap(void) { write_errors(op_gap, 1); }
 static void t_err_delete(void) { write_errors(op_delete, 1); }
 static void t_err_rename(void) { write_errors(op_rename, 1); }
+static void t_err_move(void) { write_errors(op_move, 1); }
 static void t_err_mkdir(void) { write_errors(op_mkdir, 0); }
 
 /* ============ Cases: power cuts ============ */
@@ -899,10 +925,10 @@ static void t_cut_grow_dir(void) {
         SOUND("growing a directory failed");
         for (int i = 0; i < 254; i += 23) {
             snprintf(p, sizeof(p), "/b/n%03d", i);
-            CHECK(vfs_resolve(p), "%s is gone", p);
+            CHECK(path_exists(p), "%s is gone", p);
         }
         if (rc == VFS_OK) {
-            CHECK(vfs_resolve("/b/last") && ino(3)->size == 2 * BS && k > 5, "the name in the second block");
+            CHECK(path_exists("/b/last") && ino(3)->size == 2 * BS && k > 5, "the name in the second block");
             return;
         }
     }
@@ -922,7 +948,7 @@ static void t_300_files(void) {
     remount();
     for (int i = 0; i < 300; i++) {
         snprintf(p, sizeof(p), "/a/file%03d", i);
-        CHECK(vfs_resolve(p), "%s", p);
+        CHECK(path_exists(p), "%s", p);
     }
     for (int i = 0; i < 300; i++) {
         snprintf(p, sizeof(p), "/a/file%03d", i * 7 % 300);
@@ -993,8 +1019,7 @@ static void t_move_dir(void) {
     HOLDS("/a/d/f", 1, 100, "after the refused move");
     CHECK(vfs_rename("/a/d", "/b/d") == VFS_OK, "move");
     HOLDS("/b/d/f", 1, 100, "moved");
-    vfs_node_t *up = vfs_resolve("/b/d/..");
-    CHECK(up && up->inode == 3, ".. of the moved directory");
+    CHECK(inode_of("/b/d/..") == 3, ".. of the moved directory");
 }
 
 static void t_attributes(void) {
@@ -1003,10 +1028,62 @@ static void t_attributes(void) {
     vfs_node_t *n = vfs_resolve("/a/f");
     CHECK(put("/a/f", 1, 100, 9000) == 9000, "append after the lookup");
     CHECK(n->ops->chmod(n, 0600) == VFS_OK && n->ops->chown(n, 5, 6) == VFS_OK, "chmod and chown");
+    vfs_node_put(n);
     remount();
     HOLDS("/a/f", 1, 9100, "chmod through an older node");
     vfs_node_t st;
     CHECK(vfs_stat("/a/f", &st) == VFS_OK && st.permissions == 0600 && st.uid == 5 && st.gid == 6, "attributes");
+}
+
+/* A bit of everything, with refusals. Returns the number of calls that failed. */
+static int everything(void) {
+    holes_ok = 1;
+    vfs_dirent_t e[8];
+    uint32_t got;
+    int bad = 0;
+    bad += put("/a/f", 1, 0, 3 * BS) != 3 * BS;
+    bad += vfs_create("/a/f", VFS_FILE, 0644) != VFS_ERR_EXIST;
+    bad += vfs_create("/a/d", VFS_DIRECTORY, 0755) != VFS_OK;
+    bad += vfs_unlink("/a") != VFS_ERR_NOT_EMPTY;
+    bad += vfs_rename("/a", "/a/d/x") != VFS_ERR_INVALID;
+    bad += vfs_rename("/a/d", "/b/d") != VFS_OK;
+    bad += vfs_rename("/a/f", "/b/d/g") != VFS_OK;
+    bad += vfs_rename("/b/d/g", "/b/d/h") != VFS_OK;
+    bad += resize("/b/d/h", 5000) != VFS_OK;
+    bad += resize("/b/d/h", 9000) != VFS_OK;
+    bad += vfs_readdir("/b/d", e, 8, &got) != VFS_OK;
+    bad += vfs_unlink("/b/d/h") != VFS_OK;
+    bad += vfs_unlink("/b/d") != VFS_OK;
+    bad += vfs_unlink("/b/none") != VFS_ERR_NOT_FOUND;
+    return bad;
+}
+
+/* No call keeps memory */
+static void t_memory(void) {
+    volume();
+    int64_t before = live;
+    for (int i = 0; i < 3; i++) CHECK(everything() == 0, "round %d", i);
+    CHECK(live == before, "%lld blocks of memory lost", (long long)(live - before));
+}
+
+/* Each allocation fails in turn: the volume stays sound and no memory is lost */
+static void t_no_memory(void) {
+    volume();
+    int64_t start = allocs;
+    CHECK(everything() == 0, "test: a call failed");
+    int64_t total = allocs - start;
+    for (int64_t k = 1; k <= total; k++) {
+        free(disk);
+        volume();
+        int64_t before = live;
+        fail_alloc_at = allocs + k;
+        everything();
+        fail_alloc_at = 0;
+        CHECK(live == before, "allocation %lld failed: %lld blocks of memory lost", (long long)k, (long long)(live - before));
+        remount();
+        const char *w = sound();
+        CHECK(!*w, "allocation %lld of %lld failed: %s", (long long)k, (long long)total, w);
+    }
 }
 
 /* A clean unmount leaves the right counts on the disk, and reports a failure */
@@ -1022,7 +1099,7 @@ static void t_unmount(void) {
     fail_write_at = 1;
     CHECK(vfs_unmount("/") != VFS_OK, "a failed unmount reported success");
     fail_write_at = 0;
-    CHECK(!vfs_resolve("/a/f"), "still mounted");
+    CHECK(!path_exists("/a/f"), "still mounted");
 }
 
 static void t_read_only(void) {
@@ -1082,14 +1159,14 @@ static void t_random_work(void) {
                 if (r == VFS_ERR_NO_SPACE) full++;
                 if (r == VFS_ERR_FBIG) pieces++;
                 CHECK(r > 0 || r == VFS_ERR_NO_SPACE || r == VFS_ERR_FBIG, "seed %d step %d: write gave %lld", seed, step, (long long)r);
-                if (size[i] < 0 && vfs_resolve(path[i])) size[i] = 0;
+                if (size[i] < 0 && path_exists(path[i])) size[i] = 0;
                 if (r > 0) {
                     if ((int64_t)at > size[i]) memset(want[i] + size[i], 0, at - (uint64_t)size[i]);
                     for (int64_t k = 0; k < r; k++) want[i][at + (uint64_t)k] = pattern(step, at + (uint64_t)k);
                     if ((int64_t)at + r > size[i]) size[i] = (int64_t)at + r;
                 }
             } else if (size[i] < 0) {
-                CHECK(!vfs_resolve(path[i]), "seed %d step %d: a deleted file is back", seed, step);
+                CHECK(!path_exists(path[i]), "seed %d step %d: a deleted file is back", seed, step);
             } else if (what < 70) {
                 int64_t to = rnd(4) ? rnd((uint32_t)size[i] + 1) : rnd(FMAX);
                 CHECK(resize(path[i], (uint64_t)to) == VFS_OK, "seed %d step %d: resize", seed, step);
@@ -1156,7 +1233,7 @@ static void t_damaged_disk(void) {
     }
     uint8_t *image = malloc(disk_blocks * BS);
     memcpy(image, disk, disk_blocks * BS);
-    uint64_t full = ino(vfs_resolve("/b/d")->inode)->extents[0].start_block;
+    uint64_t full = ino(inode_of("/b/d"))->extents[0].start_block;
     uint64_t table = sb()->inode_table_block, end = table + 5;  /* data starts there: root, a, b, files */
     uint64_t mounted = 0;
     rng_state = 4711;
@@ -1264,6 +1341,7 @@ static const case_t cases[] = {
     { T(err_delete), NULL },
     { T(err_mkdir), NULL },
     { T(err_rename), NULL },
+    { T(err_move), NULL },
     { T(cut_write), NULL },
     { T(cut_append), NULL },
     { T(cut_shorten), NULL },
@@ -1291,6 +1369,8 @@ static const case_t cases[] = {
     { T(too_many_pieces), NULL },
     { T(move_dir), NULL },
     { T(attributes), NULL },
+    { T(memory), NULL },
+    { T(no_memory), NULL },
     { T(unmount), NULL },
     { T(read_only), NULL },
     { T(random_work), NULL },

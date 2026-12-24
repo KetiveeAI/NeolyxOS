@@ -1959,6 +1959,7 @@ static vfs_node_t *fat_vfs_finddir(vfs_node_t *dir, const char *name) {
     node->mount = dir->mount;
     node->parent = dir;
     node->ops = &fat_ops;
+    node->flags = VFS_NODE_TRANSIENT;                   /* the VFS frees it (vfs_node_put) */
     node->private_data = (void *)(uintptr_t)first;      /* first cluster */
     /* ".." of a top-level directory is stored as cluster 0 */
     if (node->type == VFS_DIRECTORY && first < 2 && fat->fat_type == FAT_TYPE_FAT32) {

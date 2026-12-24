@@ -89,15 +89,27 @@ typedef struct vfs_node {
     uint64_t accessed;              /* Access time */
     
     uint64_t inode;                 /* Inode number */
-    uint32_t ref_count;             /* Reference count */
-    uint32_t flags;                 /* Internal flags */
+    uint32_t ref_count;             /* Open files holding this node */
+    uint32_t flags;                 /* VFS_NODE_* */
     
     struct vfs_mount *mount;        /* Mount point this node belongs to */
-    struct vfs_node *parent;        /* Parent directory */
+    struct vfs_node *parent;        /* Parent directory; NULL for a node from
+                                     * vfs_resolve, whose parent is gone */
     struct vfs_operations *ops;     /* File operations */
     
     void *private_data;             /* Filesystem-specific data */
 } vfs_node_t;
+
+/*
+ * Node flags.
+ *
+ * VFS_NODE_TRANSIENT: the driver allocated this node for one lookup
+ * (finddir) with kzalloc, as FAT and NXFS do. The VFS frees it in
+ * vfs_node_put once no open file holds it (ref_count 0), calling the
+ * driver's release op first. Nodes without the flag (mount roots, ramfs
+ * nodes) belong to their driver and are never freed by the VFS.
+ */
+#define VFS_NODE_TRANSIENT  0x00000001u
 
 /* Directory entry for listing */
 typedef struct {
@@ -144,6 +156,11 @@ typedef struct vfs_operations {
      * Copy that state from @src, which was just written or resized, into
      * @dst, another node of the same file (same mount and inode). */
     void (*refresh)(vfs_node_t *dst, const vfs_node_t *src);
+
+    /* Optional. Free what a VFS_NODE_TRANSIENT node owns besides itself
+     * (NXFS: its inode copy). Called by vfs_node_put just before the VFS
+     * frees the node; the node must not be used afterwards. */
+    void (*release)(vfs_node_t *node);
 } vfs_operations_t;
 
 /* Volume information (statfs) */
@@ -315,7 +332,9 @@ int64_t vfs_seek(vfs_file_t *file, int64_t offset, int whence);
  * Get file information.
  * 
  * @param path Path to file
- * @param node Node structure to fill
+ * @param node Node structure to fill: a copy of the file's fields. Its
+ *             private_data and parent are NULL (the node they came from
+ *             is released), so use only the plain fields.
  * @return VFS_OK on success
  */
 int vfs_stat(const char *path, vfs_node_t *node);
@@ -374,11 +393,24 @@ int vfs_makedirs(const char *path, uint32_t perms);
 
 /**
  * Resolve a path to a VFS node.
- * 
+ *
+ * The caller owns the result and must give it back with vfs_node_put when
+ * done, on every path (FAT and NXFS make a new node per lookup; without
+ * the put each lookup loses it). vfs_open keeps the node for the open
+ * file and vfs_close gives it back. Nodes the walk passes through are
+ * released inside, so the result's parent is NULL.
+ *
  * @param path Full path
  * @return VFS node or NULL
  */
 vfs_node_t *vfs_resolve(const char *path);
+
+/**
+ * Give back a node from vfs_resolve. Frees it when the driver made it for
+ * the lookup (VFS_NODE_TRANSIENT) and no open file holds it; does nothing
+ * for NULL, mount roots and driver-owned nodes.
+ */
+void vfs_node_put(vfs_node_t *node);
 
 /**
  * Register a filesystem type.

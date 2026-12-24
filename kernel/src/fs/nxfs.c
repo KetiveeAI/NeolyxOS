@@ -835,6 +835,13 @@ static int nxfs_vfs_truncate(vfs_node_t *node, uint64_t new_size) {
     return rc;
 }
 
+/* A lookup node is going away: free its inode copy (not the mount root's). */
+static void nxfs_vfs_release(vfs_node_t *node) {
+    if (!node || !(node->flags & VFS_NODE_TRANSIENT)) return;
+    kfree(node->private_data);
+    node->private_data = NULL;
+}
+
 /* Another open node of the same file was written or resized. */
 static void nxfs_vfs_refresh(vfs_node_t *dst, const vfs_node_t *src) {
     if (!dst->private_data || !src->private_data || dst->private_data == src->private_data) return;
@@ -1130,6 +1137,7 @@ static vfs_node_t *nxfs_vfs_finddir(vfs_node_t *dir, const char *name) {
     node->mount = dir->mount;
     node->parent = dir;
     node->ops = &nxfs_ops;
+    node->flags = VFS_NODE_TRANSIENT;   /* freed by vfs_node_put, the inode by release */
     node->private_data = inode;
     nxfs_fill_node(node, inode);
     return node;
@@ -1255,6 +1263,31 @@ static int nxfs_vfs_stat(vfs_node_t *node) {
     return VFS_OK;
 }
 
+/* Is directory @dir the directory @n, or somewhere below it? 1, 0 or
+ * VFS_ERR_*. Follows the .. entries on the disk: a node from vfs_resolve does
+ * not know its parent. */
+static int nxfs_is_within(nxfs_mount_t *nxfs, uint64_t dir, uint64_t n) {
+    nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
+    uint8_t *buf = nxfs_buffer();
+    int rc = inode && buf ? 0 : VFS_ERR_NO_MEM;
+    
+    /* A damaged volume can have a loop; no path is longer than the inodes */
+    for (uint64_t steps = 0; rc == 0 && dir != nxfs->superblock.root_inode; steps++) {
+        if (dir == n) { rc = 1; break; }
+        rc = steps < nxfs->superblock.total_inodes ? nxfs_read_inode(nxfs, dir, inode) : VFS_ERR_IO;
+        uint64_t block = rc == VFS_OK ? nxfs_dir_block(inode, 0) : 0;
+        if (rc == VFS_OK) rc = block ? nxfs_load(nxfs, block, buf) : VFS_ERR_IO;
+        int pos = rc == VFS_OK ? nxfs_buf_find(buf, "..", 2, NULL) : -1;
+        if (rc == VFS_OK && pos < 0) rc = VFS_ERR_IO;
+        if (rc == VFS_OK) dir = ((nxfs_dirent_t *)(buf + pos))->inode;
+        else serial_puts("[NXFS] ERROR: cannot follow a folder's .. entries\n");
+    }
+    if (rc == 0 && dir == n) rc = 1;
+    kfree(buf);
+    kfree(inode);
+    return rc;
+}
+
 /* Point the .. of directory @n to its new parent */
 static int nxfs_set_parent(nxfs_mount_t *nxfs, uint64_t n, uint64_t parent) {
     nxfs_inode_t *inode = (nxfs_inode_t *)kmalloc(sizeof(nxfs_inode_t));
@@ -1304,11 +1337,10 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
     int is_dir = ((nxfs_dirent_t *)(buf + pos))->file_type == 2;
     
     /* A directory cannot go into itself: nothing would lead to it any more */
-    for (const vfs_node_t *p = new_parent; is_dir && p; p = p->parent) {
-        if (p->inode == n) {
-            kfree(buf);
-            return VFS_ERR_INVALID;
-        }
+    int inside = is_dir ? nxfs_is_within(nxfs, new_parent->inode, n) : 0;
+    if (inside) {
+        kfree(buf);
+        return inside > 0 ? VFS_ERR_INVALID : inside;
     }
     
     if (old_parent->inode == new_parent->inode) {
@@ -1322,18 +1354,31 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
     }
     
     rc = nxfs_dir_add(new_parent, new_name, n, is_dir, &uncertain);
+    int added = rc == VFS_OK || uncertain;
+    if (rc == VFS_OK) rc = nxfs_barrier(nxfs);
+    if (rc == VFS_OK && is_dir && old_parent->inode != new_parent->inode) {
+        rc = nxfs_set_parent(nxfs, n, new_parent->inode);
+    }
+    if (rc == VFS_OK) rc = nxfs_dir_find(old_parent, old_name, buf, &block, &pos, &prev);
     if (rc == VFS_OK) {
-        rc = nxfs_barrier(nxfs);
-        if (rc == VFS_OK && is_dir && old_parent->inode != new_parent->inode) {
-            rc = nxfs_set_parent(nxfs, n, new_parent->inode);
-        }
-        if (rc == VFS_OK) rc = nxfs_dir_find(old_parent, old_name, buf, &block, &pos, &prev);
-        if (rc == VFS_OK) {
+        nxfs_buf_remove(buf, pos, prev);
+        rc = nxfs_store(nxfs, block, buf);
+    }
+    if (rc != VFS_OK && added) {
+        /* Two names would share the file, and deleting one would free it under
+         * the other: take the new one back. First see that the old one is
+         * there: a write that failed may have reached the disk. */
+        int undo = nxfs_dir_find(old_parent, old_name, buf, &block, &pos, &prev);
+        if (undo == VFS_OK) undo = nxfs_dir_find(new_parent, new_name, buf, &block, &pos, &prev);
+        if (undo == VFS_OK) {
             nxfs_buf_remove(buf, pos, prev);
-            rc = nxfs_store(nxfs, block, buf);
+            undo = nxfs_store(nxfs, block, buf);
         }
-        /* Report two names rather than hide them */
-        if (rc != VFS_OK) serial_puts("[NXFS] ERROR: rename: the old name could not be removed; there are two\n");
+        if (undo == VFS_OK && is_dir && old_parent->inode != new_parent->inode) {
+            undo = nxfs_set_parent(nxfs, n, old_parent->inode);
+        }
+        if (undo == VFS_OK || undo == VFS_ERR_NOT_FOUND) serial_puts("[NXFS] ERROR: rename failed; the file has one name\n");
+        else serial_puts("[NXFS] ERROR: rename failed halfway; there can be two names\n");
     }
     kfree(buf);
     return rc;
@@ -1392,6 +1437,7 @@ static vfs_operations_t nxfs_ops = {
     .chmod = nxfs_vfs_chmod,
     .chown = nxfs_vfs_chown,
     .refresh = nxfs_vfs_refresh,
+    .release = nxfs_vfs_release,
 };
 
 /* ============ NXFS Mount/Unmount ============ */
@@ -1519,8 +1565,8 @@ int nxfs_unmount(vfs_mount_t *mount) {
     /* The volume goes away even when this fails; the error is logged and returned */
     int rc = nxfs_sync(mount);
     kfree(mount->private_data);
-    /* The root node stays allocated: nodes still open refer to it as their
-     * parent. Without private_data every call on them is refused. */
+    /* The root node stays allocated: an open handle may be the root itself.
+     * Without private_data every call on such a handle is refused. */
     mount->private_data = NULL;
     mount->root = NULL;
     return rc;
