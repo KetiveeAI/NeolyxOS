@@ -210,7 +210,7 @@ add up.
   not reproduced. Step 5 fixes it.
 - **Code that is compiled out does not fit:** the kernel terminal's package
   commands (`BOOT_MENU_TOOLS`, up to 28 KB) and the old kernel installer
-  (`INSTALLER_WRITES_TARGET`, 18.2 KB; removed in PR #152). Both run on the
+  (`INSTALLER_WRITES_TARGET`, 18.2 KB; open PR #152 removes it). Both run on the
   16 KB boot stack, and neither is in an image for users.
 
 Limits of these figures: they are sums, not measurements; recursion is
