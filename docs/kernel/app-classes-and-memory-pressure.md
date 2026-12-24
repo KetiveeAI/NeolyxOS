@@ -87,6 +87,23 @@ The kernel copies `min(size, 80)` bytes, so a newer, larger struct still works. 
 - **NxUI cache trimming.** The proposal had NxUI apps drop their glyph cache on WARN. The NXCanvas caches are fixed-size allocations made once at start. The user heap (`brk`) also keeps its pages mapped until exit. So trimming would free no physical memory today. It needs a heap that can return pages first, which fits K2. K2 part 1 added that, and NxUI now trims its heap on WARN: see `memory-policy.md`.
 - **K2 policy**: what the kernel does at CRITICAL, such as ending or pausing background apps. See `memory-policy.md`.
 
+## Known problem: turns cut short (ops #742)
+
+The FOREGROUND:BACKGROUND share is 4:1 per process only on average. When the
+desktop (every 16 ms) or the network thread (every 10 ms) wakes, the running
+app's turn ends at the next tick. The app goes to the end of its queue and loses
+the rest of its turn, but `sq_pick` has counted a full one. The two periods can
+lock onto the FOREGROUND, FOREGROUND, BACKGROUND order for seconds, and then the same class
+is cut short every time.
+
+Measured on 2026-12-24 (1 CPU, 1 GiB, KVM, one FOREGROUND and two BACKGROUND
+spinners, 54 rounds of 3 s): 2.7:1 to 7.8:1, and 9 rounds above classtest's
+limit of 6:1. Turns were handed out exactly 2:1; BACKGROUND turns lasted 2 or
+6 ms instead of 10 in the bad rounds. A model that drives the real
+`sched_queue.c` with both wake-ups gives 3.0:1 to 8.1:1, and exactly 4:1 when a
+cut-off app keeps the rest of its turn. The limit in classtest is right and
+stays; until the scheduler is fixed, classtest can fail at 1 CPU.
+
 ## Tests
 
 - **Host:**
