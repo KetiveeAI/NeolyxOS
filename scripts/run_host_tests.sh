@@ -106,6 +106,9 @@ run_test fat_powercut_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
 # Known NXFS bugs are listed in the test and do not fail it
 run_test nxfs_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -idirafter kernel/include \
     tests/host/nxfs_test.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
+# The same calls, names and System Integrity Protection doors on FAT32 and NXFS
+run_test fs_parity_test -- -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -idirafter kernel/include \
+    tests/host/fs_parity_test.c kernel/src/fs/fat.c kernel/src/fs/nxfs.c kernel/src/fs/vfs.c
 run_test log_path_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
     tests/host/log_path_test.c kernel/src/fs/fat.c kernel/src/fs/vfs.c
 run_test fat_truncate_test -- -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -idirafter kernel/include \
@@ -212,6 +215,17 @@ run_test app_remove_test -- -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -
     desktop/lib/nxpolicy.c kernel/src/fs/fat.c kernel/src/fs/vfs.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c \
     sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c \
     lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c
+# The three above on NXFS, where an installed system keeps its apps
+NXFS_CUT="-std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -DPOWERCUT_NXFS -idirafter kernel/include -Idesktop/include
+    -Isdk/nxpkg -Ilib/nxcrypto/include kernel/src/fs/nxfs.c kernel/src/fs/vfs.c sdk/nxpkg/nxpkg.c sdk/nxpkg/nxmanifest.c
+    sdk/nxpkg/nxapp.c sdk/nxpkg/nxinstall.c sdk/nxpkg/nxsign.c lib/nxcrypto/src/ed25519.c lib/nxcrypto/src/fe25519.c
+    lib/nxcrypto/src/sha256.c lib/nxcrypto/src/sha512.c lib/nxcrypto/src/util.c"
+# shellcheck disable=SC2086
+run_test store_powercut_nxfs_test -- $NXFS_CUT tests/host/store_powercut_test.c sdk/nxpkg/nxstore.c sdk/nxpkg/nxcatalogue.c
+# shellcheck disable=SC2086
+run_test install_powercut_nxfs_test -- $NXFS_CUT tests/host/install_powercut_test.c
+# shellcheck disable=SC2086
+run_test app_remove_nxfs_test -- $NXFS_CUT tests/host/app_remove_test.c desktop/shell/app_remove.c desktop/lib/nxpolicy.c
 run_test nxconfig_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include \
     tests/host/nxconfig_test.c desktop/lib/nxconfig.c
 run_test nxaccount_test -- -std=c11 -O1 -Wall -Wextra -Idesktop/include -Ilib/nxcrypto/include \
@@ -332,15 +346,22 @@ if command -v valgrind > /dev/null 2>&1; then
 else
     echo "  SKIP  nxcrypto_ct_test (valgrind not installed)"
 fi
+# run_script <name>: runs tests/host/<name>.sh; its log goes to $OUT/<name>.log.
+run_script() {
+    local name="$1" log="$OUT/$1.log"
+    if "tests/host/$name.sh" > "$log" 2>&1; then
+        echo "  PASS  $name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  FAIL  $name (see $log)"
+        tail -15 "$log" | sed 's/^/        /'
+        FAILED=$((FAILED + 1)); FAILED_NAMES+=("$name")
+    fi
+}
 # The store tool: builds, signs and checks a small store with throwaway keys
-if tests/host/nxstore_tool_test.sh > "$OUT/nxstore_tool_test.log" 2>&1; then
-    echo "  PASS  nxstore_tool_test"
-    PASSED=$((PASSED + 1))
-else
-    echo "  FAIL  nxstore_tool_test (see $OUT/nxstore_tool_test.log)"
-    tail -15 "$OUT/nxstore_tool_test.log" | sed 's/^/        /'
-    FAILED=$((FAILED + 1)); FAILED_NAMES+=(nxstore_tool_test)
-fi
+run_script nxstore_tool_test
+# The NXFS image tool: round trips, partitions, and damage "check" must see
+run_script nxfs_tool_test
 # nxlibc: printf, scanf, strtod, math, malloc, stdio, time and ABI checks
 run_suite nxlibc_tests -C sdk/libc check-host
 

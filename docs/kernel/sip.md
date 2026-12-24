@@ -6,8 +6,17 @@ Code: `kernel/src/fs/sip.c`, `kernel/include/fs/sip.h`. Host test:
 SIP decides, by path, whether a userspace process may change a file. The
 VFS asks it before create, mkdir, write, truncate, delete and rename
 (`kernel/src/fs/vfs.c`). Paths are normalized first (repeated slashes, `.`
-and `..` resolved; matching ignores case because the boot volume is FAT), so
+and `..` resolved; matching ignores case because FAT does), so
 `/Users/../System` and `/system` cannot slip past a `/System` rule.
+
+A file must have no other spelling that SIP does not know. Until 2026-12-24 the
+FAT driver also found files by their hidden short (8.3) name: an ordinary
+program could create, change, delete and move things in `/Applications` through
+`/APPLIC~1`. The driver now finds a file by its real name only, and the VFS
+refuses names with control characters on every file system. NXFS tells `Case.txt` and
+`case.TXT` apart; there SIP protects both spellings, never fewer.
+`tests/host/fs_parity_test.c` tries every rule under many spellings on both file
+systems.
 
 ## Who is asking
 
