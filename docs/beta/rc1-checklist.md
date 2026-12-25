@@ -51,7 +51,7 @@ decision), **Unknown** (not verified).
 | 29 | NeolyxOS installs to an empty disk and starts from it | Met in QEMU on 12c6829 | #152, #153, #157. Run D: `scripts/qemu_install_test.py` passed: installs, starts from the new disk alone, on another port and beside the install disk; a power cut during the installation leaves a disk that does not start. Not tried on real hardware | S9 |
 | 30 | The regression passes with NXFS as the system disk | **Open** | An installed system runs from NXFS, the ready-made image from FAT. The regression ran on FAT only. `scripts/qemu_install_test.py` starts, signs in and saves a file on NXFS | S9, S10 |
 | 31 | A power cut on an NXFS system disk damages no file | **Open** | The driver has host tests that cut the power at every write (`tests/host/nxfs_test.c`, #144, #150). The tests on a running system, like those of items 9 and 15, are not done on NXFS. `qemu_install_test.py` cuts the power only during the installation | S9 |
-| 32 | The desktop comes back after a crash, locked | Met in QEMU on bf9427c | #149, #155, #156, #159. Run C: `scripts/qemu_desktop_crash_test.py` passed. A hang is not noticed yet | S9 |
+| 32 | The desktop comes back after a crash, locked | Met in QEMU on bf9427c | #149, #155, #156, #159. Run C: `scripts/qemu_desktop_crash_test.py` passed. A hang is only logged | S9 |
 
 ## 2. Owner decisions still open
 

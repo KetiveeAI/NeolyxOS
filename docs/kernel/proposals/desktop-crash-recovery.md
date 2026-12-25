@@ -1,9 +1,9 @@
 # Proposal: getting the desktop back after it crashes or hangs
 
 Status: **approved by the project owner on 2026-12-24, all nine decisions as
-recommended. Steps 1 to 5 are implemented: the desktop is started again,
+recommended. Steps 1 to 6 are implemented: the desktop is started again,
 locked, at most 3 times in 5 minutes; then the stop screen offers R and Rescue.
-The log lines for hangs (step 6) and the clean-up (step 7) are not.** Each step
+A hang is only logged. The clean-up (step 7) is not done.** Each step
 in "Steps" is its own pull request. A throwaway prototype
 was built to test the approach and is not in the repository; "What the
 prototype showed" lists its results.
@@ -200,7 +200,11 @@ slower computer or with a much larger app it can pass 10 seconds.
 | D. End it automatically after a time limit | Would end slow but healthy desktops. Not before long work has moved out of the main loop. |
 
 The kernel cannot interrupt itself, so none of these help if the desktop hangs
-inside a kernel call.
+inside a kernel call. A long call that does return is logged afterwards.
+
+The log cannot tell an endless loop from slow work until the second line comes.
+CPU time does not help: in a test an install on a very slow disk used as much of
+it as an endless loop, because the kernel waits for the disk by polling.
 
 The spin loops in `main.c` and `desktop_shell.c` should become a plain exit, so that a
 desktop that cannot start is treated as a crash.

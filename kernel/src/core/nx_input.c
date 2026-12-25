@@ -10,7 +10,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "core/desktop_supervisor.h"
 #include "core/nx_display.h"
+#include "core/process.h"
 #include "core/syscall.h"
 
 extern void serial_puts(const char *s);
@@ -33,6 +35,7 @@ extern int mouse_get_event(int16_t *dx, int16_t *dy, int8_t *dz, uint8_t *button
 int64_t sys_input_poll_impl(uint64_t events_ptr, uint64_t max_events, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
     if (nx_display_require_system(SYS_INPUT_POLL) != 0) return -EPERM;
+    desktop_supervisor_input_asked(process_current());
 
     if (max_events == 0) return 0;
 

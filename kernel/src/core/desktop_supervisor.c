@@ -16,6 +16,7 @@
 #include "core/nx_cursor.h"
 #include "core/process.h"
 #include "core/restart_limit.h"
+#include "drivers/pit.h"
 #include "drivers/virtio_gpu.h"
 #include "fs/sip.h"
 #include "fs/vfs.h"
@@ -23,7 +24,6 @@
 #include "video/bootlog.h"
 
 extern void serial_puts(const char *s);
-extern uint64_t pit_get_ticks(void);        /* milliseconds */
 extern int keyboard_get_event(uint8_t *scancode, uint8_t *ascii, uint8_t *pressed);
 extern int mouse_get_event(int16_t *dx, int16_t *dy, int8_t *dz, uint8_t *buttons);
 extern uint64_t g_framebuffer_addr;
@@ -35,7 +35,8 @@ extern uint32_t g_framebuffer_width, g_framebuffer_height, g_framebuffer_pitch;
 #define KEYS_QUIET_MS   1000u   /* no key for this long: typing has stopped */
 #define KEYS_IGNORE_MS  3000u   /* but keys count again after this, whatever comes */
 #define POLL_MS         20u
-#define IDLE_MS         60000u  /* woken when the desktop ends */
+#define LOOK_MS         1000u   /* how often to look for a hang; woken when the desktop ends */
+#define HANG_MS         10000u  /* it asks for input every 16 ms when all is well */
 #define SCAN_R          0x13u
 #define SCAN_S          0x1Fu
 #define EXIT_ENDED      143     /* like the terminate request: 128 + 15 */
@@ -55,6 +56,8 @@ static volatile int g_down;
 static int g_exit_code;
 static uint64_t g_down_at;
 static restart_limit_t g_restarts;
+static uint64_t g_asked_at;             /* last input.poll, or the start (clock_ms) */
+static int g_hang_logged;
 
 static void put_dec(uint64_t v) {
     char buf[21];
@@ -70,6 +73,53 @@ static void log_num(const char *before, uint64_t v, const char *after) {
     put_dec(v);
     serial_puts(after);
     serial_puts("\n");
+}
+
+/*
+ * Milliseconds from the CPU's cycle counter. The timer tick is no use for
+ * measuring a hang: system calls run with interrupts off, so it falls behind
+ * during a long disk write, by many seconds, and catches up later. Without a
+ * calibrated counter it is all there is.
+ */
+static uint64_t clock_ms(void) {
+    uint64_t per_ms = pit_tsc_per_ms();
+    if (per_ms == 0) return pit_get_ticks();
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return (((uint64_t)hi << 32) | lo) / per_ms;
+}
+
+/* How long the desktop has not asked for input */
+static uint64_t gap_ms(void) {
+    uint64_t now = clock_ms();
+    return now > g_asked_at ? now - g_asked_at : 0;
+}
+
+/* The desktop is @desktop from now on; it has not run yet */
+static void watch(const process_t *desktop) {
+    g_desktop = desktop;
+    g_asked_at = clock_ms();
+    g_hang_logged = 0;
+}
+
+void desktop_supervisor_input_asked(const process_t *proc) {
+    if (!proc || proc != g_desktop) return;
+    uint64_t gap = gap_ms();
+    /* Also when look_for_hang() had no chance to run: a kernel call is never
+     * interrupted, so a long one is only known afterwards */
+    if (gap >= HANG_MS) log_num("the desktop asks for input again after ", gap, " ms");
+    g_asked_at = clock_ms();
+    g_hang_logged = 0;
+}
+
+/* Only a line in the log. It may be slow and not hung, for example while it
+ * installs a large app, so nothing is ended. */
+static void look_for_hang(void) {
+    if (!g_desktop || g_hang_logged) return;
+    uint64_t gap = gap_ms();
+    if (gap < HANG_MS) return;
+    g_hang_logged = 1;
+    log_num("WARNING: the desktop has not asked for input for ", gap, " ms");
 }
 
 void desktop_supervisor_process_ended(const process_t *proc, int exit_code) {
@@ -239,7 +289,7 @@ static int start_desktop(void) {
         return -1;
     }
     /* It has not run yet: this thread has not slept since */
-    g_desktop = process_get((uint32_t)pid);
+    watch(process_get((uint32_t)pid));
     log_num("the desktop is started again, PID ", (uint64_t)pid, "");
     return 0;
 }
@@ -280,7 +330,10 @@ static void too_many_restarts(void) {
 static void desktopd(void *arg) {
     (void)arg;
     for (;;) {
-        while (!g_down) process_sleep(IDLE_MS);
+        while (!g_down) {
+            look_for_hang();
+            process_sleep(LOOK_MS);
+        }
         g_down = 0;
 
         log_num("the desktop ended with code ", (uint64_t)(uint32_t)g_exit_code, "");
@@ -317,7 +370,7 @@ int desktop_supervisor_start(uint32_t pid) {
         return -1;
     }
     g_thread = process_get((uint32_t)tid);
-    g_desktop = desktop;
+    watch(desktop);
     log_num("watching the desktop, PID ", pid, "");
     return 0;
 }

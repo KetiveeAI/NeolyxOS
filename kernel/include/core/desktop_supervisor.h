@@ -12,7 +12,10 @@
  * offered when Rescue itself keeps stopping, when an app could not be ended,
  * and when the image has changed or the start fails.
  *
- * Plan: docs/kernel/proposals/desktop-crash-recovery.md (steps 3 to 5).
+ * A desktop that runs but asks for no input for 10 seconds gets a line in the
+ * log, and another when it asks again. It is never ended for that.
+ *
+ * Plan: docs/kernel/proposals/desktop-crash-recovery.md (steps 3 to 6).
  *
  * No GUI: the text is drawn by the boot log's own text screen.
  *
@@ -39,5 +42,9 @@ int desktop_supervisor_start(uint32_t pid);
  * caller is in the middle of ending the process.
  */
 void desktop_supervisor_process_ended(const struct process *proc, int exit_code);
+
+/* A system process calls input.poll (nx_input.c). Does nothing unless it is
+ * the desktop. */
+void desktop_supervisor_input_asked(const struct process *proc);
 
 #endif /* NEOLYX_DESKTOP_SUPERVISOR_H */
