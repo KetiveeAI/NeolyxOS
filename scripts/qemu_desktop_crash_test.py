@@ -2,7 +2,7 @@
 """NeolyxOS - what happens when the desktop crashes.
 
 Ends the desktop on purpose, in several ways, and checks what the kernel does
-(docs/kernel/proposals/desktop-crash-recovery.md, steps 3 and 4):
+(docs/kernel/proposals/desktop-crash-recovery.md, steps 3 to 5):
 
   lock     signed in, a crash with unsaved text in Notes: the old picture is
            gone at once, the desktop comes back locked, keys typed meanwhile
@@ -14,7 +14,11 @@ Ends the desktop on purpose, in several ways, and checks what the kernel does
   exit     the desktop exits by itself
   install  a crash in the middle of an app update: afterwards the app is whole
   rescue   a crash in Rescue, started with the browser from the boot menu:
-           Rescue comes back, still protected, and does not open it again
+           Rescue comes back, still protected, and does not open it again;
+           the 4th crash gives the text screen with R only
+  stop     S on the text screen opens Rescue without a restart: a program that
+           could use personal files before cannot any more, also after a crash
+           of that Rescue
   image    the copy of the desktop in memory was changed: it is not started
 
 Needs an image with a desktop that has the crash keys:
@@ -46,6 +50,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
+import qemu_boot_menu_test as m         # noqa: E402
 import qemu_browser_app_test as b       # noqa: E402
 import qemu_install_powercut_test as q  # noqa: E402
 
@@ -369,6 +374,73 @@ def rescue(vm, out, check):
     check(b"[PERSONAL]" not in log[log.find(UP):], "it does not open the browser again")
     check(SIGN_IN not in log, "it is still Rescue")
     picture(vm, os.path.join(out, "rescue-back.ppm"))
+    for n in (3, 4):
+        vm.key("f9", 0)
+        check(times(vm, q.READY, n, 15), "crash %d: Rescue comes back" % (n - 1))
+        time.sleep(1)
+    vm.key("f9", 0)
+    check(vm.wait(b"[DESKTOPD] waiting for R", 15), "4th crash: the text screen")
+    check(b"waiting for R or S" not in vm.text(), "Rescue is not offered again")
+    s_does_nothing(vm, check)
+    check(is_text_screen(picture(vm, os.path.join(out, "rescue-stop.ppm"))), "the text is shown")
+    r_restarts(vm, check)
+
+
+def s_does_nothing(vm, check):
+    starts = vm.text().count(UP)
+    vm.key("s", 1)
+    check(b"S pressed" not in vm.text() and vm.text().count(UP) == starts, "S does nothing")
+
+
+def personal(log):
+    """What /apps/personaltest said in this part of the log"""
+    return dict(l[len("[PERSONAL] "):].strip().split(": ") for l in log.decode("latin1").splitlines()
+                if l.startswith("[PERSONAL] ") and ": " in l)
+
+
+def stop_to_rescue(vm, out, check):
+    check(b.drawer_start(vm, "/apps/personaltest") and vm.wait(b"[PERSONAL] done", 15), "a program runs")
+    said = personal(vm.text())
+    check(said.get("read a file") == "yes" and said.get("list /Users") == "yes", "it can use personal files")
+    for n in (2, 3, 4):
+        vm.key("f9", 0)
+        check(times(vm, q.READY, n, 15), "crash %d: the desktop is back" % (n - 1))
+        time.sleep(1)
+    vm.key("f9", 0)
+    vm.key("s", 0)                          # still typing
+    check(vm.wait(b"[DESKTOPD] waiting for R or S", 15), "4th crash: the text screen with R and S")
+    check(b"S pressed" not in vm.text(), "an S typed before does not count")
+    check(is_text_screen(picture(vm, os.path.join(out, "stop-screen.ppm"))), "the text is shown")
+    files = m.names(vm.image, m.NOTES)
+
+    vm.key("s", 0)
+    check(vm.wait(b"[RESCUE] NeolyxOS Rescue", 15) and times(vm, q.READY, 5, 15), "S opens Rescue")
+    log = vm.text()
+    log = log[log.find(b"[DESKTOPD] S pressed"):]
+    check(b"NeolyxOS detected" not in log, "without a restart")
+    check(0 <= log.find(b"personal files are hidden from programs") < log.find(UP), "personal files were hidden first")
+    check(times(vm, b"[RESCUE] network connection is up", 1, 60), "it has a network connection")
+    time.sleep(1)
+    check(not is_text_screen(picture(vm, os.path.join(out, "stop-rescue.ppm"))), "the Rescue screen is drawn")
+    for k in ("meta_l", "meta_l-spc", "ctrl-shift-esc", "alt-tab"):
+        vm.key(k, 0.4)
+    spawned = vm.text().count(b"[PROC] Spawned 'personaltest'")
+    check(spawned == 1, "keys open no other program")
+    for turn in (1, 2):                     # the 2nd time after a crash of this Rescue
+        vm.key("ret", 0)                    # the chosen item is the browser
+        check(times(vm, b"[PERSONAL] done", 1 + turn, 20), "a program runs in the browser's place")
+        said = personal(vm.text()[vm.text().rfind(b"[RESCUE] starting the browser"):])
+        q.log("in Rescue: " + str(said))
+        check(said.pop("use the temporary folder", "") == "yes", "it can use the temporary folder")
+        check(len(said) == 10 and set(said.values()) == {"no"}, "it gets at no personal file any more")
+        if turn == 1:
+            time.sleep(1)
+            vm.key("f9", 0)
+            check(times(vm, b"[RESCUE] NeolyxOS Rescue", 2, 15) and times(vm, q.READY, 6, 15), "Rescue comes back after a crash")
+            check(times(vm, b"[RESCUE] network connection is up", 2, 60), "with a network connection")
+            time.sleep(1)
+    vm.kill()
+    check(m.names(vm.image, m.NOTES) == files, "no personal file was added, moved or deleted")
 
 
 def image(vm, out, check):
@@ -386,11 +458,13 @@ def image(vm, out, check):
     log = vm.text()
     check(b"desktop image in memory has changed" in log and UP not in log, "a changed image is not started")
     check(is_text_screen(picture(vm, os.path.join(out, "image-stop.ppm"))), "the text is shown")
+    s_does_nothing(vm, check)               # Rescue would be the same image
     r_restarts(vm, check)
 
 
 TESTS = (("lock", lock, ()), ("virtio", virtio, VIRTIO), ("busy", busy, ()), ("exit", leaves, ()),
-         ("install", install, ()), ("rescue", rescue, ()), ("image", image, ()))
+         ("install", install, ()), ("rescue", rescue, ()), ("stop", stop_to_rescue, ()),
+         ("image", image, ()))
 
 
 def disk_for(name, a, work):
@@ -399,6 +473,10 @@ def disk_for(name, a, work):
         return q.make_image(a.image, work)
     if name == "rescue":
         return b.make_image(a.image, work, "disk.img", "/apps/personaltest")
+    if name == "stop":
+        disk = b.make_image(a.image, work, "disk.img", "/apps/personaltest")
+        m.personal_files(disk, work)
+        return disk
     disk = os.path.join(work, "disk.img")
     if name == "lock":                      # the account, with the system under test
         shutil.copy(a.account_image, disk)
@@ -449,7 +527,7 @@ def main():
             wait_for_other_vms()
             vm = q.Vm(disk, os.path.join(out, name + ".log"), work, extra)
             vm.work = work
-            if name != "rescue":            # that one stops at the boot menu first
+            if name != "rescue":            # that one goes to the boot menu first
                 check(vm.wait(q.READY, 60), "the desktop is up")
                 check(vm.wait(b"[DESKTOPD] watching the desktop", 1), "it is watched")
                 time.sleep(1.5)

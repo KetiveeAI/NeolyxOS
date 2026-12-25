@@ -17,6 +17,7 @@
 #include "core/process.h"
 #include "core/restart_limit.h"
 #include "drivers/virtio_gpu.h"
+#include "fs/sip.h"
 #include "fs/vfs.h"
 #include "mm/pmm.h"
 #include "video/bootlog.h"
@@ -36,11 +37,15 @@ extern uint32_t g_framebuffer_width, g_framebuffer_height, g_framebuffer_pitch;
 #define POLL_MS         20u
 #define IDLE_MS         60000u  /* woken when the desktop ends */
 #define SCAN_R          0x13u
+#define SCAN_S          0x1Fu
 #define EXIT_ENDED      143     /* like the terminate request: 128 + 15 */
 
 /* At most 78 characters: the text screen has 79 columns at 640 pixels */
 #define TEXT_CLOSING    "The desktop stopped and is starting again. Apps are closing."
 #define TEXT_KEEPS      "The desktop keeps stopping. Press R to restart the computer."
+#define TEXT_KEEPS_S    "The desktop keeps stopping. Press R to restart, or S for NeolyxOS Rescue."
+#define TEXT_RESCUE_KEEPS "NeolyxOS Rescue keeps stopping. Press R to restart the computer."
+#define TEXT_RESCUE     "NeolyxOS Rescue is starting."
 #define TEXT_CANNOT     "The desktop cannot start again. Press R to restart the computer."
 #define TEXT_NOT_SAVED  "Some files could not be saved. Press R again to restart anyway."
 
@@ -146,9 +151,9 @@ static void close_apps(void) {
     if (failed) log_num("ERROR: apps that could not be ended: ", failed, "");
 }
 
-/* Take all waiting input. Returns how many keys were pressed; *r is set to 1
- * when R was one of them. */
-static uint32_t take_input(int *r) {
+/* Take all waiting input. Returns how many keys were pressed; *choice becomes
+ * the first R, or S when @rescue is set, unless it already has a value. */
+static uint32_t take_input(uint8_t *choice, int rescue) {
     uint8_t scancode, ascii, pressed, buttons;
     int16_t dx, dy;
     int8_t dz;
@@ -156,7 +161,7 @@ static uint32_t take_input(int *r) {
     while (keyboard_get_event(&scancode, &ascii, &pressed) == 0) {
         if (!pressed) continue;
         keys++;
-        if (scancode == SCAN_R && r) *r = 1;
+        if (choice && !*choice && (scancode == SCAN_R || (rescue && scancode == SCAN_S))) *choice = scancode;
     }
     while (mouse_get_event(&dx, &dy, &dz, &buttons) == 0) { }
     return keys;
@@ -169,7 +174,7 @@ static void ignore_typing(void) {
     uint64_t start = pit_get_ticks(), last = start;
     uint32_t dropped = 0;
     for (;;) {
-        uint32_t n = take_input(NULL);
+        uint32_t n = take_input(NULL, 0);
         uint64_t now = pit_get_ticks();
         if (n) { dropped += n; last = now; }
         if (now - last >= KEYS_QUIET_MS || now - start >= KEYS_IGNORE_MS) break;
@@ -178,28 +183,33 @@ static void ignore_typing(void) {
     log_num("keys ignored: ", dropped, "");
 }
 
-static void wait_for_r(void) {
+/* Returns SCAN_R, or SCAN_S when @rescue is set */
+static uint8_t wait_for_choice(int rescue) {
     for (;;) {
-        int r = 0;
-        (void)take_input(&r);
-        if (r) return;
+        uint8_t choice = 0;
+        (void)take_input(&choice, rescue);
+        if (choice) return choice;
         process_sleep(POLL_MS);
     }
 }
 
-/* Never returns: only R leaves this screen, and never by itself */
-static void stop_screen(const char *text) {
+/* Only a key leaves this screen, never time: R restarts the computer and does
+ * not return. Returns when S was pressed, which counts only with @rescue. */
+static void stop_screen(const char *text, int rescue) {
     show_text(text);
     ignore_typing();
-    serial_puts(TAG "waiting for R\n");
-    wait_for_r();
+    serial_puts(rescue ? TAG "waiting for R or S\n" : TAG "waiting for R\n");
+    if (wait_for_choice(rescue) == SCAN_S) {
+        serial_puts(TAG "S pressed: NeolyxOS Rescue\n");
+        return;
+    }
 
     serial_puts(TAG "R pressed: saving files\n");
     if (vfs_sync_all(NULL) != VFS_OK) {
         serial_puts(TAG "ERROR: not everything could be saved; asking again\n");
         show_text(TEXT_NOT_SAVED);
         ignore_typing();
-        wait_for_r();
+        (void)wait_for_choice(0);
     }
     serial_puts(TAG "restarting the computer\n");
     acpi_power_reset();     /* does not return */
@@ -234,6 +244,39 @@ static int start_desktop(void) {
     return 0;
 }
 
+/*
+ * From here until the computer restarts this is NeolyxOS Rescue, as if chosen
+ * with F2 at start-up: programs cannot get at personal files, and there is no
+ * way back to the normal desktop. Only while no app runs.
+ * Returns 0, or -1 (logged) when the files are not hidden; do not start then.
+ */
+static int enter_rescue(void) {
+    boot_desktop_set_start(BOOT_DESKTOP_RESCUE);
+    sip_set_rescue();
+    if (sip_init() != 0 || sip_is_enabled() != SIP_ENABLED ||
+        !(sip_get_protection("/Users") & SIP_PROT_SECRET) ||
+        !(sip_get_protection("/home") & SIP_PROT_SECRET)) {
+        serial_puts(TAG "ERROR: personal files are not hidden, Rescue is not started\n");
+        return -1;
+    }
+    return 0;
+}
+
+/* The limit is reached. Returns when Rescue is to be started. */
+static void too_many_restarts(void) {
+    serial_puts(TAG "too many restarts in 5 minutes\n");
+    if (boot_desktop_start_arg()) {
+        stop_screen(TEXT_RESCUE_KEEPS, 0);
+    } else if (count_apps() > 0) {      /* one could not be ended: it may hold personal files */
+        stop_screen(TEXT_KEEPS, 0);
+    } else {
+        stop_screen(TEXT_KEEPS_S, 1);
+    }
+    if (enter_rescue() != 0) stop_screen(TEXT_CANNOT, 0);
+    restart_limit_reset(&g_restarts);   /* Rescue gets its own 3 restarts */
+    show_text(TEXT_RESCUE);
+}
+
 static void desktopd(void *arg) {
     (void)arg;
     for (;;) {
@@ -253,11 +296,12 @@ static void desktopd(void *arg) {
 
         uint32_t n = restart_limit_allow(&g_restarts, pit_get_ticks());
         if (n == 0) {
-            serial_puts(TAG "too many restarts in 5 minutes\n");
-            stop_screen(TEXT_KEEPS);
+            too_many_restarts();
+        } else {
+            log_num("restart in the last 5 minutes: number ", n, " of 3");
         }
-        log_num("restart in the last 5 minutes: number ", n, " of 3");
-        if (start_desktop() != 0) stop_screen(TEXT_CANNOT);
+        /* No Rescue here: it would be started from the same image */
+        if (start_desktop() != 0) stop_screen(TEXT_CANNOT, 0);
     }
 }
 

@@ -1,9 +1,10 @@
 # Proposal: getting the desktop back after it crashes or hangs
 
 Status: **approved by the project owner on 2026-12-24, all nine decisions as
-recommended. Steps 1 to 4 are implemented: the desktop is started again,
-locked, at most 3 times in 5 minutes. Rescue on the stop screen (step 5) and
-the log lines for hangs (step 6) are not.** Each step in "Steps" is its own pull request. A throwaway prototype
+recommended. Steps 1 to 5 are implemented: the desktop is started again,
+locked, at most 3 times in 5 minutes; then the stop screen offers R and Rescue.
+The log lines for hangs (step 6) and the clean-up (step 7) are not.** Each step
+in "Steps" is its own pull request. A throwaway prototype
 was built to test the approach and is not in the repository; "What the
 prototype showed" lists its results.
 Weak point 4 in `docs/security/weak-points-2026-11-30.md`, ops #184.
@@ -159,18 +160,22 @@ lost". Never say "your session is restored".
 
 ## When it keeps crashing
 
-Three restarts are allowed in five minutes. At the fourth crash, or if the
-image has changed or the start fails, this stays on the screen:
+Three restarts are allowed in five minutes. At the fourth crash this stays on
+the screen:
 
-> The desktop keeps stopping. Press R to restart the computer, or S for
-> NeolyxOS Rescue.
+> The desktop keeps stopping. Press R to restart, or S for NeolyxOS Rescue.
 
 - It is drawn with the kernel's existing text screen: no window, no pointer,
   no log lines or file names, because the person may not be signed in.
 - **R** writes the disks out and restarts. The computer never restarts by
   itself, which is the present policy (`reboot_guard.c`).
-- **S** opens Rescue without a restart. If it is Rescue that keeps crashing, only R
-  is offered. After a crash, Rescue does not reopen the browser by itself.
+- **S** opens Rescue without a restart. The rule that hides personal files is
+  set and checked first, and there is no way back to the normal desktop without
+  a restart. Rescue gets its own three restarts. After a crash, Rescue does not
+  reopen the browser by itself.
+- **Only R is offered** when it is Rescue that keeps crashing; when an app could
+  not be ended, because it may hold personal files; and when the image has
+  changed or the start fails, because Rescue is started from the same image.
 - Somebody may be typing when the desktop crashes, and an "r" in a document
   must not restart the computer. So keys only count once no key was pressed
   for 1 second, or 3 seconds after the text appeared.

@@ -7,10 +7,12 @@
  * and starts the desktop again from the image the boot loader left in memory.
  * It comes up as after switching the computer on: with the sign-in screen.
  *
- * After 3 restarts in 5 minutes, or when that image has changed or the start
- * fails, one line of text stays instead: press R to restart the computer.
+ * After 3 restarts in 5 minutes one line of text stays instead: press R to
+ * restart the computer, or S for NeolyxOS Rescue without a restart. Only R is
+ * offered when Rescue itself keeps stopping, when an app could not be ended,
+ * and when the image has changed or the start fails.
  *
- * Plan: docs/kernel/proposals/desktop-crash-recovery.md (steps 3 and 4).
+ * Plan: docs/kernel/proposals/desktop-crash-recovery.md (steps 3 to 5).
  *
  * No GUI: the text is drawn by the boot log's own text screen.
  *
