@@ -232,6 +232,21 @@ void nx_pty_release(nx_file_t *f) {
     if (!t->master_open && !t->slave_open) free_pty(t);
 }
 
+/* ============ Foreground job at spawn (NX_SPAWN_FG) ============ */
+
+int nx_pty_fg_check(const nx_file_t *f) {
+    if (!is_pty(f)) return -ENOTTY;
+    /* After a hang-up nothing could end the new job any more */
+    return ((const nx_pty_t *)f->obj)->master_open ? 0 : -EIO;
+}
+
+/* The job is the new child's, so the rule of pty.set_fg (own or a child's
+ * job, through an fd the caller holds) is met by construction. */
+void nx_pty_fg_set(nx_file_t *f, uint32_t job) {
+    if (nx_pty_fg_check(f) != 0) return;
+    ((nx_pty_t *)f->obj)->fg_job = job;
+}
+
 /* ============ Syscalls ============ */
 
 /* int pty_open(int32_t fds[2], uint32_t flags) */

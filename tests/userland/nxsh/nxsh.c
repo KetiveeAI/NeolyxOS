@@ -53,10 +53,13 @@
 #define ENOSYS_V       38
 #define EINTR_V        4
 #define EAGAIN_V       11
+#define EPERM_V        1
+#define EINVAL_V       22
 
 #define ST_NOT_FOUND   127
 #define ST_CANNOT_RUN  126
 #define ST_SYNTAX      2
+#define ST_INTERRUPT   130
 
 /* ============ State ============ */
 
@@ -67,6 +70,7 @@ static char *g_envp[ENV_MAX + 1];      /* rebuilt before each spawn */
 static int   g_status = 0;             /* $? */
 static char  g_status_str[8] = "0";
 static int   g_have_spawn_ex = -1;     /* -1 unknown, 0 no, 1 yes */
+static int   g_have_spawn_fg = 1;      /* cleared when the kernel refuses NXSH_SPAWN_FG */
 static int   g_warned_no_tty = 0;
 static int   g_std_open[3];            /* fds 0-2 are open in this process */
 static int   g_on_pty = 0;             /* fd 0 is a PTY slave */
@@ -481,7 +485,15 @@ static void report_status(const char *name, int st, int err) {
     }
 }
 
-static int spawn_stage(stage_t *s, char **argv, uint32_t flags, uint32_t job) {
+/*
+ * Start one program of a pipeline; job 0 starts a new job. On a terminal the
+ * new job is its foreground job before the program runs, so Ctrl-C always ends
+ * it. A program that joins a job leaves the foreground alone: a nested shell
+ * in that job may have handed it to its own program by now.
+ * @return PID or a negative errno
+ */
+static int spawn_stage(stage_t *s, char **argv, uint32_t job) {
+    uint32_t flags = NXSH_SPAWN_WAITABLE | (job ? 0 : NXSH_SPAWN_NEW_JOB);
     nxsh_spawn_fd_t map[3];
     uint32_t n = 0;
     int fds[3] = { s->in, s->out, s->err };
@@ -505,7 +517,55 @@ static int spawn_stage(stage_t *s, char **argv, uint32_t flags, uint32_t job) {
     a.fd_count = n;
     a.job = job;
     a.cwd = 0;
-    return (int)nxsh_spawn_ex(&a);
+    a.pty_fd = 0;
+    int front = g_on_pty && !job;
+    if (front && g_have_spawn_fg) {
+        a.flags = flags | NXSH_SPAWN_FG;
+        long rc = nxsh_spawn_ex(&a);
+        if (rc != -EINVAL_V) return (int)rc;
+        a.flags = flags;                     /* a kernel without the flag */
+    }
+    long pid = nxsh_spawn_ex(&a);
+    if (pid > 0 && front) {
+        if (g_have_spawn_fg) log_line("no foreground start in this kernel; an early Ctrl-C can be lost", "");
+        g_have_spawn_fg = 0;
+        nxsh_pty_set_fg(0, (uint32_t)pid);
+    }
+    return (int)pid;
+}
+
+/*
+ * The job of a pipeline has no live program left (its programs so far have
+ * ended). Collect them.
+ * @return 1 when Ctrl-C ended one, so the rest must not start; else 0
+ */
+static int collect_ended(int count) {
+    int interrupted = 0;
+    for (int i = 0; i < count; i++) {
+        int32_t st = 0;
+        if (g_stage[i].pid < 0) continue;
+        if (nxsh_wait_ex((int)g_stage[i].pid, &st, NXSH_WAIT_NOHANG) != g_stage[i].pid) continue;
+        g_stage[i].pid = -1;
+        if (st == ST_INTERRUPT) interrupted = 1;
+    }
+    return interrupted;
+}
+
+/*
+ * Take the terminal back after a program. The outer shell has made a nested
+ * shell its foreground job, so that one puts its own job back: Ctrl-C then
+ * still ends it. Any other shell must survive Ctrl-C: no foreground job.
+ */
+static void take_terminal_back(void) {
+    uint32_t job = 0;
+    if (g_nested) {
+        nxsys_proc_entry_t e;
+        long self = nxsys_getpid();
+        memset(&e, 0, sizeof(e));
+        if (self > 0 && nxsys_proc_info((uint32_t)self, &e, sizeof(e)) == 0) job = e.job;
+        else log_line("cannot read the shell's own job", "");
+    }
+    if (nxsh_pty_set_fg(0, job) < 0) log_line("cannot take the terminal back", "");
 }
 
 /* Old kernels: spawn (13) without fds, so output cannot reach the terminal. */
@@ -614,11 +674,19 @@ static int run_pipeline(nxsh_pipeline_t *pl) {
 
     /* 4. Start the programs: the first one starts a job, the rest join it. */
     uint32_t job = 0;
+    int started = 0;
     for (int i = 0; i < n && ok; i++) {
         stage_t *s = &g_stage[i];
         if (s->bi) continue;
-        uint32_t flags = NXSH_SPAWN_WAITABLE | (job ? 0 : NXSH_SPAWN_NEW_JOB);
-        int pid = spawn_stage(s, pl->cmd[i].argv, flags, job);
+        int pid = spawn_stage(s, pl->cmd[i].argv, job);
+        if (pid == -EPERM_V && job) {
+            /* A job ends with its last program, so nothing can join it once
+             * the programs before this one are done: start a new job, unless
+             * they are done because of Ctrl-C. */
+            if (collect_ended(i)) { status = ST_INTERRUPT; ok = 0; break; }
+            job = 0;
+            pid = spawn_stage(s, pl->cmd[i].argv, 0);
+        }
         if (pid < 0) {
             say_err(2, NULL, pl->cmd[i].argv[0], err_text(pid));
             status = (pid == -8 || pid == -13) ? ST_CANNOT_RUN : ST_NOT_FOUND;
@@ -627,11 +695,10 @@ static int run_pipeline(nxsh_pipeline_t *pl) {
         }
         s->pid = pid;
         if (!job) job = (uint32_t)pid;
+        started = 1;
     }
-
-    /* Ctrl-C on the terminal ends the job, not the shell. Set before the
-     * built-ins below, which can wait on a program that does not read. */
-    if (job && g_on_pty) nxsh_pty_set_fg(0, job);
+    /* Ctrl-C on the terminal now ends the job, not the shell: also while the
+     * built-ins below wait on a program that does not read. */
 
     /* 5. Built-ins in the pipeline run here, writing into their pipe. */
     for (int i = 0; i < n && ok; i++) {
@@ -670,8 +737,8 @@ static int run_pipeline(nxsh_pipeline_t *pl) {
             report_status(pl->cmd[i].argv[0], status, 2);
         }
     }
-    if (job && g_on_pty) nxsh_pty_set_fg(0, 0);
-    if (status == 130) put(1, "\n");
+    if (started && g_on_pty) take_terminal_back();
+    if (status == ST_INTERRUPT) put(1, "\n");
     return status;
 }
 

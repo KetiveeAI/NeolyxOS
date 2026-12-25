@@ -10,12 +10,18 @@
  *   2. spawn_ex / wait_ex: bad arguments refused before any process exists;
  *      a child's stdout given as a pipe reaches the parent; wait_ex returns
  *      the exit status; NOHANG returns 0 while the child runs.
- *   3. PTY: open, size and mode get/set with their limits; -ENOTTY on a
+ *   3. NX_SPAWN_FG: bad arguments refused, the old 56-byte struct still
+ *      accepted, a failed spawn leaves the foreground job alone, and Ctrl-C
+ *      sent as early as possible always ends the new program.
+ *   4. PTY: open, size and mode get/set with their limits; -ENOTTY on a
  *      pipe; then /bin/nxsh on the slave, driven through the master like
  *      the Terminal does: a command, a pipe, a redirect, an exit status,
  *      a syntax error, an over-long line, Ctrl-C ending the foreground job
  *      (status 130) while the shell lives on, and "exit 3" ending the shell
- *      with status 3.
+ *      with status 3. Ctrl-C right after a program started, many times;
+ *      Ctrl-C at the prompt of a nested shell that has already run a
+ *      program; Ctrl-C on two programs joined by a pipe, and on a nested
+ *      shell's program in one; a pipe whose first program ends at once.
  *
  * Output goes to the kernel debug log as "[PTYTEST] ..." lines, ending in
  * "RESULT: PASS" or "RESULT: FAIL" (scripts/qemu_run.sh --run ptytest).
@@ -55,6 +61,8 @@
 #define SPAWN_WAITABLE  0x1u
 #define SPAWN_NEW_JOB   0x2u
 #define SPAWN_LOG_STDIO 0x4u
+#define SPAWN_FG        0x10u
+#define SPAWN_ARGS_V1   56u
 #define WAIT_NOHANG     0x1u
 
 #define PTY_ECHO   0x01u
@@ -65,6 +73,8 @@
 
 #define E_PERM   1
 #define E_NOENT  2
+#define E_IO     5
+#define E_BADF   9
 #define E_CHILD  10
 #define E_AGAIN  11
 #define E_FAULT  14
@@ -78,8 +88,10 @@ typedef struct {
     uint64_t path, argv, envp, fd_map;
     uint32_t fd_count, job;
     uint64_t cwd;
+    int32_t  pty_fd;
+    uint32_t reserved;
 } spawn_args_t;
-_Static_assert(sizeof(spawn_args_t) == 56, "spawn_ex args v1 are 56 bytes");
+_Static_assert(sizeof(spawn_args_t) == 64, "spawn_ex args v2 are 64 bytes");
 
 typedef struct { uint16_t rows, cols, xpix, ypix; } pty_size_t;
 _Static_assert(sizeof(pty_size_t) == 8, "pty size is 8 bytes");
@@ -291,6 +303,133 @@ static int step(const char *line, const char *want, const char *what) {
     return ok;
 }
 
+/* Start /bin/cat on the slave: it reads the terminal until something ends it. */
+static long spawn_cat(int slave, uint32_t size, uint32_t flags, int pty_fd, uint32_t reserved,
+                      const char *path) {
+    static const char *const argv_cat[] = { "/bin/cat", NULL };
+    static spawn_fd_t map[3];
+    for (int k = 0; k < 3; k++) { map[k].child_fd = k; map[k].parent_fd = slave; }
+    spawn_args_t a;
+    memset(&a, 0, sizeof(a));
+    a.size = size;
+    a.flags = flags;
+    a.path = (uint64_t)(uintptr_t)path;
+    a.argv = (uint64_t)(uintptr_t)argv_cat;
+    a.fd_map = (uint64_t)(uintptr_t)map;
+    a.fd_count = 3;
+    a.pty_fd = pty_fd;
+    a.reserved = reserved;
+    return sc(SYS_SPAWN_EX, (long)&a, 0, 0);
+}
+
+/* Exit status of pid, or -1 when it is still running after ms (then ended). */
+static int32_t status_of(long pid, uint32_t ms) {
+    int32_t st = -1;
+    uint64_t end = nxsys_time() + ms;
+    for (;;) {
+        long r = sc(SYS_WAIT_EX, pid, (long)&st, WAIT_NOHANG);
+        if (r == pid) return st;
+        if (r < 0 || nxsys_time() > end) break;
+        nxsys_sleep(2);
+    }
+    nxsys_proc_kill((uint32_t)pid, NXSYS_PROC_KILL_KILL, 0);
+    sc(SYS_WAIT_EX, pid, 0, 0);
+    return -1;
+}
+
+#define FG_ROUNDS 60
+
+static void test_spawn_fg(void) {
+    const uint32_t v2 = sizeof(spawn_args_t);
+    const uint32_t fl = SPAWN_WAITABLE | SPAWN_NEW_JOB;
+    int32_t fds[2] = { -1, -1 }, p[2] = { -1, -1 };
+    long r = sc(SYS_PTY_OPEN, (long)fds, O_CLOEXEC, 0);
+    check(r == 0, "fg: pty.open", r);
+    if (r != 0) return;
+    int master = fds[0], slave = fds[1];
+
+    r = spawn_cat(slave, SPAWN_ARGS_V1, fl | SPAWN_FG, slave, 0, "/bin/cat");
+    check(r == -E_INVAL, "fg: flag with the 56-byte struct refused", r);
+    r = spawn_cat(slave, v2, fl | SPAWN_FG, slave, 1, "/bin/cat");
+    check(r == -E_INVAL, "fg: reserved field set refused", r);
+    r = spawn_cat(slave, v2, fl | SPAWN_FG, 63, 0, "/bin/cat");
+    check(r == -E_BADF, "fg: closed fd -> -EBADF", r);
+    if (sc(SYS_PIPE, (long)p, O_CLOEXEC, 0) == 0) {
+        r = spawn_cat(slave, v2, fl | SPAWN_FG, p[0], 0, "/bin/cat");
+        check(r == -E_NOTTY, "fg: a pipe -> -ENOTTY", r);
+        nxsys_close(p[0]);
+        nxsys_close(p[1]);
+    }
+
+    /* The old struct, and pty_fd without the flag: not the foreground job */
+    r = spawn_cat(slave, SPAWN_ARGS_V1, fl, slave, 0, "/bin/cat");
+    check(r > 0, "fg: the 56-byte struct still starts a program", r);
+    if (r > 0) {
+        nxsys_write(master, "\x03", 1);
+        nxsys_sleep(50);
+        long w = sc(SYS_WAIT_EX, r, 0, WAIT_NOHANG);
+        check(w == 0, "fg: without the flag Ctrl-C does not end it", w);
+        nxsys_proc_kill((uint32_t)r, NXSYS_PROC_KILL_KILL, 0);
+        if (w == 0) sc(SYS_WAIT_EX, r, 0, 0);
+    }
+
+    r = spawn_cat(slave, v2, fl | SPAWN_FG, slave, 0, "/bin/cat");
+    check(r > 0, "fg: started in the foreground", r);
+    if (r > 0) {
+        long bad = spawn_cat(slave, v2, fl | SPAWN_FG, slave, 0, "/bin/no-such-program");
+        check(bad == -E_NOENT, "fg: missing program -> -ENOENT", bad);
+        nxsys_write(master, "\x03", 1);
+        int32_t st = status_of(r, 3000);
+        check(st == 130, "fg: a failed spawn left the foreground job alone", st);
+    }
+
+    /* As early as possible, after giving the CPU away, and a little later */
+    int lost = 0, failed = 0;
+    for (int i = 0; i < FG_ROUNDS; i++) {
+        long pid = spawn_cat(slave, v2, fl | SPAWN_FG, i & 1 ? master : slave, 0, "/bin/cat");
+        if (pid <= 0) { failed++; continue; }
+        if (i % 3 == 1) nxsys_yield();
+        if (i % 3 == 2) nxsys_sleep((uint32_t)(i % 7));
+        nxsys_write(master, "\x03", 1);
+        if (status_of(pid, 3000) != 130) lost++;
+        char sink[256];
+        sc(SYS_FD_CTL, master, FD_SET_STATUS, O_NONBLOCK);
+        while (nxsys_read(master, sink, sizeof(sink)) > 0) { }
+    }
+    check(failed == 0, "fg: every start worked (failed)", failed);
+    check(lost == 0, "fg: no early Ctrl-C was lost (lost)", lost);
+
+    /* After a hang-up nothing could end the job: refused */
+    nxsys_close(master);
+    r = spawn_cat(slave, v2, fl | SPAWN_FG, slave, 0, "/bin/cat");
+    check(r == -E_IO, "fg: terminal hung up -> -EIO", r);
+    if (r > 0) status_of(r, 0);
+    nxsys_close(slave);
+}
+
+/* Wait until exactly want processes named "cat" live. Returns 1 if so in time. */
+static int wait_cats(int want, uint32_t ms) {
+    static nxsys_proc_entry_t e[128];
+    uint64_t end = nxsys_time() + ms;
+    for (;;) {
+        long n = nxsys_proc_list(e, 128, sizeof(e[0]));
+        int cats = 0;
+        for (long i = 0; i < n && i < 128; i++)
+            if (e[i].state != 5 /* ended, not collected */ && strcmp(e[i].name, "cat") == 0) cats++;
+        if (n > 0 && cats == want) return 1;
+        if (nxsys_time() > end) return 0;
+        nxsys_sleep(10);
+    }
+}
+
+/* As step(), but silent when it works: for rounds. */
+static int quiet_step(const char *line, const char *want) {
+    g_out_len = 0;
+    g_out[0] = '\0';
+    send(line);
+    return read_until(g_master, want, 15000);
+}
+
 static void test_pty(void) {
     int32_t fds[2] = { -1, -1 };
     long r = sc(SYS_PTY_OPEN, (long)fds, 0x40, 0);
@@ -393,10 +532,59 @@ static void test_pty(void) {
     step("\x03", "nxsh ~ ! ", "nxsh: Ctrl-C ended the foreground job, shell still alive");
     step("echo cc=$?\r", "cc=130\r\n", "nxsh: Ctrl-C status 130");
 
+    /* The same without a pause, again and again: Ctrl-C can arrive while the
+     * outer shell has not run since it started the program. Whether it does
+     * is up to the scheduler; test_spawn_fg() checks the kernel side firmly. */
+    int bad = 0;
+    for (int i = 0; i < 15 && !bad; i++) {
+        if (!quiet_step("/bin/nxsh\r", "Type 'help'")) bad = 1;
+        else if (!quiet_step("\x03", "nxsh ~ ! ")) bad = 1;
+    }
+    check(!bad, "nxsh: Ctrl-C right after the start, 15 times", bad);
+    if (bad) logs("  output: ", g_out, 0, 0);
+
+    /* A nested shell stays the foreground job after it has run a program */
+    step("/bin/nxsh\r", "Type 'help'", "nxsh: second nested shell");
+    check(read_until(g_master, "$ ", 15000), "nxsh: nested prompt", 0);
+    step("export WHO=in\r", "nxsh ~ $ ", "nxsh: mark the nested shell");
+    step("/bin/nxsh -c 'echo IN''NER'\r", "INNER\r\n", "nxsh: a program in the nested shell");
+    check(read_until(g_master, "nxsh ~ $ ", 15000), "nxsh: nested prompt after the program", 0);
+    step("\x03", "nxsh ~ ! ", "nxsh: Ctrl-C at the nested prompt after a program");
+    /* No mark: the outer shell answers, so the nested one has ended */
+    step("echo nc=$?-$WHO.\r", "nc=130-.\r\n", "nxsh: nested shell ended with status 130");
+
+    /* Two programs in one job */
+    send("/bin/cat | /bin/cat\r");
+    check(wait_cats(2, 15000), "nxsh: both programs of a pipe run", 0);
+    step("\x03", "nxsh ~ ! ", "nxsh: Ctrl-C ends both programs of a pipe");
+    check(wait_cats(0, 3000), "nxsh: neither program is left", 0);
+    step("echo pc=$?\r", "pc=130\r\n", "nxsh: pipe status 130");
+
+    /* A nested shell's program keeps the foreground when the outer shell
+     * starts the rest of the pipe. Ctrl-C ends that program; the other one
+     * then reads the end of the pipe. */
+    bad = 0;
+    for (int i = 0; i < 10 && !bad; i++) {
+        send("/bin/nxsh -c '/bin/cat' | /bin/cat\r");
+        if (!wait_cats(2, 15000)) bad = 1;
+        else if (!quiet_step("\x03", "nxsh ~ ")) bad = 2;
+        else if (!wait_cats(0, 3000)) bad = 3;
+    }
+    check(!bad, "nxsh: Ctrl-C reaches a nested shell's program in a pipe, 10 times", bad);
+
+    /* The first program can end before the second one starts */
+    bad = 0;
+    for (int i = 0; i < 10 && !bad; i++) {
+        if (!quiet_step("/bin/nxsh -c 'exit 0' | /bin/nxsh -c 'echo TWO''-OK'\r", "TWO-OK\r\n")) bad = 1;
+        else if (!read_until(g_master, "$ ", 3000)) bad = 1;
+    }
+    check(!bad, "nxsh: pipe whose first program ends at once, 10 times", bad);
+    if (bad) logs("  output: ", g_out, 0, 0);
+
     step("exit 3\r", "", "nxsh: exit sent");
-    int32_t st = -1;
-    r = sc(SYS_WAIT_EX, pid, (long)&st, 0);
-    check(r == pid && st == 3, "nxsh: 'exit 3' gives status 3", st);
+    /* With a limit: after a lost Ctrl-C another program takes the "exit 3" */
+    int32_t st = status_of(pid, 15000);
+    check(st == 3, "nxsh: 'exit 3' gives status 3", st);
     g_out_len = 0;
     char b[64];
     long rr = 0;
@@ -418,6 +606,7 @@ int main(int argc, char **argv) {
     }
     test_pipe();
     test_spawn();
+    test_spawn_fg();
     test_pty();
     if (g_fail) {
         logs("failures:", "", g_fail, 1);

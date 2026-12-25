@@ -86,14 +86,21 @@ int64_t sys_spawn_ex_impl(uint64_t uargs, uint64_t a2, uint64_t a3, uint64_t a4,
     process_t *proc = process_current();
     if (!proc) return -EPERM;
 
-    /* Versioned struct: read size first, then min(size, v1) bytes */
+    /* Versioned struct: read size first, then min(size, v2) bytes */
     uint32_t size = 0;
     if (syscall_copy_from_user(&size, (const void *)uargs, sizeof(size)) != 0) return -EFAULT;
     if (size < NX_SPAWN_ARGS_V1_SIZE) return -EINVAL;
+    int v2 = size >= NX_SPAWN_ARGS_V2_SIZE;
     nx_spawn_args_t a;
-    if (syscall_copy_from_user(&a, (const void *)uargs, sizeof(a)) != 0) return -EFAULT;
+    a.pty_fd = -1;
+    a.reserved = 0;
+    if (syscall_copy_from_user(&a, (const void *)uargs,
+                               v2 ? NX_SPAWN_ARGS_V2_SIZE : NX_SPAWN_ARGS_V1_SIZE) != 0) {
+        return -EFAULT;
+    }
 
     if (a.flags & ~(uint32_t)NX_SPAWN_FLAGS_ALL) return -EINVAL;
+    if (((a.flags & NX_SPAWN_FG) && !v2) || a.reserved != 0) return -EINVAL;
     if (a.fd_count > NX_SPAWN_FD_MAX) return -EINVAL;
     if (a.fd_count && !a.fd_map) return -EINVAL;
     if ((a.flags & NX_SPAWN_NEW_JOB) && a.job != 0) return -EINVAL;
@@ -129,6 +136,14 @@ int64_t sys_spawn_ex_impl(uint64_t uargs, uint64_t a2, uint64_t a3, uint64_t a4,
         log_dec(a.job);
         serial_puts(" is not the job of one of its children (-EPERM)\n");
         return -EPERM;
+    }
+
+    nx_file_t *fg_pty = NULL;
+    if (a.flags & NX_SPAWN_FG) {
+        fg_pty = nx_fd_get(proc, a.pty_fd);
+        if (!fg_pty) return -EBADF;
+        rc = nx_pty_fg_check(fg_pty);
+        if (rc < 0) return rc;
     }
 
     /* The fd map: each child fd once, each parent fd open */
@@ -183,6 +198,7 @@ int64_t sys_spawn_ex_impl(uint64_t uargs, uint64_t a2, uint64_t a3, uint64_t a4,
     opts->job = a.job;
     opts->proc_admin = (a.flags & NX_SPAWN_GRANT_PROC_ADMIN) ? 1 : 0;
     opts->cwd = have_cwd ? cwd : NULL;
+    opts->fg_pty = fg_pty;
 
     uint32_t pflags = (a.flags & NX_SPAWN_WAITABLE) ? 0 : PROC_FLAG_DETACHED;
     result = process_spawn_file_ex(path, argc, argc ? argv : NULL, pflags, opts);
@@ -201,6 +217,7 @@ int64_t sys_spawn_ex_impl(uint64_t uargs, uint64_t a2, uint64_t a3, uint64_t a4,
         log_dec(a.fd_count);
         if (a.flags & NX_SPAWN_LOG_STDIO) serial_puts(" log-stdio");
         if (a.flags & NX_SPAWN_GRANT_PROC_ADMIN) serial_puts(" GRANT proc-admin");
+        if (a.flags & NX_SPAWN_FG) serial_puts(" foreground");
         serial_puts("\n");
     } else {
         serial_puts("' refused (");

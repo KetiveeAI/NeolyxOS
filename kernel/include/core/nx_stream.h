@@ -69,6 +69,11 @@ void nx_pipe_release(nx_file_t *f);
 int64_t nx_pty_read(nx_file_t *f, uint64_t ubuf, uint64_t count);
 int64_t nx_pty_write(nx_file_t *f, uint64_t ubuf, uint64_t count);
 void    nx_pty_release(nx_file_t *f);
+/* spawn_ex with NX_SPAWN_FG. check: 0, -ENOTTY when f is no PTY end, -EIO when
+ * the terminal has hung up. set: make job (the new child's) the foreground job;
+ * called with interrupts off before the child is on the ready queue. */
+int     nx_pty_fg_check(const nx_file_t *f);
+void    nx_pty_fg_set(nx_file_t *f, uint32_t job);
 
 /* ---- Log and null (section 7, NX_SPAWN_LOG_STDIO) ---- */
 

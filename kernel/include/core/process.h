@@ -241,6 +241,8 @@ typedef struct {
     struct nx_file *fds[PROCESS_FD_MAX];/* child fd -> open file, NULL = closed */
     struct nx_file *log_file;           /* owner is set to the child once it exists */
     int proc_admin;                     /* the caller was allowed to grant it */
+    struct nx_file *fg_pty;             /* PTY end (already checked) whose foreground job
+                                         * becomes the child's, or NULL */
 } process_spawn_opts_t;
 
 /**

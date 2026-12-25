@@ -104,7 +104,7 @@ These hold for every call in this document.
   is `-EFAULT`, and the call has no effect.
 - **Versioned structs** start with `uint32_t size`. The caller sets `size` to
   the size it was built against. The kernel rejects sizes below the v1 size
-  (`-EINVAL`), reads or writes `min(size, sizeof(v1))`, and sets `size` on
+  (`-EINVAL`), reads or writes `min(size, the newest version it knows)`, and sets `size` on
   output to the bytes it filled. New fields are only ever appended.
 - **Reserved fields and unknown flag bits** must be 0, otherwise `-EINVAL`.
 - **Paths** are at most 255 bytes plus the NUL (`-ENAMETOOLONG`). A path that
@@ -455,6 +455,7 @@ Header: `kernel/include/core/nx_proc.h`.
 #define NX_SPAWN_WAITABLE    0x1  /* same as SPAWN_WAITABLE: keep the child for wait/wait_ex */
 #define NX_SPAWN_NEW_JOB     0x2  /* the child starts a new job: job id = child's pid */
 #define NX_SPAWN_LOG_STDIO   0x4  /* unmapped fd 0 = null, unmapped fd 1 and 2 = kernel log */
+#define NX_SPAWN_FG          0x10 /* v2: the child's job is the foreground job of pty_fd from the start */
 #define NX_SPAWN_FD_MAX      16   /* fd map entries */
 
 typedef struct {
@@ -472,7 +473,9 @@ typedef struct {
     uint32_t fd_count;        /* 0..NX_SPAWN_FD_MAX */
     uint32_t job;             /* 0 = caller's job; else a job id (see below). 0 with NEW_JOB */
     uint64_t cwd;             /* user pointer: working directory, or 0 = caller's */
-} nx_spawn_args_t;            /* v1: 56 bytes */
+    int32_t  pty_fd;          /* v2, NX_SPAWN_FG: an open PTY fd of the caller; else ignored */
+    uint32_t reserved;        /* v2: 0 */
+} nx_spawn_args_t;            /* v1: 56 bytes (to cwd), v2: 64 bytes */
 
 int32_t spawn_ex(const nx_spawn_args_t *args);   /* audited */
 ```
@@ -493,13 +496,25 @@ Returns the child's PID or a negative errno. The child:
   child gets `{ path }` as today;
 - is a child of the caller (`ppid`), detached unless `NX_SPAWN_WAITABLE`,
   in the foreground class like `spawn`;
-- has the job given by `job` and `NX_SPAWN_NEW_JOB` (section 7.1).
+- has the job given by `job` and `NX_SPAWN_NEW_JOB` (section 7.1);
+- with `NX_SPAWN_FG` (approved by the owner 2026-12-25), its job is already
+  the foreground job of the PTY open at the caller's `pty_fd` when it first
+  runs. A shell that calls `pty.set_fg` after `spawn_ex` leaves a gap in which
+  the program runs but Ctrl-C and a hang-up miss it. The flag gives no new
+  right: the caller holds the PTY and the job is its child's, which is the
+  rule of `pty.set_fg`. A failed spawn does not change the foreground job.
+  `pty_fd` is named on its own because the child's fd 0 may be a pipe or a
+  file. It is not implied by `NEW_JOB`: the Terminal starts its shell that
+  way, and Ctrl-C must not end that shell.
 
 All checks happen before the child exists: on any error no process is
-created and nothing leaks. Errors: `-EFAULT`, `-EINVAL` (size, flags, a
-`child_fd` twice or out of range, `job` with `NEW_JOB`), `-EBADF` (a
+created and nothing leaks. Errors: `-EFAULT`, `-EINVAL` (size, flags,
+`reserved` not 0, a `child_fd` twice or out of range, `job` with `NEW_JOB`), `-EBADF` (a
 `parent_fd`), `-E2BIG`, `-ENOENT`, `-ENOEXEC`, `-ENOMEM`, `-EAGAIN`
-(process table full), `-EPERM` (job rule).
+(process table full), `-EPERM` (job rule). With `NX_SPAWN_FG`: `-EINVAL`
+for a v1 struct (also from a kernel without the flag; fall back to
+`pty.set_fg`), `-EBADF` for a closed `pty_fd`, `-ENOTTY`
+when it is no PTY, `-EIO` when the terminal has hung up.
 
 `spawn` (13) is unchanged apart from section 4: empty fd table, caller's
 job, caller's cwd. It stays for old callers.
@@ -518,7 +533,9 @@ without signals or sessions.
   (`-EPERM` otherwise), so a process can only group its own children. A
   shell starts the first stage of a pipeline with `NEW_JOB` and the rest
   with `job` = that PID.
-- A job id stays valid while any process of the job is alive.
+- A job id stays valid while any process of the job is alive. A shell whose
+  first stage has already ended gets `-EPERM` for the next one and starts a
+  new job for it (nxsh does, unless Ctrl-C ended the first).
 
 ### 7.2 `wait_ex` (19)
 
@@ -594,7 +611,9 @@ its jobs get the slave as fds 0-2 through `spawn_ex`.
   as the foreground.
 - **`pty.set_fg`**: J must be 0, the caller's job, or the job of a child of
   the caller (`-EPERM`), and the caller must hold an fd of this PTY
-  (`-EBADF`). The shell sets the job before it waits and 0 after.
+  (`-EBADF`). The shell sets the job before it waits and 0 after; to start a
+  program use `NX_SPAWN_FG`, which leaves no gap. A shell that is itself the
+  foreground job of another shell sets its own job after, not 0.
 - **Size**: `pty.set_size` stores the size and raises `NX_SIGNAL_RESIZED`
   on the slave (section 4.5); `pty.get_size` clears it. Initial size 24 x 80.
   `rows` and `cols` must be 1..1000 (`-EINVAL`).

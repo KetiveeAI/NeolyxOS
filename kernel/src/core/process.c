@@ -772,6 +772,9 @@ static int32_t spawn_image_common(const char *name, const void *image, uint64_t 
     proc->page_directory = as->pml4_phys;
     prepare_kernel_stack(proc, user_first_entry, 0, 0);
 
+    /* Before the child can run, so no Ctrl-C or hang-up falls in between */
+    if (opts && opts->fg_pty) nx_pty_fg_set(opts->fg_pty, proc->job);
+
     scheduler_add(proc);
     irq_restore(irq);
 
