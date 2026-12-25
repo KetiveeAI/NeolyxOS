@@ -13,6 +13,11 @@
  * then one BACKGROUND turn. Under full load that is 9:2:1, and no class
  * can starve. Within a class it is round robin.
  *
+ * The shares hold only when turns are equally long. An app whose turn a
+ * SYSTEM wake-up cuts short (every desktop frame does) therefore goes back
+ * to the front with sq_add_cut() and gets the rest of that turn, which is
+ * not counted as another one.
+ *
  * The queues link processes through process_t.next/prev. Callers hold
  * interrupts off (irq_save) around every call; nothing here allocates.
  *
@@ -47,6 +52,7 @@ typedef struct {
     process_t *tail[SQ_CLASS_COUNT];
     uint32_t   system_streak;   /* SYSTEM picks in a row while app work waited */
     uint32_t   fg_streak;       /* FOREGROUND picks in a row while BACKGROUND waited */
+    process_t *cut;             /* queued app that is owed the rest of its turn, or NULL */
 } sched_queues_t;
 
 /*
@@ -61,10 +67,21 @@ sq_class_t sq_class_of(const process_t *p);
 uint32_t sq_priority_of(sq_class_t c);
 
 /* Append p to its class queue. Returns 1 if added, 0 if already queued
- * or p is NULL. Does not change p->state. */
+ * or p is NULL. Does not change p->state. A FOREGROUND app that becomes
+ * ready does not wait for a cut BACKGROUND turn: that app loses the rest
+ * and goes to the end of its queue. */
 int sq_add(sched_queues_t *q, process_t *p);
 
-/* Unlink p from its queue if queued (no-op otherwise). */
+/* Put the running app p back after a SYSTEM wake-up cut its turn short: it
+ * is the next app to run. For a SYSTEM process the same as sq_add. */
+int sq_add_cut(sched_queues_t *q, process_t *p);
+
+/* 1 if p, just returned by sq_pick and still queued, is to run only for the
+ * rest of its cut turn; 0 if a full turn begins. */
+int sq_is_cut(const sched_queues_t *q, const process_t *p);
+
+/* Unlink p from its queue if queued (no-op otherwise). It is owed nothing
+ * afterwards. */
 void sq_remove(sched_queues_t *q, process_t *p);
 
 /* 1 if p is in a queue. */
@@ -74,7 +91,7 @@ int sq_contains(const sched_queues_t *q, const process_t *p);
 int sq_any(const sched_queues_t *q);
 
 /* The process that should run next (still queued; the caller removes
- * it), or NULL when both queues are empty. Updates the turn counter. */
+ * it), or NULL when every queue is empty. Updates the turn counters. */
 process_t *sq_pick(sched_queues_t *q);
 
 /*

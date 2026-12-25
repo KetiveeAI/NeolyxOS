@@ -84,7 +84,10 @@ static sched_queues_t run_queues;
 /* Set when a process of a more urgent class (SYSTEM over apps, FOREGROUND
  * over BACKGROUND) becomes ready while a less urgent one runs: the next
  * timer tick preempts it instead of letting it finish its slice, so input
- * and frame wake-ups reach the desktop and the focused app within ~1 ms. */
+ * and frame wake-ups reach the desktop and the focused app within ~1 ms.
+ * Which kinds woke: PREEMPT_* bits. */
+#define PREEMPT_SYSTEM  1
+#define PREEMPT_APP     2
 static volatile int preempt_for_urgent = 0;
 
 /* Processes in PROC_STATE_SLEEPING (lets the timer skip the scan) */
@@ -250,6 +253,16 @@ static void free_process(process_t *proc) {
 
 /* ============ Ready Queue Operations ============ */
 
+/* proc joined a run queue: preempt the running process if proc is of a more
+ * urgent class. Interrupts are off. */
+static void note_urgent(const process_t *proc) {
+    if (!current_process || current_process == proc || current_process == idle_process) return;
+    sq_class_t c = sq_class_of(proc);
+    if (c < sq_class_of(current_process)) {
+        preempt_for_urgent |= (c == SQ_CLASS_SYSTEM) ? PREEMPT_SYSTEM : PREEMPT_APP;
+    }
+}
+
 void scheduler_add(process_t *proc) {
     if (!proc || proc == idle_process) return;
     if (proc->state == PROC_STATE_DEAD || proc->state == PROC_STATE_ZOMBIE) return;
@@ -257,11 +270,7 @@ void scheduler_add(process_t *proc) {
     uint64_t flags = irq_save();
     if (sq_add(&run_queues, proc)) {
         proc->state = PROC_STATE_READY;
-        if (current_process && current_process != proc &&
-            current_process != idle_process &&
-            sq_class_of(proc) < sq_class_of(current_process)) {
-            preempt_for_urgent = 1;
-        }
+        note_urgent(proc);
     }
     irq_restore(flags);
 }
@@ -292,11 +301,7 @@ static void set_queue_fields(process_t *proc, uint32_t cls, uint8_t low_prio) {
     if (proc->as) proc->as->reserve_class = reserve_class_for(proc->flags, cls);
     if (queued) {
         sq_add(&run_queues, proc);
-        if (current_process && current_process != proc &&
-            current_process != idle_process &&
-            sq_class_of(proc) < sq_class_of(current_process)) {
-            preempt_for_urgent = 1;
-        }
+        note_urgent(proc);
     }
     irq_restore(flags);
 }
@@ -1154,6 +1159,10 @@ void scheduler_init(void) {
 /* When the running process's turn began, in CPU cycles */
 static uint64_t slice_start = 0;
 
+/* Cycles the app in run_queues.cut had used when its turn was cut short.
+ * There is one such app at most: it runs before any other app does. */
+static uint64_t cut_ran = 0;
+
 static inline uint64_t cycles_now(void) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
@@ -1165,12 +1174,15 @@ static void slice_begin(process_t *p) {
     slice_start = cycles_now();
 }
 
-/*
- * Pick the next process and switch to it. Safe to call from syscalls and
- * from the timer IRQ. Returns when the caller is scheduled again (never
- * for a zombie).
- */
-void schedule(void) {
+/* Go on with a cut turn. time_slice still holds the rest of it, for a
+ * machine without a usable cycle counter. */
+static void slice_resume(void) {
+    slice_start = cycles_now() - cut_ran;
+}
+
+/* schedule(); @cut: a SYSTEM wake-up ends the running app's turn early, so
+ * it gets the rest of it afterwards. */
+static void schedule_next(int cut) {
     uint64_t flags = irq_save();
     process_t *self = current_process;
     preempt_for_urgent = 0;
@@ -1180,11 +1192,17 @@ void schedule(void) {
      * busy process of a class is the only one of that class. */
     int self_runnable = (self->state == PROC_STATE_RUNNING && self != idle_process);
     if (self_runnable) {
-        sq_add(&run_queues, self);
+        if (cut) {
+            cut_ran = cycles_now() - slice_start;
+            sq_add_cut(&run_queues, self);
+        } else {
+            sq_add(&run_queues, self);
+        }
         self->state = PROC_STATE_READY;
     }
 
     process_t *next = sq_pick(&run_queues);
+    int resume = sq_is_cut(&run_queues, next);
     if (next) {
         sq_remove(&run_queues, next);
     } else {
@@ -1193,16 +1211,25 @@ void schedule(void) {
 
     if (next == self) {
         self->state = PROC_STATE_RUNNING;
-        slice_begin(self);
+        if (resume) slice_resume(); else slice_begin(self);
         irq_restore(flags);
         return;
     }
 
     next->state = PROC_STATE_RUNNING;
-    slice_begin(next);
+    if (resume) slice_resume(); else slice_begin(next);
     switch_to(next);
 
     irq_restore(flags);
+}
+
+/*
+ * Pick the next process and switch to it. Safe to call from syscalls and
+ * from the timer IRQ. Returns when the caller is scheduled again (never
+ * for a zombie).
+ */
+void schedule(void) {
+    schedule_next(0);
 }
 
 /* Move sleepers whose deadline passed back to the ready queue */
@@ -1241,14 +1268,18 @@ void scheduler_tick_irq(int from_user) {
     if (!from_user) return;
     term_deadlines();
 
-    /* A more urgent process woke while this one runs: switch now */
+    int over = sq_slice_charge(&current_process->time_slice, SCHED_TIME_SLICE,
+                               cycles_now() - slice_start, pit_tsc_per_ms());
+
+    /* A more urgent process woke while this one runs: switch now. The rest
+     * of the turn is kept only when just SYSTEM woke: a FOREGROUND app must
+     * not wait for a BACKGROUND one. */
     if (preempt_for_urgent && sq_class_of(current_process) != SQ_CLASS_SYSTEM) {
-        schedule();
+        schedule_next(!over && preempt_for_urgent == PREEMPT_SYSTEM);
         return;
     }
 
-    if (sq_slice_charge(&current_process->time_slice, SCHED_TIME_SLICE,
-                        cycles_now() - slice_start, pit_tsc_per_ms())) {
+    if (over) {
         if (sq_any(&run_queues)) {
             schedule();
         } else {

@@ -318,10 +318,9 @@ static void test_share(void) {
     int64_t bg_avg = ((int64_t)s1 + (int64_t)s2) / 2;
     check(s1 > 0 && s2 > 0, "BACKGROUND spinners were not starved (fewest kloops)", s1 < s2 ? s1 : s2);
     /* Expected 4x (FOREGROUND gets 2 of 3 app turns, shared by one).
-     * At 1 CPU about 1 round in 6 comes out near 7.7: a scheduler bug, not
-     * a limit that is too tight (ops #742). A wake-up of the desktop or the
-     * network thread ends an app's turn early, and the rest of it is lost.
-     * docs/kernel/app-classes-and-memory-pressure.md, "Known problem". */
+     * A round outside the limits means turns are cut short again (ops #742),
+     * not that the limits are too tight:
+     * docs/kernel/app-classes-and-memory-pressure.md, "Turns cut short". */
     int64_t ratio10 = bg_avg > 0 ? (int64_t)sf * 10 / bg_avg : 0;
     check(ratio10 >= 25 && ratio10 <= 60, "FOREGROUND:BACKGROUND share about 4:1 (x10)", ratio10);
 }

@@ -23,7 +23,7 @@ How the turns are shared:
 - When apps are waiting, SYSTEM gets 3 turns in a row, then one app turn.
 - App turns go 2:1 to FOREGROUND over BACKGROUND. With no SYSTEM work, that is 2 of 3 turns.
 - No class can starve.
-- A wake-up of a more urgent class preempts a less urgent app at the next tick (≤ 1 ms).
+- A wake-up of a more urgent class preempts a less urgent app at the next tick (≤ 1 ms). After a SYSTEM wake-up the app then finishes its turn (see "Turns cut short").
 
 **Who may call `proc.set_class`:**
 - A SYSTEM process (nxserver in the desktop) may set any app.
@@ -87,27 +87,34 @@ The kernel copies `min(size, 80)` bytes, so a newer, larger struct still works. 
 - **NxUI cache trimming.** The proposal had NxUI apps drop their glyph cache on WARN. The NXCanvas caches are fixed-size allocations made once at start. The user heap (`brk`) also keeps its pages mapped until exit. So trimming would free no physical memory today. It needs a heap that can return pages first, which fits K2. K2 part 1 added that, and NxUI now trims its heap on WARN: see `memory-policy.md`.
 - **K2 policy**: what the kernel does at CRITICAL, such as ending or pausing background apps. See `memory-policy.md`.
 
-## Known problem: turns cut short (ops #742)
+## Turns cut short (ops #742, fixed 2026-12-25)
 
-The FOREGROUND:BACKGROUND share is 4:1 per process only on average. When the
-desktop (every 16 ms) or the network thread (every 10 ms) wakes, the running
-app's turn ends at the next tick. The app goes to the end of its queue and loses
-the rest of its turn, but `sq_pick` has counted a full one. The two periods can
-lock onto the FOREGROUND, FOREGROUND, BACKGROUND order for seconds, and then the same class
-is cut short every time.
+The desktop (every 16 ms) and the network thread (every 10 ms) wake while an app
+runs, and end its turn at the next tick. That app is the next one to run, for the
+rest of its 10 ms, and this is not counted as another turn (`sq_add_cut`). Rules:
 
-Measured on 2026-12-24 (1 CPU, 1 GiB, KVM, one FOREGROUND and two BACKGROUND
-spinners, 54 rounds of 3 s): 2.7:1 to 7.8:1, and 9 rounds above classtest's
-limit of 6:1. Turns were handed out exactly 2:1; BACKGROUND turns lasted 2 or
-6 ms instead of 10 in the bad rounds. A model that drives the real
-`sched_queue.c` with both wake-ups gives 3.0:1 to 8.1:1, and exactly 4:1 when a
-cut-off app keeps the rest of its turn. The limit in classtest is right and
-stays; until the scheduler is fixed, classtest can fail at 1 CPU.
+- A FOREGROUND app that becomes ready does not wait for a cut BACKGROUND turn.
+  The BACKGROUND app loses the rest and goes to the end of its queue.
+- SYSTEM work that never stops still leaves apps one turn in four, and that is a
+  full turn, not the rest of a cut one.
+- An app that ends, sleeps or changes class is owed nothing.
+
+Before this, the app went to the end of its queue and lost the rest, although a
+full turn had been counted. The two periods could lock onto the FOREGROUND,
+FOREGROUND, BACKGROUND order for seconds and cut the same class short every time.
+
+Measured at 1 CPU, 1 GiB, KVM: one FOREGROUND and two BACKGROUND spinners, 48
+rounds of 3 s in three boots each, same image, only the kernel differs:
+
+| | FOREGROUND to each BACKGROUND app | Rounds above classtest's 6:1 | Work done in all |
+|---|---|---|---|
+| Before | 2.9:1 to 7.6:1 | 6 of 48 | 6.92 million kloops |
+| After | 3.5:1 to 3.9:1 | 0 of 48 | 7.01 million kloops |
 
 ## Tests
 
 - **Host:**
-  - `tests/host/sched_queue_test.c` (81 checks): exact 9:2:1 and 2:1 shares, no starvation, and class changes while queued.
+  - `tests/host/sched_queue_test.c`: exact 9:2:1 and 2:1 shares, no starvation, class changes while queued, and 4:1 in 3 s with wake-ups every 16 and 10 ms in every phase.
   - `tests/host/pmm_test.c` (46 checks): every threshold, hysteresis over a 10,000-step random walk, and the live level and change flag while memory drains.
 - **QEMU** (2 GiB, 1 CPU):
   - `/apps/classtest` covers every error path and permission rule, the pressure handle with `obj.wait`, `handle.dup` and `-EMFILE`, `mem.stats` consistency, and CPU share. One FOREGROUND and two BACKGROUND spinners got 221,912 vs 61,638 and 70,351 kloops (about 3.3:1; 4:1 in theory, minus the desktop's share). It prints `RESULT: PASS`.

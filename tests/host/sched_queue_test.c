@@ -18,7 +18,11 @@
  *     done as remove/change/add (process_set_class) keeps the queues sane.
  *   - a turn is charged in real time: late ticks arriving in a burst do not
  *     use it up, one long syscall does, and without a cycle counter ten
- *     ticks end it.
+ *     ticks end it;
+ *   - a turn cut short by a SYSTEM wake-up is finished, not lost or counted
+ *     twice (ops #742): the shares hold whatever the wake-ups' rhythm, a
+ *     waking FOREGROUND app does not wait for it, and SYSTEM work that never
+ *     stops still leaves apps full turns.
  * ("NORMAL" below means any app: FOREGROUND by default.)
  *
  * Build and run from the repository root:
@@ -346,7 +350,163 @@ static void test_slice(void) {
     CHECK(sq_slice_charge(&left, 10, 0, 0) && left == 0, "an empty turn does not wrap around");
 }
 
+/* One FOREGROUND, two BACKGROUND apps and the desktop */
+static void reset_cut(sched_queues_t *q) {
+    reset(q);
+    procs[0].flags = PROC_FLAG_USER | PROC_FLAG_SYSTEM;
+    for (int i = 1; i < 5; i++) procs[i].flags = PROC_FLAG_USER;
+    procs[2].sched_class = procs[3].sched_class = NX_CLASS_BACKGROUND;
+}
+
+static process_t *take(sched_queues_t *q, int *cut) {
+    process_t *p = sq_pick(q);
+    *cut = sq_is_cut(q, p);
+    sq_remove(q, p);
+    return p;
+}
+
+static void test_cut_rules(void) {
+    sched_queues_t q;
+    int cut;
+    reset_cut(&q);
+    CHECK(sq_add_cut(NULL, &procs[1]) == 0 && sq_add_cut(&q, NULL) == 0, "NULL accepted");
+    CHECK(!sq_is_cut(&q, NULL) && !sq_is_cut(NULL, &procs[1]), "NULL is no cut app");
+
+    /* The cut app runs first and its turn is not counted again */
+    sq_add(&q, &procs[1]);
+    sq_add(&q, &procs[2]);
+    sq_add(&q, &procs[3]);
+    process_t *p = take(&q, &cut);
+    CHECK(p == &procs[1] && !cut, "FOREGROUND begins a full turn");
+    uint32_t streak = q.fg_streak;
+    sq_add(&q, &procs[0]);
+    CHECK(sq_add_cut(&q, p) == 1 && sq_add_cut(&q, p) == 0, "queued once");
+    p = take(&q, &cut);
+    CHECK(p == &procs[0] && !cut, "SYSTEM goes first");
+    p = take(&q, &cut);
+    CHECK(p == &procs[1] && cut && q.fg_streak == streak, "then the rest of the cut turn, not counted");
+    CHECK(q.cut == NULL, "owed once");
+
+    /* Same for BACKGROUND, before its queue and before FOREGROUND */
+    reset_cut(&q);
+    sq_add(&q, &procs[1]);
+    sq_add(&q, &procs[3]);
+    sq_add_cut(&q, &procs[2]);
+    p = take(&q, &cut);
+    CHECK(p == &procs[2] && cut, "a cut BACKGROUND turn goes on although a busy FOREGROUND app waits");
+
+    /* A FOREGROUND app that wakes does not wait for it */
+    reset_cut(&q);
+    sq_add(&q, &procs[3]);
+    sq_add_cut(&q, &procs[2]);
+    sq_add(&q, &procs[1]);
+    CHECK(q.cut == NULL && q.head[SQ_CLASS_BACKGROUND] == &procs[3] && q.tail[SQ_CLASS_BACKGROUND] == &procs[2],
+          "the cut app goes to the end of its queue");
+    p = take(&q, &cut);
+    CHECK(p == &procs[1] && !cut, "the woken FOREGROUND app runs");
+
+    /* ... but SYSTEM, BACKGROUND, and FOREGROUND over FOREGROUND change nothing */
+    reset_cut(&q);
+    sq_add_cut(&q, &procs[2]);
+    sq_add(&q, &procs[3]);
+    sq_add(&q, &procs[0]);
+    CHECK(q.cut == &procs[2], "SYSTEM and BACKGROUND wake-ups leave the cut turn");
+    reset_cut(&q);
+    sq_add_cut(&q, &procs[1]);
+    sq_add(&q, &procs[4]);
+    CHECK(q.cut == &procs[1] && sq_pick(&q) == &procs[1], "a FOREGROUND wake-up leaves a cut FOREGROUND turn");
+
+    /* An app that ends or changes class is owed nothing */
+    sq_remove(&q, &procs[1]);
+    CHECK(q.cut == NULL && sq_pick(&q) == &procs[4], "removing the cut app forgets it");
+    sq_add(&q, &procs[1]);
+    p = sq_pick(&q);
+    CHECK(!sq_is_cut(&q, p), "and it comes back with a full turn");
+
+    /* A SYSTEM process has no cut turns */
+    reset_cut(&q);
+    sq_add_cut(&q, &procs[0]);
+    CHECK(q.cut == NULL && sq_contains(&q, &procs[0]), "SYSTEM is queued as usual");
+
+    /* SYSTEM work that never stops: three turns, then a full app turn */
+    reset_cut(&q);
+    sq_add(&q, &procs[0]);
+    sq_add_cut(&q, &procs[1]);
+    for (int i = 0; i < SQ_SYSTEM_TURNS; i++) {
+        p = take(&q, &cut);
+        CHECK(p == &procs[0], "SYSTEM turn %d", i + 1);
+        sq_add(&q, p);
+    }
+    p = take(&q, &cut);
+    CHECK(p == &procs[1] && !cut, "the turn apps are guaranteed is a full one");
+}
+
+/*
+ * 3 s of a 1 ms tick as scheduler_tick_irq() sees it: a FOREGROUND and two
+ * BACKGROUND apps that never sleep, and a SYSTEM process that wakes every 16
+ * ms (a desktop frame) and every 10 ms (netd). Returns the CPU time of
+ * procs[1..3] in us and the longest wait of an app that is always ready.
+ */
+static void run_wakeups(int phase16, int phase10, int streak, long us[4], int *longest) {
+    sched_queues_t q;
+    reset_cut(&q);
+    q.fg_streak = (uint32_t)streak;
+    for (int i = 1; i < 4; i++) sq_add(&q, &procs[i]);
+    process_t *cur = NULL;
+    uint64_t left = 0, cut_left = 0;
+    int last[4] = {0};
+    us[1] = us[2] = us[3] = 0;
+    *longest = 0;
+    for (int ms = 0; ms < 3000; ms++) {
+        int over = cur && sq_slice_charge(&left, 10, 0, 0);
+        int frame = ms % 16 == phase16, net = ms % 10 == phase10;
+        long run = 1000;
+        if (frame || net) {
+            sq_add(&q, &procs[0]);
+            if (cur && !over) { cut_left = left; sq_add_cut(&q, cur); }
+            else if (cur) sq_add(&q, cur);
+            int cut;
+            CHECK(take(&q, &cut) == &procs[0], "a woken SYSTEM process runs at once");
+            run -= frame ? 60 : 20;             /* then it sleeps again */
+            cur = NULL;
+        } else if (over) {
+            sq_add(&q, cur);
+            cur = NULL;
+        }
+        if (!cur) {
+            int cut;
+            cur = take(&q, &cut);
+            left = cut ? cut_left : 10;
+            int i = (int)(cur - procs);
+            if (ms - last[i] > *longest) *longest = ms - last[i];
+        }
+        us[cur - procs] += run;
+        last[cur - procs] = ms;
+    }
+}
+
+static void test_cut_shares(void) {
+    double lo = 1e9, hi = 0;
+    int longest = 0;
+    for (int a = 0; a < 16; a++) for (int b = 0; b < 10; b++) for (int s = 0; s <= SQ_FOREGROUND_TURNS; s++) {
+        long us[4];
+        int wait;
+        run_wakeups(a, b, s, us, &wait);
+        double share = us[1] / ((us[2] + us[3]) / 2.0);
+        if (share < lo) lo = share;
+        if (share > hi) hi = share;
+        if (wait > longest) longest = wait;
+        CHECK(us[2] > 0 && us[3] > 0 && us[2] - us[3] < 11000 && us[3] - us[2] < 11000,
+              "the two BACKGROUND apps differ by a turn at most (%ld and %ld us)", us[2], us[3]);
+    }
+    CHECK(lo > 3.9 && hi < 4.1, "FOREGROUND to each BACKGROUND app is 4:1 in every rhythm (%.2f to %.2f)", lo, hi);
+    CHECK(longest <= 60, "no app waits longer than a round (%d ms)", longest);
+    printf("shares with wake-ups every 16 and 10 ms: %.2f to %.2f, longest wait %d ms\n", lo, hi, longest);
+}
+
 int main(void) {
+    test_cut_rules();
+    test_cut_shares();
     test_class();
     test_add_remove();
     test_weighting();
