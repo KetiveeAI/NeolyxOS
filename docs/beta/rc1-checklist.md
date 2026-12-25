@@ -93,8 +93,8 @@ ones that decide something, each checked in the code on 2026-12-24:
 - **If the desktop crashes, all apps close and you have to sign in again.**
   The desktop starts again by itself (#159). Apps get 3 seconds to save; what
   they did not save is lost. If it crashes 4 times in 5 minutes, a text screen
-  offers R to restart the computer. If the desktop hangs, only the power button
-  helps.
+  offers R to restart the computer and S for NeolyxOS Rescue. If the desktop
+  hangs, only the power button helps.
 - **Any app can read almost every file and change files in `/Users`.** Only
   `/System/Security` can't be read, and `/System` can't be changed (decision 6).
 - **One account**, and its password cannot be changed. A forgotten password

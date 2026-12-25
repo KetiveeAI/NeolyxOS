@@ -22,6 +22,10 @@ arrow keys and Enter, or click it and then its Start button:
 The menu appears when the disk has the `instald.mrk` marker: on an installed
 system, and on the images `rebuild_image.sh` makes.
 
+When the desktop has crashed 4 times in 5 minutes, a text screen offers S for
+NeolyxOS Rescue as well. It opens without a restart and follows the same rules
+(`kernel/src/core/desktop_supervisor.c`).
+
 ## How it works
 
 ```
