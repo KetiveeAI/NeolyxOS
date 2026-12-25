@@ -1148,8 +1148,13 @@ static uint32_t nxfs_record_name(const nxfs_dirent_t *de) {
     return de->name_len < room ? de->name_len : room;
 }
 
-/* Position of @name, or -1; @prev is the record before it, or -1 */
-static int nxfs_buf_find(const uint8_t *buf, const char *name, uint32_t name_len, int *prev) {
+/* Letter case of A to Z, the same rule as FAT and System Integrity Protection.
+ * All other bytes of a name are compared as they are. */
+static char nxfs_lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+
+/* Position of @name, or -1; @prev is the record before it, or -1. With
+ * @any_case also a name that differs in letter case only. */
+static int nxfs_buf_find(const uint8_t *buf, const char *name, uint32_t name_len, int any_case, int *prev) {
     int before = -1;
     uint32_t len;
     for (uint32_t pos = 0; (len = nxfs_record(buf, pos)) != 0; pos += len) {
@@ -1157,7 +1162,7 @@ static int nxfs_buf_find(const uint8_t *buf, const char *name, uint32_t name_len
         if (de->inode != 0 && nxfs_record_name(de) == name_len) {
             const char *n = (const char *)buf + pos + NXFS_DIRENT_HEAD;
             uint32_t i = 0;
-            while (i < name_len && n[i] == name[i]) i++;
+            while (i < name_len && (n[i] == name[i] || (any_case && nxfs_lower(n[i]) == nxfs_lower(name[i])))) i++;
             if (i == name_len) {
                 if (prev) *prev = before;
                 return (int)pos;
@@ -1224,8 +1229,14 @@ static int nxfs_dir_refresh(vfs_node_t *dir) {
     return VFS_OK;
 }
 
-/* Find @name: the block (left in @buf), and the position of its record and of
- * the one before it. VFS_ERR_NOT_FOUND when there is none. */
+/*
+ * Find @name: the block (left in @buf), and the position of its record and of
+ * the one before it. VFS_ERR_NOT_FOUND when there is none.
+ *
+ * Letter case does not matter, but the exact spelling comes first: a volume
+ * from before 2026-12-25 can hold two names that differ in case only, and both
+ * files must stay reachable. Otherwise the first name in the directory counts.
+ */
 static int nxfs_dir_find(vfs_node_t *dir, const char *name, uint8_t *buf, uint64_t *block, int *pos, int *prev) {
     int rc = nxfs_dir_refresh(dir);
     if (rc != VFS_OK) return rc;
@@ -1233,15 +1244,28 @@ static int nxfs_dir_find(vfs_node_t *dir, const char *name, uint8_t *buf, uint64
     uint32_t name_len = (uint32_t)nxfs_strlen(name);
     if (name_len == 0 || name_len > NXFS_NAME_MAX) return VFS_ERR_NOT_FOUND;
     
+    uint64_t other = 0;                     /* block with another spelling */
+    int other_pos = -1, other_prev = -1;
     for (uint64_t n = 0; (*block = nxfs_dir_block((nxfs_file_t *)dir->private_data, n)) != 0; n++) {
         if (nxfs_load(nxfs, *block, buf) != VFS_OK) {
             serial_puts("[NXFS] ERROR: cannot read a directory block\n");
             return VFS_ERR_IO;
         }
-        *pos = nxfs_buf_find(buf, name, name_len, prev);
+        *pos = nxfs_buf_find(buf, name, name_len, 0, prev);
         if (*pos >= 0) return VFS_OK;
+        if (other) continue;
+        other_pos = nxfs_buf_find(buf, name, name_len, 1, &other_prev);
+        if (other_pos >= 0) other = *block;
     }
-    return VFS_ERR_NOT_FOUND;
+    if (!other) return VFS_ERR_NOT_FOUND;
+    if (nxfs_load(nxfs, other, buf) != VFS_OK) {
+        serial_puts("[NXFS] ERROR: cannot read a directory block\n");
+        return VFS_ERR_IO;
+    }
+    *block = other;
+    *pos = other_pos;
+    *prev = other_prev;
+    return VFS_OK;
 }
 
 /* 1 = has entries besides . and .., 0 = empty, < 0 = VFS_ERR_* */
@@ -1424,7 +1448,7 @@ static int nxfs_set_parent(nxfs_mount_t *nxfs, uint64_t n, uint64_t parent) {
     uint8_t *buf = nxfs_buffer();
     if (!buf) return VFS_ERR_NO_MEM;
     rc = block ? nxfs_load(nxfs, block, buf) : VFS_ERR_IO;
-    int pos = rc == VFS_OK ? nxfs_buf_find(buf, "..", 2, NULL) : -1;
+    int pos = rc == VFS_OK ? nxfs_buf_find(buf, "..", 2, 0, NULL) : -1;
     if (pos >= 0 && ((nxfs_dirent_t *)(buf + pos))->inode != parent) {
         ((nxfs_dirent_t *)(buf + pos))->inode = parent;
         rc = nxfs_store(nxfs, block, buf);
@@ -1667,7 +1691,7 @@ static int nxfs_is_within(nxfs_mount_t *nxfs, uint64_t dir, uint64_t n) {
         uint64_t block = rc == VFS_OK ? nxfs_dir_block(&file, 0) : 0;
         if (rc == VFS_OK) nxfs_chain_put(file.more);
         if (rc == VFS_OK) rc = block ? nxfs_load(nxfs, block, buf) : VFS_ERR_IO;
-        int pos = rc == VFS_OK ? nxfs_buf_find(buf, "..", 2, NULL) : -1;
+        int pos = rc == VFS_OK ? nxfs_buf_find(buf, "..", 2, 0, NULL) : -1;
         if (rc == VFS_OK && pos < 0) rc = VFS_ERR_IO;
         if (rc == VFS_OK) dir = ((nxfs_dirent_t *)(buf + pos))->inode;
         else serial_puts("[NXFS] ERROR: cannot follow a folder's .. entries\n");
@@ -1684,6 +1708,10 @@ static int nxfs_is_within(nxfs_mount_t *nxfs, uint64_t dir, uint64_t n) {
  * leaves one of them. Otherwise the move is noted first, and the new name is
  * on the media before the old one goes; after a power cut in between, the next
  * mount removes the old one. (Version 1 has no note: both names stay.)
+ *
+ * A name that is there already is refused, unless it is the file's own: that
+ * changes the letter case. Both spellings are equally long, so this is always
+ * the case of one write.
  */
 static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
                            vfs_node_t *new_parent, const char *new_name) {
@@ -1695,12 +1723,19 @@ static int nxfs_vfs_rename(vfs_node_t *old_parent, const char *old_name,
     
     uint8_t *buf = nxfs_buffer();
     if (!buf) return VFS_ERR_NO_MEM;
-    uint64_t block;
-    int pos, prev, uncertain;
+    uint64_t block, taken = 0;
+    int pos, prev, uncertain, taken_pos = -1;
     int rc = nxfs_settle(nxfs, NULL);
-    if (rc == VFS_OK) rc = nxfs_exists(new_parent, new_name);
-    if (rc > 0) rc = VFS_ERR_EXIST;
-    if (rc == 0) rc = nxfs_dir_find(old_parent, old_name, buf, &block, &pos, &prev);
+    if (rc == VFS_OK) {
+        rc = nxfs_dir_find(new_parent, new_name, buf, &taken, &taken_pos, &prev);
+        if (rc == VFS_ERR_NOT_FOUND) {
+            taken = 0;
+            rc = VFS_OK;
+        }
+    }
+    if (rc == VFS_OK) rc = nxfs_dir_find(old_parent, old_name, buf, &block, &pos, &prev);
+    /* The same record, not only the same inode: a damaged volume can have two */
+    if (rc == VFS_OK && taken && (taken != block || taken_pos != pos)) rc = VFS_ERR_EXIST;
     if (rc != VFS_OK) {
         kfree(buf);
         return rc;

@@ -176,9 +176,7 @@ def normal(vm, out, check):
     a = answers(vm)
     q.log("normal: " + str(a))
     check(a.pop("read beside the account store", "") == "no", "it does not get at the account store's folder")
-    if q.partitioned(vm.image):         # NXFS tells /users/ANA from /Users/ana
-        check(a.pop("read it in other letters", "") == "no", "NXFS finds a file only as it is spelled")
-    check(len(a) == (9 if q.partitioned(vm.image) else 10) and set(a.values()) == {"yes"}, "personal files are there for programs as usual")
+    check(len(a) == 10 and set(a.values()) == {"yes"}, "personal files are there for programs as usual")
 
 
 def second_disk(image, work):

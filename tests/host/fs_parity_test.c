@@ -117,12 +117,23 @@ static void test_calls(void) {
     CHECK(s.free_blocks > 0 && s.free_blocks < s.total_blocks && s.block_size && !s.read_only, "%s: free space", fs_name());
 }
 
-/* How letter case works. The two differ today: a decision for the owner. */
+/* Letter case does not matter, and a name stays as it was typed (owner, 2026-12-25) */
 static void test_case(void) {
     as(AS_USER);
     SAME(touch("/Users/Case.txt"), VFS_OK);
-    SAME(there("/Users/case.TXT"), !nxfs);
-    SAME(touch("/Users/case.TXT"), nxfs ? VFS_OK : VFS_ERR_EXIST);
+    SAME(there("/Users/case.TXT"), 1);
+    SAME(there("/USERS/CASE.TXT"), 1);
+    SAME(touch("/Users/case.TXT"), VFS_ERR_EXIST);
+    SAME(mkdir_("/Users/CASE.txt"), VFS_ERR_EXIST);
+    SAME(vfs_rename("/Users/Case.txt", "/Users/Case.txt"), VFS_OK);
+    SAME(vfs_rename("/users/case.txt", "/Users/cAsE.txt"), VFS_OK);
+    vfs_dirent_t e[32];
+    uint32_t n = 0, found = 0;
+    SAME(vfs_readdir("/Users", e, 32, &n), VFS_OK);
+    for (uint32_t i = 0; i < n; i++) found += strcmp(e[i].name, "cAsE.txt") == 0;
+    SAME((int)found, 1);
+    SAME(vfs_unlink("/Users/CASE.TXT"), VFS_OK);
+    SAME(there("/Users/cAsE.txt"), 0);
 }
 
 /* Names FAT has no room for */

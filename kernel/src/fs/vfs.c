@@ -56,9 +56,15 @@ static int vfs_strcmp(const char *a, const char *b) {
     return *a - *b;
 }
 
-static int vfs_strncmp(const char *a, const char *b, int n) {
-    while (n > 0 && *a && *a == *b) { a++; b++; n--; }
-    return n == 0 ? 0 : *a - *b;
+static char vfs_lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+
+/* Does @path start with the @n characters of @mount_path? Letter case does not
+ * matter: FAT and NXFS ignore it, so "/efi" must not lead to the empty folder
+ * that "/EFI" is mounted over. */
+static int vfs_below(const char *path, const char *mount_path, int n) {
+    int i = 0;
+    while (i < n && path[i] && vfs_lower(path[i]) == vfs_lower(mount_path[i])) i++;
+    return i == n;
 }
 
 static void *vfs_memset(void *s, int c, size_t n) {
@@ -282,7 +288,7 @@ static vfs_mount_t *vfs_find_mount(const char *path) {
         if (mounts[i].root == NULL) continue;
         
         int len = vfs_strlen(mounts[i].path);
-        if (len > best_len && vfs_strncmp(path, mounts[i].path, len) == 0) {
+        if (len > best_len && vfs_below(path, mounts[i].path, len)) {
             if (path[len] == '/' || path[len] == '\0') {
                 best = &mounts[i];
                 best_len = len;

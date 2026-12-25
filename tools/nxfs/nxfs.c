@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -217,6 +218,12 @@ static void put_tree(const char *from, const char *path) {
     int n = scandir(from, &e, NULL, by_name);
     if (n < 0) die("cannot read %s: %s", from, strerror(errno));
     make_dir(path);
+    /* The volume ignores letter case: the second file would replace the first */
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < i; j++) {
+            if (strcasecmp(e[i]->d_name, e[j]->d_name) == 0) die("%s: %s and %s differ in letter case only", from, e[j]->d_name, e[i]->d_name);
+        }
+    }
     for (int i = 0; i < n; i++) {
         const char *name = e[i]->d_name;
         if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
@@ -441,7 +448,11 @@ static void check_dir(uint64_t n, uint64_t parent, const pieces_t *l, const char
                     continue;
                 }
                 if (de->name_len == 0 || strlen(name) != de->name_len || strchr(name, '/')) problem("%s: has a name that no path can reach", path);
-                for (size_t j = 0; j < names_n; j++) if (strcmp(names[j], name) == 0) problem("%s: has the name %s twice", path, name);
+                for (size_t j = 0; j < names_n; j++) {
+                    if (strcmp(names[j], name) == 0) problem("%s: has the name %s twice", path, name);
+                    /* Possible until 2026-12-25; each is still found as it is spelled */
+                    else if (strcasecmp(names[j], name) == 0) printf("NOTE: %s: %s and %s differ in letter case only\n", path, names[j], name);
+                }
                 if (names_n == names_cap && !(names = realloc(names, (names_cap = names_cap * 2 + 64) * sizeof(*names)))) die("out of memory");
                 strcpy(names[names_n++], name);
                 snprintf(child, sizeof(child), "%s/%s", n == sb->root_inode ? "" : path, name);

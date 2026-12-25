@@ -40,8 +40,8 @@ static int g_rule_count = 0;
 /* ============ Default Protected Paths ============ */
 
 /*
- * Matching is case-insensitive (FAT is; on NXFS it protects more spellings
- * than there are files, never fewer) and boundary-aware:
+ * Matching is case-insensitive, by the same rule as FAT and NXFS (A to Z only),
+ * and boundary-aware:
  * "/System" matches "/System" and "/System/x" but not
  * "/SystemX". recursive = 0 makes a rule match the path itself only, and
  * an exact rule beats a recursive rule for the same path.
