@@ -389,21 +389,18 @@ void nx_kernel_start(void) {
         
         /*
          * FAULT TOLERANCE: Register desktop service BEFORE launch so the
-         * watchdog and fault router know about it.
+         * fault router knows about it. desktop_supervisor.c starts it again
+         * and logs when it hangs; the watchdog has no part in that.
          */
         extern int svc_register(const char *name);
         extern void svc_set_state(int id, int state);
         extern void svc_set_failed(int id);
-        extern int watchdog_register(const char *name, uint32_t timeout_ms);
-        extern void watchdog_enable(void);
         
         #define SVC_STATE_STARTING 1
         #define SVC_STATE_RUNNING  2
         
         int desktop_svc_id = svc_register("desktop");
         svc_set_state(desktop_svc_id, SVC_STATE_STARTING);
-        (void)watchdog_register("desktop", 10000);
-        watchdog_enable();
         serial_puts("[KERNEL] Desktop service registered (STARTING)\n");
         
         /*

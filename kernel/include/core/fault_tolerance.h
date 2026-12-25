@@ -40,7 +40,6 @@ void fault_route(uint64_t vector, uint64_t error_code, uint64_t rip, uint64_t cs
 int svc_register(const char *name);
 void svc_set_running(int id);
 void svc_set_recovered(int id);
-int svc_recovery_pending(char *out_name, int max_len);
 svc_state_t svc_get_state(int id);
 int is_safe_halt_mode(void);
 
@@ -71,7 +70,7 @@ void watchdog_disable(void);
 int watchdog_register(const char *name, uint32_t timeout_ms);
 void watchdog_activity(int id);
 void watchdog_scheduler_tick(void);
-void watchdog_check(void);
+void watchdog_check(void);         /* no callers; see watchdog.c before adding one */
 void watchdog_suspend(int id);
 void watchdog_resume(int id);
 uint64_t watchdog_get_scheduler_ticks(void);
