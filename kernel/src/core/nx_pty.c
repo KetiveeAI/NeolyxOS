@@ -41,6 +41,7 @@ typedef struct nx_pty {
     uint8_t       master_open;    /* the master's open file exists */
     uint8_t       slave_open;
     uint32_t      fg_job;         /* 0 = none */
+    uint8_t       intr_pending;   /* a Ctrl-C found no program to end */
     nx_pty_size_t size;
     uint32_t      creator_pid;    /* NX_PTY_PROC_MAX accounting */
     uint64_t      creator_start;
@@ -98,6 +99,32 @@ static uint32_t end_job(uint32_t job, int code) {
     return n;
 }
 
+/*
+ * Ctrl-C. When no program is there to end, it is kept for the job that becomes
+ * the foreground job next: a shell may be about to start it. It is forgotten
+ * when the slave reads input typed after it, or when a process sets no job or
+ * its own (pty.set_fg, NX_SPAWN_FG), so it never ends a later command.
+ */
+static void interrupt_fg(nx_pty_t *t) {
+    uint32_t n = end_job(t->fg_job, NX_STATUS_INTERRUPT);
+    t->intr_pending = (n == 0);
+    pty_log(t, "Ctrl-C: ended job ");
+    log_dec(t->fg_job);
+    serial_puts(" (");
+    log_dec(n);
+    serial_puts(n ? " processes)\n" : " processes), kept for the next job\n");
+}
+
+/* The foreground job has just been set to a job of process p. */
+static void deliver_kept_interrupt(nx_pty_t *t, const process_t *p) {
+    if (!t->intr_pending) return;
+    t->intr_pending = 0;
+    if (t->fg_job != 0 && p && t->fg_job != p->job) {
+        interrupt_fg(t);
+        t->intr_pending = 0;            /* used up, whatever it found */
+    }
+}
+
 uint32_t nx_pty_count(void) {
     uint32_t n = 0;
     for (int i = 0; i < NX_PTY_MAX; i++) if (g_ptys[i]) n++;
@@ -140,6 +167,7 @@ int64_t nx_pty_read(nx_file_t *f, uint64_t ubuf, uint64_t count) {
         } else {
             int32_t n = nx_ldisc_read(&t->ld, bounce, want);
             if (n >= 0) {
+                if (n > 0) t->intr_pending = 0;     /* typed after the Ctrl-C */
                 if (n > 0 && syscall_copy_to_user((void *)ubuf, bounce, (uint32_t)n) != 0) {
                     nx_io_wake_all();
                     return -EFAULT;
@@ -176,17 +204,7 @@ int64_t nx_pty_write(nx_file_t *f, uint64_t ubuf, uint64_t count) {
         if (is_master) {
             uint32_t ev = 0;
             used = nx_ldisc_input(&t->ld, bounce, want, &ev);
-            if (ev & NX_LDISC_EV_INTR) {
-                uint32_t job = t->fg_job;
-                uint32_t n = end_job(job, NX_STATUS_INTERRUPT);
-                serial_puts("[PTY] pty");
-                log_dec((uint64_t)t->index);
-                serial_puts(" Ctrl-C: ended job ");
-                log_dec(job);
-                serial_puts(" (");
-                log_dec(n);
-                serial_puts(" processes)\n");
-            }
+            if (ev & NX_LDISC_EV_INTR) interrupt_fg(t);
         } else {
             used = nx_ldisc_output(&t->ld, bounce, want);
         }
@@ -230,6 +248,27 @@ void nx_pty_release(nx_file_t *f) {
     }
     nx_io_wake_all();
     if (!t->master_open && !t->slave_open) free_pty(t);
+}
+
+/* ============ Foreground job at spawn (NX_SPAWN_FG) ============ */
+
+int nx_pty_fg_check(const nx_file_t *f) {
+    if (!is_pty(f)) return -ENOTTY;
+    /* After a hang-up nothing could end the new job any more */
+    return ((const nx_pty_t *)f->obj)->master_open ? 0 : -EIO;
+}
+
+/* The job is the new child's, so the rule of pty.set_fg (own or a child's
+ * job, through an fd the caller holds) is met by construction. */
+void nx_pty_fg_set(nx_file_t *f, uint32_t job) {
+    if (nx_pty_fg_check(f) != 0) return;
+    ((nx_pty_t *)f->obj)->fg_job = job;
+}
+
+/* Not in nx_pty_fg_set: there the child is not on the ready queue yet, and
+ * ending a process takes it off that queue. */
+void nx_pty_fg_started(nx_file_t *f) {
+    if (is_pty(f)) deliver_kept_interrupt((nx_pty_t *)f->obj, process_current());
 }
 
 /* ============ Syscalls ============ */
@@ -397,5 +436,6 @@ int64_t sys_pty_set_fg_impl(uint64_t fd, uint64_t job, uint64_t a3, uint64_t a4,
         return -EPERM;
     }
     t->fg_job = j;
+    deliver_kept_interrupt(t, proc);
     return 0;
 }

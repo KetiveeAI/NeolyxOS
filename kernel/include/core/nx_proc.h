@@ -38,7 +38,10 @@
 #define NX_SPAWN_GRANT_PROC_ADMIN 0x8u /* the child may end and lower any non-system process.
                                         * Only a system caller may set it (-EPERM); never
                                         * inherited, dropped by exec, logged on every use */
-#define NX_SPAWN_FLAGS_ALL   0xFu
+#define NX_SPAWN_FG          0x10u /* the child's job becomes the foreground job of the PTY
+                                    * open at pty_fd, before the child can run. Needs the
+                                    * v2 struct (-EINVAL). A failed spawn changes nothing */
+#define NX_SPAWN_FLAGS_ALL   0x1Fu
 #define NX_SPAWN_FD_MAX      16    /* fd map entries */
 
 /* Argument limits shared by spawn_ex (section 4.4) */
@@ -62,12 +65,17 @@ typedef struct {
     uint32_t fd_count;        /* 0..NX_SPAWN_FD_MAX */
     uint32_t job;             /* 0 = caller's job; else a job id. 0 with NEW_JOB */
     uint64_t cwd;             /* user pointer: working directory, or 0 = caller's */
-} nx_spawn_args_t;            /* v1: 56 bytes */
+    /* v1 ends here (56 bytes); callers built with it keep working */
+    int32_t  pty_fd;          /* NX_SPAWN_FG: an open PTY fd of the caller; else ignored */
+    uint32_t reserved;        /* 0 */
+} nx_spawn_args_t;            /* v2: 64 bytes */
 
 #define NX_SPAWN_ARGS_V1_SIZE 56u
+#define NX_SPAWN_ARGS_V2_SIZE 64u
 
 _Static_assert(sizeof(nx_spawn_fd_t) == 8, "nx_spawn_fd_t is 8 bytes");
-_Static_assert(sizeof(nx_spawn_args_t) == NX_SPAWN_ARGS_V1_SIZE, "nx_spawn_args_t v1 is 56 bytes");
+_Static_assert(sizeof(nx_spawn_args_t) == NX_SPAWN_ARGS_V2_SIZE, "nx_spawn_args_t v2 is 64 bytes");
+_Static_assert(__builtin_offsetof(nx_spawn_args_t, pty_fd) == NX_SPAWN_ARGS_V1_SIZE, "v1 is the first 56 bytes");
 
 /* wait_ex flags */
 #define NX_WAIT_NOHANG       0x1u

@@ -42,6 +42,7 @@
 #define NXSH_SPAWN_WAITABLE  0x1u
 #define NXSH_SPAWN_NEW_JOB   0x2u
 #define NXSH_SPAWN_LOG_STDIO 0x4u
+#define NXSH_SPAWN_FG        0x10u      /* v2: the job is pty_fd's foreground job from the start */
 #define NXSH_SPAWN_FD_MAX    16
 
 typedef struct {
@@ -59,9 +60,11 @@ typedef struct {
     uint32_t fd_count;
     uint32_t job;
     uint64_t cwd;
+    int32_t  pty_fd;
+    uint32_t reserved;
 } nxsh_spawn_args_t;
 
-_Static_assert(sizeof(nxsh_spawn_args_t) == 56, "spawn_ex args v1 are 56 bytes");
+_Static_assert(sizeof(nxsh_spawn_args_t) == 64, "spawn_ex args v2 are 64 bytes");
 
 /* PTY modes and size (62-64), section 8 */
 #define NXSH_PTY_ECHO        0x01u
