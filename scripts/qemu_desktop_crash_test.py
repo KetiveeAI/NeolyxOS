@@ -2,7 +2,7 @@
 """NeolyxOS - what happens when the desktop crashes.
 
 Ends the desktop on purpose, in several ways, and checks what the kernel does
-(docs/kernel/proposals/desktop-crash-recovery.md, steps 3 to 5):
+(docs/kernel/proposals/desktop-crash-recovery.md, steps 3 to 6):
 
   lock     signed in, a crash with unsaved text in Notes: the old picture is
            gone at once, the desktop comes back locked, keys typed meanwhile
@@ -19,6 +19,10 @@ Ends the desktop on purpose, in several ways, and checks what the kernel does
   stop     S on the text screen opens Rescue without a restart: a program that
            could use personal files before cannot any more, also after a crash
            of that Rescue
+  hang     an endless loop: one line in the log after 10 seconds, nothing is
+           ended; none while the desktop is only idle, and again after a restart
+  slow     an app update that takes longer than that: logged when it starts
+           and stops being slow, and the update is completed
   image    the copy of the desktop in memory was changed: it is not started
 
 Needs an image with a desktop that has the crash keys:
@@ -59,6 +63,8 @@ NOTE = "crash test note"
 PASSWORD, WRONG = "Neolyx-Beta7", "neolyx-Beta7"    # of qemu_setup_test.sh's throwaway account
 UP = b"[DESKTOPD] the desktop is started again"
 SIGN_IN = b"[LOCK] sign-in shown"
+HUNG = b"[DESKTOPD] WARNING: the desktop has not asked for input for"
+AGAIN = b"[DESKTOPD] the desktop asks for input again after"
 
 
 def wait_for_other_vms():
@@ -308,19 +314,40 @@ def leaves(vm, out, check):
     check(not is_text_screen(picture(vm, os.path.join(out, "exit-back.ppm"))), "it is on the screen")
 
 
-def install(vm, out, check):
-    """The desktop does not look at keys while it installs, so its code is
-    overwritten in the middle of it"""
+def desktop_code(vm, check):
+    """The part of the desktop that may be executed: address, content"""
     elf = subprocess.run(["mtype", "-i", vm.image, "::/EFI/BOOT/desktop.elf"], stdout=subprocess.PIPE).stdout
     at, count = struct.unpack_from("<Q", elf, 32)[0], struct.unpack_from("<H", elf, 56)[0]
-    code = None                             # the segment that may be executed: address, offset, size
+    code = None
     for i in range(count):
         kind, flags, off, addr, _, size = struct.unpack_from("<IIQQQQ", elf, at + i * 56)
         if kind == 1 and flags & 1:
-            code = addr, off, size
+            code = addr, elf[off:off + size]
     check(code is not None, "the desktop's code is found")
-    addr, off, size = code
+    return code
 
+
+def destroy(vm, code):
+    """Overwrite the desktop's code while it runs. Returns whether it was hit"""
+    addr, content = code
+    dbg = Debugger(vm)
+    hit = False
+    for _ in range(300):                    # until the desktop is the process that runs
+        if dbg.read(addr, 64) == content[:64]:
+            hit = True
+            break
+        dbg.go()
+        dbg.halt()
+    if hit:                                 # hlt, which no program may use; one byte, so it fits anywhere
+        dbg.write(addr, b"\xf4" * len(content))
+    dbg.close()
+    return hit
+
+
+def install(vm, out, check):
+    """The desktop does not look at keys while it installs, so its code is
+    overwritten in the middle of it"""
+    code = desktop_code(vm, check)
     disk = q.Volume(vm.image)
     said = vm.start_install()
     check(said is None, "an update is started" + (": " + said if said else ""))
@@ -328,17 +355,7 @@ def install(vm, out, check):
     while not disk.staged() and time.time() < end:
         time.sleep(0.02)
     check(disk.staged(), "the new version is being written")
-    dbg = Debugger(vm)
-    hit = False
-    for _ in range(300):                    # until the desktop is the process that runs
-        if dbg.read(addr, 64) == elf[off:off + 64]:
-            hit = True
-            break
-        dbg.go()
-        dbg.halt()
-    if hit:
-        dbg.write(addr, b"\xf4" * size)     # hlt, which no program may use; one byte, so it fits anywhere
-    dbg.close()
+    hit = destroy(vm, code)
     vm.write_limit(0)
     disk.close()
     check(hit, "the desktop was hit in the middle of it")
@@ -443,6 +460,47 @@ def stop_to_rescue(vm, out, check):
     check(m.names(vm.image, m.NOTES) == files, "no personal file was added, moved or deleted")
 
 
+def gaps(vm, what):
+    """The milliseconds without a question for input in these log lines"""
+    return [int(n) for n in re.findall(re.escape(what) + rb" (\d+) ms", vm.text())]
+
+
+def hang(vm, out, check):
+    code = desktop_code(vm, check)
+    time.sleep(12)
+    check(not gaps(vm, HUNG), "an idle desktop is not reported")
+    vm.key("f10", 0)
+    check(vm.wait(b"[CRASHTEST] endless loop", 5) and times(vm, HUNG, 1, 15), "an endless loop is reported")
+    said = gaps(vm, HUNG)
+    q.log("hang: %s" % said)
+    check(len(said) == 1 and 10000 <= said[0] < 12500, "after 10 seconds")
+    time.sleep(12)
+    check(len(gaps(vm, HUNG)) == 1, "once, not again and again")
+    check(b"[DESKTOPD] the desktop ended" not in vm.text(), "it is not ended")
+    check(destroy(vm, code) and times(vm, q.READY, 2, 20), "when it does end, it comes back")
+    time.sleep(1.5)
+    check(not gaps(vm, AGAIN), "the new one is not taken for the old one")
+    vm.key("f10", 0)
+    check(times(vm, HUNG, 2, 15), "a hang of the new one is reported too")
+
+
+def slow(vm, out, check):
+    said = vm.start_install()
+    check(said is None, "an update is started" + (": " + said if said else ""))
+    start = time.time()
+    vm.write_limit(1)                       # one write a second, with nearly all of them still to do
+    time.sleep(16)
+    check(b"nxinstall: updated" not in vm.text(), "it takes long")
+    vm.write_limit(0)
+    check(vm.wait(b"nxinstall: updated /Applications/CutTest.app", 30), "the update is completed")
+    check(times(vm, AGAIN, 1, 10), "the long gap is reported")
+    took = (time.time() - start) * 1000
+    before, after = gaps(vm, HUNG), gaps(vm, AGAIN)
+    q.log("slow: %s, again after %s, at most %d" % (before, after, took))
+    check(len(before) <= 1 and len(after) == 1 and 15000 <= after[0] <= took + 1000, "with its real length, once")
+    check(b"[DESKTOPD] the desktop ended" not in vm.text(), "the desktop was not ended")
+
+
 def image(vm, out, check):
     m = re.search(rb"Desktop image reserved: 0x([0-9A-Fa-f]+)", vm.text())
     check(m is not None, "the place of the image is known")
@@ -464,12 +522,12 @@ def image(vm, out, check):
 
 TESTS = (("lock", lock, ()), ("virtio", virtio, VIRTIO), ("busy", busy, ()), ("exit", leaves, ()),
          ("install", install, ()), ("rescue", rescue, ()), ("stop", stop_to_rescue, ()),
-         ("image", image, ()))
+         ("hang", hang, ()), ("slow", slow, ()), ("image", image, ()))
 
 
 def disk_for(name, a, work):
     """A private disk for one test"""
-    if name == "install":
+    if name in ("install", "slow"):
         return q.make_image(a.image, work)
     if name == "rescue":
         return b.make_image(a.image, work, "disk.img", "/apps/personaltest")
@@ -532,6 +590,8 @@ def main():
                 check(vm.wait(b"[DESKTOPD] watching the desktop", 1), "it is watched")
                 time.sleep(1.5)
             test(vm, out, check)
+            if name not in ("hang", "slow"):
+                check(HUNG not in vm.text() and AGAIN not in vm.text(), "no hang is reported")
             check(b"KERNEL EXCEPTION" not in vm.text() and b"KERNEL PANIC" not in vm.text(), "the kernel is fine")
         except Exception as e:          # report it and go on with the next one
             check(False, "stopped: %r" % e)
