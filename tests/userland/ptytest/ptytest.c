@@ -12,7 +12,8 @@
  *      the exit status; NOHANG returns 0 while the child runs.
  *   3. NX_SPAWN_FG: bad arguments refused, the old 56-byte struct still
  *      accepted, a failed spawn leaves the foreground job alone, and Ctrl-C
- *      sent as early as possible always ends the new program.
+ *      sent as early as possible always ends the new program. A Ctrl-C that
+ *      comes before the program is kept for it, and for no later one.
  *   4. PTY: open, size and mode get/set with their limits; -ENOTTY on a
  *      pipe; then /bin/nxsh on the slave, driven through the master like
  *      the Terminal does: a command, a pipe, a redirect, an exit status,
@@ -337,6 +338,21 @@ static int32_t status_of(long pid, uint32_t ms) {
     return -1;
 }
 
+/* 1 when a new foreground program is still there after 200 ms, and a Ctrl-C
+ * then ends it. */
+static int stays(int slave, int master, int log) {
+    long pid = spawn_cat(slave, sizeof(spawn_args_t), SPAWN_WAITABLE | SPAWN_NEW_JOB | SPAWN_FG,
+                         slave, 0, "/bin/cat");
+    if (pid <= 0) return 0;
+    nxsys_sleep(200);
+    long w = sc(SYS_WAIT_EX, pid, 0, WAIT_NOHANG);
+    if (w != 0) return 0;
+    nxsys_write(master, "\x03", 1);
+    int32_t st = status_of(pid, 3000);
+    if (st != 130 && log) logs("  later Ctrl-C gave status ", "", st, 1);
+    return st == 130;
+}
+
 #define FG_ROUNDS 60
 
 static void test_spawn_fg(void) {
@@ -371,6 +387,7 @@ static void test_spawn_fg(void) {
         check(w == 0, "fg: without the flag Ctrl-C does not end it", w);
         nxsys_proc_kill((uint32_t)r, NXSYS_PROC_KILL_KILL, 0);
         if (w == 0) sc(SYS_WAIT_EX, r, 0, 0);
+        sc(SYS_PTY_SET_FG, slave, 0, 0);        /* forget the kept Ctrl-C */
     }
 
     r = spawn_cat(slave, v2, fl | SPAWN_FG, slave, 0, "/bin/cat");
@@ -378,13 +395,15 @@ static void test_spawn_fg(void) {
     if (r > 0) {
         long bad = spawn_cat(slave, v2, fl | SPAWN_FG, slave, 0, "/bin/no-such-program");
         check(bad == -E_NOENT, "fg: missing program -> -ENOENT", bad);
+        nxsys_sleep(50);
+        check(sc(SYS_WAIT_EX, r, 0, WAIT_NOHANG) == 0, "fg: the program still runs", r);
         nxsys_write(master, "\x03", 1);
         int32_t st = status_of(r, 3000);
         check(st == 130, "fg: a failed spawn left the foreground job alone", st);
     }
 
     /* As early as possible, after giving the CPU away, and a little later */
-    int lost = 0, failed = 0;
+    int lost = 0, failed = 0, st = 0;
     for (int i = 0; i < FG_ROUNDS; i++) {
         long pid = spawn_cat(slave, v2, fl | SPAWN_FG, i & 1 ? master : slave, 0, "/bin/cat");
         if (pid <= 0) { failed++; continue; }
@@ -398,6 +417,37 @@ static void test_spawn_fg(void) {
     }
     check(failed == 0, "fg: every start worked (failed)", failed);
     check(lost == 0, "fg: no early Ctrl-C was lost (lost)", lost);
+
+    /* Ctrl-C before the program exists: kept for it, used once, and gone
+     * when something typed later has been read or no job is set */
+    nxsys_write(master, "\x03", 1);
+    r = spawn_cat(slave, v2, fl | SPAWN_FG, slave, 0, "/bin/cat");
+    st = r > 0 ? status_of(r, 3000) : -2;
+    check(st == 130, "early: Ctrl-C before the start ends the program", st);
+    check(stays(slave, master, 1), "early: used only once", 0);
+
+    nxsys_write(master, "\x03", 1);
+    r = spawn_cat(slave, v2, fl, slave, 0, "/bin/cat");
+    if (r > 0) {
+        nxsys_sleep(100);
+        long w = sc(SYS_WAIT_EX, r, 0, WAIT_NOHANG);
+        check(w == 0, "early: a program that is not the foreground job lives", w);
+        sc(SYS_PTY_SET_FG, slave, r, 0);
+        st = status_of(r, 3000);
+        check(st == 130, "early: pty.set_fg uses it too", st);
+    } else {
+        check(0, "early: program started", r);
+    }
+
+    nxsys_write(master, "\x03", 1);
+    sc(SYS_PTY_SET_FG, slave, 0, 0);
+    check(stays(slave, master, 1), "early: forgotten when no job is set", 0);
+
+    char line[8];
+    nxsys_write(master, "\x03x\r", 3);
+    r = nxsys_read(slave, line, sizeof(line));
+    check(r == 2 && line[0] == 'x', "early: a line typed after it is read", r);
+    check(stays(slave, master, 1), "early: forgotten once that line was read", 0);
 
     /* After a hang-up nothing could end the job: refused */
     nxsys_close(master);
@@ -428,6 +478,20 @@ static int quiet_step(const char *line, const char *want) {
     g_out[0] = '\0';
     send(line);
     return read_until(g_master, want, 15000);
+}
+
+/* Ctrl-C as soon as the shell has handed the terminal over (canonical mode
+ * is back), whether the program has started by then or not. */
+static void early_rounds(const char *what) {
+    int bad = 0;
+    for (int i = 0; i < 20 && !bad; i++) {
+        send("/bin/cat\r");
+        uint64_t end = nxsys_time() + 15000;
+        while (!(sc(SYS_PTY_GET_MODE, g_master, 0, 0) & PTY_CANON) && nxsys_time() < end) nxsys_yield();
+        if (!quiet_step("\x03", "nxsh ~ ! ") || !wait_cats(0, 3000)) bad = 1;
+    }
+    check(!bad, what, bad);
+    if (bad) logs("  output: ", g_out, 0, 0);
 }
 
 static void test_pty(void) {
@@ -543,10 +607,15 @@ static void test_pty(void) {
     check(!bad, "nxsh: Ctrl-C right after the start, 15 times", bad);
     if (bad) logs("  output: ", g_out, 0, 0);
 
+    early_rounds("nxsh: Ctrl-C as soon as the shell has the line, 20 times");
+
     /* A nested shell stays the foreground job after it has run a program */
     step("/bin/nxsh\r", "Type 'help'", "nxsh: second nested shell");
     check(read_until(g_master, "$ ", 15000), "nxsh: nested prompt", 0);
     step("export WHO=in\r", "nxsh ~ $ ", "nxsh: mark the nested shell");
+    early_rounds("nxsh: the same in a nested shell");
+    step("echo in=$WHO.\r", "in=in.\r\n", "nxsh: the nested shell is still there");
+    check(read_until(g_master, "nxsh ~ $ ", 15000), "nxsh: nested prompt again", 0);
     step("/bin/nxsh -c 'echo IN''NER'\r", "INNER\r\n", "nxsh: a program in the nested shell");
     check(read_until(g_master, "nxsh ~ $ ", 15000), "nxsh: nested prompt after the program", 0);
     step("\x03", "nxsh ~ ! ", "nxsh: Ctrl-C at the nested prompt after a program");
@@ -559,14 +628,15 @@ static void test_pty(void) {
     step("\x03", "nxsh ~ ! ", "nxsh: Ctrl-C ends both programs of a pipe");
     check(wait_cats(0, 3000), "nxsh: neither program is left", 0);
     step("echo pc=$?\r", "pc=130\r\n", "nxsh: pipe status 130");
+    check(read_until(g_master, "nxsh ~ $ ", 15000), "nxsh: prompt after the pipe", 0);
 
     /* A nested shell's program keeps the foreground when the outer shell
      * starts the rest of the pipe. Ctrl-C ends that program; the other one
      * then reads the end of the pipe. */
     bad = 0;
     for (int i = 0; i < 10 && !bad; i++) {
-        send("/bin/nxsh -c '/bin/cat' | /bin/cat\r");
-        if (!wait_cats(2, 15000)) bad = 1;
+        if (!quiet_step("/bin/nxsh -c '/bin/cat' | /bin/cat\r", "\r\n")) bad = 4;
+        else if (!wait_cats(2, 15000)) bad = 1;
         else if (!quiet_step("\x03", "nxsh ~ ")) bad = 2;
         else if (!wait_cats(0, 3000)) bad = 3;
     }
@@ -580,6 +650,24 @@ static void test_pty(void) {
     }
     check(!bad, "nxsh: pipe whose first program ends at once, 10 times", bad);
     if (bad) logs("  output: ", g_out, 0, 0);
+
+    /* A built-in with more output than a pipe holds (4096 bytes), for a
+     * program that ends without reading it */
+    {
+        static char set[600];
+        bad = 0;
+        for (char c = '0'; c <= '9' && !bad; c++) {
+            memcpy(set, "export BIG0=", 12);
+            set[10] = c;
+            memset(set + 12, 'x', 480);
+            set[492] = '\r';
+            set[493] = '\0';
+            if (!quiet_step(set, "\r\n") || !read_until(g_master, "nxsh ~ $ ", 15000)) bad = 1;
+        }
+        check(!bad, "nxsh: ten long variables set", bad);
+        step("env | /bin/nxsh -c 'exit 6'\r", "nxsh ~ ! ", "nxsh: built-in into a program that does not read");
+        step("echo bp=$?\r", "bp=6\r\n", "nxsh: its status 6");
+    }
 
     step("exit 3\r", "", "nxsh: exit sent");
     /* With a limit: after a lost Ctrl-C another program takes the "exit 3" */

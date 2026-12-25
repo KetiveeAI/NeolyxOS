@@ -224,6 +224,8 @@ int64_t sys_spawn_ex_impl(uint64_t uargs, uint64_t a2, uint64_t a3, uint64_t a4,
         log_dec(result);
         serial_puts(")\n");
     }
+    /* System calls do not sleep here, so the child has not run yet */
+    if (result > 0 && fg_pty) nx_pty_fg_started(fg_pty);
 
 out:
     /* The child holds its own references; drop the ones made here */

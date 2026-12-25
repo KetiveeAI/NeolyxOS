@@ -609,6 +609,9 @@ static int run_pipeline(nxsh_pipeline_t *pl) {
     /* A lone built-in with no redirection runs on the shell's own fds. */
     if (n == 1 && g_stage[0].bi && !pl->cmd[0].in_path && !pl->cmd[0].out_path &&
         !pl->cmd[0].err_path && !pl->cmd[0].err_to_out) {
+        /* No program will start: Ctrl-C can still end a nested shell whose
+         * output nobody reads. */
+        if (g_nested && g_on_pty) take_terminal_back();
         return g_stage[0].bi->fn(pl->cmd[0].argc, pl->cmd[0].argv, 1, 2);
     }
 
@@ -697,8 +700,10 @@ static int run_pipeline(nxsh_pipeline_t *pl) {
         if (!job) job = (uint32_t)pid;
         started = 1;
     }
-    /* Ctrl-C on the terminal now ends the job, not the shell: also while the
-     * built-ins below wait on a program that does not read. */
+    /* The programs have their own read ends and no built-in reads. With the
+     * shell's closed, a built-in that waits on a program that does not read
+     * goes on when that program ends, by itself or by Ctrl-C. */
+    for (int i = 0; i < n; i++) close_fd(&g_pipes[i][0]);
 
     /* 5. Built-ins in the pipeline run here, writing into their pipe. */
     for (int i = 0; i < n && ok; i++) {
@@ -880,9 +885,14 @@ static int edit_line(const char *prompt, char *line, size_t *len) {
 static int next_line(char *line, size_t *len) {
     if (!g_on_pty) return read_line(line, len);
     static char text[2 * PATH_MAX_B];
+    /* At its prompt a nested shell is the foreground job. Once it has the
+     * line it is not, so that a Ctrl-C before the program starts is kept for
+     * that program and does not end this shell. */
+    if (g_nested) take_terminal_back();
     prompt_text(text);
     if (g_can_edit && set_editing(1) == 0) {
         int r = edit_line(text, line, len);
+        if (g_nested) nxsh_pty_set_fg(0, 0);
         /* If this fails, programs would run without echo and Ctrl-C */
         if (set_editing(0) < 0 && r == 1) { put(2, "nxsh: the terminal does not respond; line not run\n"); return -1; }
         return r;

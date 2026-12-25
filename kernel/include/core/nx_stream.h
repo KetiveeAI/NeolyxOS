@@ -74,6 +74,9 @@ void    nx_pty_release(nx_file_t *f);
  * called with interrupts off before the child is on the ready queue. */
 int     nx_pty_fg_check(const nx_file_t *f);
 void    nx_pty_fg_set(nx_file_t *f, uint32_t job);
+/* After that spawn, before the caller returns to user mode: a Ctrl-C that came
+ * before the job existed ends it now. */
+void    nx_pty_fg_started(nx_file_t *f);
 
 /* ---- Log and null (section 7, NX_SPAWN_LOG_STDIO) ---- */
 

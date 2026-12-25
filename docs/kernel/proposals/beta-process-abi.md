@@ -500,7 +500,7 @@ Returns the child's PID or a negative errno. The child:
 - with `NX_SPAWN_FG` (approved by the owner 2026-12-25), its job is already
   the foreground job of the PTY open at the caller's `pty_fd` when it first
   runs. A shell that calls `pty.set_fg` after `spawn_ex` leaves a gap in which
-  the program runs but Ctrl-C and a hang-up miss it. The flag gives no new
+  the program runs, a hang-up misses it and a Ctrl-C only takes effect later. The flag gives no new
   right: the caller holds the PTY and the job is its child's, which is the
   rule of `pty.set_fg`. A failed spawn does not change the foreground job.
   `pty_fd` is named on its own because the child's fd 0 may be a pipe or a
@@ -605,8 +605,12 @@ its jobs get the slave as fds 0-2 through `spawn_ex`.
 - **Ctrl-C** (0x03) with `NX_PTY_ISIG`: the input line is discarded, `^C` and
   a newline are echoed, and if a foreground job is set, every non-system
   process in it ends with status 130 and the kernel logs
-  `[PTY] pty<N> Ctrl-C: ended job <J> (<n> processes)`. With no foreground
-  job only the line is discarded. Programs cannot catch Ctrl-C in the beta
+  `[PTY] pty<N> Ctrl-C: ended job <J> (<n> processes)`. When there is no such
+  process, the line is discarded and the Ctrl-C is kept (2026-12-25): it ends
+  the job that `NX_SPAWN_FG` or `pty.set_fg` makes the foreground job next, so
+  one typed just before a program starts is not lost. It is forgotten when it
+  was used, when the slave reads input typed after it, and when a process sets
+  0 or its own job (`pty.set_fg`, or `NX_SPAWN_FG` without a new job). Programs cannot catch Ctrl-C in the beta
   (no signals); a shell that wants to survive Ctrl-C must not set its own job
   as the foreground.
 - **`pty.set_fg`**: J must be 0, the caller's job, or the job of a child of
