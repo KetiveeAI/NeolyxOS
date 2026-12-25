@@ -32,12 +32,13 @@
 void pit_init(void);
 
 /**
- * Get current tick count since boot.
+ * Milliseconds since boot. Never goes backwards, and keeps running while
+ * interrupts are off (see pit_clock.h), except when pit_tsc_per_ms() is 0.
  */
 uint64_t pit_get_ticks(void);
 
 /**
- * Get time since boot in milliseconds.
+ * The same as pit_get_ticks().
  */
 uint64_t pit_get_uptime_ms(void);
 

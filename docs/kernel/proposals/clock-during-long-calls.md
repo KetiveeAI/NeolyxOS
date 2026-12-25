@@ -1,6 +1,8 @@
 # Proposal: a clock that keeps running during long system calls
 
-Status: **proposal, waiting for the owner. No product code.**
+Status: **approved by the owner on 2026-12-25, all three questions of section 8
+as recommended. Steps 1 and 2 of section 7 are built (section 9).** "Today" in
+sections 1 to 6 means before that.
 Ops tasks: #783 (this) and #726 (same cause, open; see section 5).
 Checked against `main` at 6fdce02 (PR #169), 2026-12-25.
 
@@ -177,3 +179,37 @@ possible, take option B for the beta and A after it.
    Shorter ends a freeze sooner; longer spares a slow but healthy disk or a busy
    host. The computer stands still for that time.
 3. Option C as a separate design after the beta? Recommended: yes.
+
+## 9. What was built (2026-12-25)
+
+- **Clock** (`include/drivers/pit_clock.h`, `pit.c`): option A. It never goes
+  backwards. When the counter goes back, the time stands still for a moment and
+  goes on from there; when the counter stops, or was not usable at start,
+  timer interrupts count.
+- **Disk** (`ahci_cmd.h`): one command may take 15 s, including the wait until
+  the port is ready, which had its own limit of 1 s. The poll limit now
+  counts only while the clock stands still; before, fast registers could have
+  ended a healthy command earlier. After a timeout the port is reset, which can
+  take up to 17 s more when the drive stays silent. NVMe and ATA are unchanged.
+- **Unix time** (`include/drivers/wall_clock.h`, `rtc.c`): compared with the CMOS
+  clock once a minute, when a program asks. If it was fast it stands still instead of
+  going back, unless the difference is more than 2 minutes: then somebody set the clock.
+  A clock set with `rtc.set` now also reaches `rtc.unix`, within a minute.
+- `desktop_supervisor.c` uses the kernel clock; its own `clock_ms()` is gone.
+
+Measured on the final code in QEMU, with KVM unless noted:
+
+| Test | Runs | Result |
+|---|---|---|
+| Update on a slow disk, missed ticks repeated (`slow`) | 3 | 16.2 s gap measured, 16.1 s on the host's clock |
+| Same, missed ticks lost for good (`lost`) | 6 | the same |
+| A write to a drive that does not answer | 5 (3 with lost ticks, 1 without KVM) | 15.0 s each, then the update completes; the clock stays within 0.05 s of the host's; Unix time agrees with the CMOS clock |
+| VM paused for 10 s | 2 | the time is right afterwards |
+| No cycle counter (`KCFLAGS=-DPIT_TEST_NO_COUNTER`) | 1 | warning in the log; `proctest`, `wintest` and `hang` pass |
+
+Without a cycle counter the old limits stay: the clock stands still during a
+system call, and only the poll limit ends a wait for a silent drive.
+
+Still open: CPU time per process (step 3, #726), and other work during disk
+waits (#784, after the beta). Not tested: real hardware, VirtualBox, VMware,
+Hyper-V, saving and restoring a VM, an NXFS system disk.

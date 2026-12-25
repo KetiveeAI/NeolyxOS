@@ -42,19 +42,21 @@
 
 /* ============ Time limits ============ */
 
-/* A read, write or IDENTIFY that takes longer than this has failed. */
-#define AHCI_CMD_TIMEOUT_MS     5000u
-/* The port must drop BSY/DRQ before a command is issued. */
+/* A command that takes longer than this has failed. The time the port needs
+ * before it takes the command counts too. The computer stands still for that
+ * long; a shorter limit would fail a slow but healthy drive. */
+#define AHCI_CMD_TIMEOUT_MS     15000u
+/* The link must be up again this long after a COMRESET. */
 #define AHCI_READY_TIMEOUT_MS   1000u
 /* Stopping or starting the command engine (AHCI 1.3.1, 10.1.2: 500 ms). */
 #define AHCI_ENGINE_TIMEOUT_MS  500u
 
 /*
- * Polls allowed when the PIT clock does not advance. System calls run with
- * interrupts off, so during most disk I/O the tick count stands still.
- * Every poll reads two or three HBA registers (an uncached MMIO read, about
- * 1 us on real hardware and 0.1-1 us in a VM), so 20 million polls are
- * between about 2 and 20 seconds: a hard upper bound, never a hang.
+ * Polls allowed while the clock stands still, so that no wait is endless. That
+ * happens only without a calibrated cycle counter: system calls run with
+ * interrupts off, and then no timer interrupt moves the clock either
+ * (pit_clock.h). A poll reads two or three HBA registers; 20 million took
+ * 144 seconds in QEMU with KVM and take less where registers are faster.
  */
 #define AHCI_SPIN_CAP           20000000ull
 
@@ -92,23 +94,40 @@ static inline int ahci_port_ready(uint32_t tfd) {
 }
 
 /*
- * ahci_deadline_expired - 1 when a wait has run out of time.
- *
- * @start_ms, @now_ms: PIT milliseconds when the wait began and now
- * @spins: polls done so far
- * @timeout_ms: the limit
- * @spin_cap: the poll limit that applies whatever the clock does
- *
- * Elapsed PIT time is used whenever the clock moves; the poll limit bounds
- * the wait when it does not (interrupts off), and when the clock stops
- * part way through. now_ms before start_ms (not expected) counts as no
- * time elapsed rather than as a huge interval.
+ * A wait with a time limit. Elapsed time ends it; the poll limit counts only
+ * polls since the clock last moved, so it ends a wait when the clock stands
+ * still from the start or stops part way, and never cuts a wait short while
+ * the clock runs.
  */
-static inline int ahci_deadline_expired(uint64_t start_ms, uint64_t now_ms, uint64_t spins,
-                                        uint32_t timeout_ms, uint64_t spin_cap) {
-    if (now_ms >= start_ms && now_ms - start_ms >= (uint64_t)timeout_ms) return 1;
-    if (spins >= spin_cap) return 1;
-    return 0;
+typedef struct {
+    uint64_t start_ms;
+    uint64_t last_ms;       /* clock at the last poll */
+    uint64_t still;         /* polls since it moved */
+} ahci_wait_t;
+
+static inline void ahci_wait_begin(ahci_wait_t *w, uint64_t now_ms) {
+    w->start_ms = w->last_ms = now_ms;
+    w->still = 0;
+}
+
+/*
+ * ahci_wait_expired - 1 when a wait has run out of time. Call once per poll.
+ *
+ * @now_ms: kernel milliseconds now
+ * @timeout_ms: the limit
+ * @spin_cap: polls allowed while the clock stands still
+ *
+ * now_ms before the start (not expected) counts as no time elapsed rather
+ * than as a huge interval.
+ */
+static inline int ahci_wait_expired(ahci_wait_t *w, uint64_t now_ms,
+                                    uint32_t timeout_ms, uint64_t spin_cap) {
+    if (now_ms >= w->start_ms && now_ms - w->start_ms >= (uint64_t)timeout_ms) return 1;
+    if (now_ms > w->last_ms) {
+        w->last_ms = now_ms;
+        w->still = 0;
+    }
+    return ++w->still >= spin_cap;
 }
 
 /*

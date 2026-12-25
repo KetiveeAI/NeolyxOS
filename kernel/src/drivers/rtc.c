@@ -9,6 +9,7 @@
  */
 
 #include "drivers/rtc.h"
+#include "drivers/wall_clock.h"
 
 /* External dependencies */
 extern void serial_puts(const char *s);
@@ -45,7 +46,7 @@ static inline uint8_t inb(uint16_t port) {
 /* Boot time (captured at init). g_rtc_ok is 1 only when the CMOS clock
  * answered and gave a plausible date; otherwise the time is "not set". */
 static rtc_time_t g_boot_time;
-static uint64_t g_boot_ticks = 0;
+static wall_clock_t g_wall;
 static int g_rtc_ok = 0;
 
 /* Bounds for the CMOS polling loops. An update lasts under 2 ms; a
@@ -323,14 +324,18 @@ void rtc_from_unix(uint64_t timestamp, rtc_time_t *time) {
     time->weekday = ((days + 4) % 7);  /* Jan 1, 1970 was Thursday */
 }
 
-/* Get current time as Unix timestamp. When the clock is not set this
+/* Get current time as Unix timestamp: the kernel clock, compared with the
+ * CMOS clock once a minute when somebody asks (wall_clock.h). When the clock is not set this
  * returns (uint64_t)-1, which rtc.unix (132) passes to userspace as -1,
  * "clock not set". */
 uint64_t rtc_get_unix_time(void) {
     if (!g_rtc_ok) return (uint64_t)-1;
-    uint64_t boot_unix = rtc_to_unix(&g_boot_time);
-    uint64_t elapsed_ms = pit_get_ticks() - g_boot_ticks;
-    return boot_unix + (elapsed_ms / 1000);
+    if (wall_clock_check_due(&g_wall, pit_get_ticks())) {
+        rtc_time_t t;
+        rtc_read_time(&t);              /* logs a failure; the time then goes on without it */
+        wall_clock_check(&g_wall, rtc_time_valid(&t), rtc_to_unix(&t), pit_get_ticks());
+    }
+    return wall_clock_now(&g_wall, pit_get_ticks());
 }
 
 /* Get boot time */
@@ -342,12 +347,10 @@ const rtc_time_t *rtc_get_boot_time(void) {
 void rtc_init(void) {
     serial_puts("[RTC] Initializing CMOS RTC driver...\n");
     
-    /* Record boot ticks */
-    g_boot_ticks = pit_get_ticks();
-    
     /* Read initial time */
     rtc_read_time(&g_boot_time);
     g_rtc_ok = rtc_time_valid(&g_boot_time);
+    if (g_rtc_ok) wall_clock_start(&g_wall, rtc_to_unix(&g_boot_time), pit_get_ticks());
     
     /* Log boot time */
     serial_puts("[RTC] Boot time: ");

@@ -42,7 +42,7 @@ uint64_t rtc_to_unix(const rtc_time_t *time);
 /* Convert Unix timestamp to RTC time */
 void rtc_from_unix(uint64_t timestamp, rtc_time_t *time);
 
-/* Get current time as Unix timestamp (boot_time + ticks) */
+/* Get current time as Unix timestamp, (uint64_t)-1 when the clock is not set */
 uint64_t rtc_get_unix_time(void);
 
 #endif /* RTC_H */

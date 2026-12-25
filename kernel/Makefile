@@ -440,10 +440,10 @@ keyboard.o: src/drivers/keyboard.c include/drivers/keyboard.h
 timer.o: src/drivers/timer.c src/io/io.h
 	$(CC) $(CFLAGS) -c src/drivers/timer.c -o timer.o
 
-pit.o: src/drivers/pit.c include/drivers/pit.h
+pit.o: src/drivers/pit.c include/drivers/pit.h include/drivers/pit_clock.h
 	$(CC) $(CFLAGS) -c src/drivers/pit.c -o pit.o
 
-rtc.o: src/drivers/rtc.c include/drivers/rtc.h
+rtc.o: src/drivers/rtc.c include/drivers/rtc.h include/drivers/wall_clock.h
 	$(CC) $(CFLAGS) -c src/drivers/rtc.c -o rtc.o
 
 serial.o: src/drivers/serial.c src/drivers/serial.h

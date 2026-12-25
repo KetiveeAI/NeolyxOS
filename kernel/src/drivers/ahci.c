@@ -250,11 +250,10 @@ static void ahci_log_failure(int port_num, const char *what, uint64_t lba,
  * Returns 0 when the bits cleared, AHCI_ERR_TIMEOUT otherwise.
  */
 static int ahci_wait_engine(hba_port_t *port, uint32_t mask) {
-    uint64_t start = pit_get_uptime_ms();
-    uint64_t spins = 0;
+    ahci_wait_t wait;
+    ahci_wait_begin(&wait, pit_get_uptime_ms());
     while (port->cmd & mask) {
-        if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
-                                  AHCI_ENGINE_TIMEOUT_MS, AHCI_SPIN_CAP / 10)) {
+        if (ahci_wait_expired(&wait, pit_get_uptime_ms(), AHCI_ENGINE_TIMEOUT_MS, AHCI_SPIN_CAP / 10)) {
             return AHCI_ERR_TIMEOUT;
         }
         __asm__ volatile("pause");
@@ -292,18 +291,16 @@ static int ahci_port_recover(int port_num) {
     if (!ahci_port_ready(port->tfd)) {
         serial_puts("[AHCI] Drive still busy; sending COMRESET\n");
         port->sctl = (port->sctl & ~0xFu) | 0x1u;     /* DET = 1: COMRESET */
-        uint64_t start = pit_get_uptime_ms();
-        uint64_t spins = 0;
+        ahci_wait_t wait;
+        ahci_wait_begin(&wait, pit_get_uptime_ms());
         /* Hold COMRESET at least 1 ms (AHCI 10.4.2); bounded by the spin cap */
-        while (!ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins, 2, 200000)) {
+        while (!ahci_wait_expired(&wait, pit_get_uptime_ms(), 2, 200000)) {
             __asm__ volatile("pause");
         }
         port->sctl &= ~0xFu;                            /* DET = 0 */
-        start = pit_get_uptime_ms();
-        spins = 0;
+        ahci_wait_begin(&wait, pit_get_uptime_ms());
         while ((port->ssts & 0xFu) != 3u) {
-            if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
-                                      AHCI_READY_TIMEOUT_MS, AHCI_SPIN_CAP / 10)) {
+            if (ahci_wait_expired(&wait, pit_get_uptime_ms(), AHCI_READY_TIMEOUT_MS, AHCI_SPIN_CAP / 10)) {
                 serial_puts("[AHCI] ERROR: drive did not come back after COMRESET\n");
                 port_down[port_num] = 1;
                 return -1;
@@ -311,11 +308,9 @@ static int ahci_port_recover(int port_num) {
             __asm__ volatile("pause");
         }
         port->serr = (uint32_t)-1;
-        start = pit_get_uptime_ms();
-        spins = 0;
+        ahci_wait_begin(&wait, pit_get_uptime_ms());
         while (!ahci_port_ready(port->tfd)) {
-            if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
-                                      AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP)) {
+            if (ahci_wait_expired(&wait, pit_get_uptime_ms(), AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP)) {
                 serial_puts("[AHCI] ERROR: drive still busy after COMRESET\n");
                 port_down[port_num] = 1;
                 return -1;
@@ -347,12 +342,12 @@ static int ahci_run_slot0(int port_num, const char *what, uint64_t lba, int faul
     hba_port_t *port = ahci_ports[port_num];
     int rc;
 
-    /* Wait for the port to be ready (BSY and DRQ clear) */
-    uint64_t start = pit_get_uptime_ms();
-    uint64_t spins = 0;
+    /* Wait for the port to be ready (BSY and DRQ clear); one time limit for
+     * this and the command */
+    ahci_wait_t wait;
+    ahci_wait_begin(&wait, pit_get_uptime_ms());
     while (!ahci_port_ready(port->tfd)) {
-        if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
-                                  AHCI_READY_TIMEOUT_MS, AHCI_SPIN_CAP / 5)) {
+        if (ahci_wait_expired(&wait, pit_get_uptime_ms(), AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP / 5)) {
             rc = AHCI_ERR_BUSY;
             goto fail;
         }
@@ -362,15 +357,12 @@ static int ahci_run_slot0(int port_num, const char *what, uint64_t lba, int faul
     port->is = (uint32_t)-1;           /* clear stale status before issuing */
     port->ci = AHCI_SLOT_MASK;
 
-    start = pit_get_uptime_ms();
-    spins = 0;
     for (;;) {
         uint32_t ci = port->ci;
         if (fault) ci |= AHCI_SLOT_MASK;
         rc = ahci_cmd_poll(ci, port->is, port->tfd, AHCI_SLOT_MASK);
         if (rc != AHCI_POLL_PENDING) break;
-        if (ahci_deadline_expired(start, pit_get_uptime_ms(), ++spins,
-                                  AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP)) {
+        if (ahci_wait_expired(&wait, pit_get_uptime_ms(), AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP)) {
             rc = AHCI_ERR_TIMEOUT;
             break;
         }
