@@ -36,6 +36,12 @@ int sq_add(sched_queues_t *q, process_t *p) {
     if (sq_contains(q, p)) return 0;
     sq_class_t c = sq_class_of(p);
 
+    process_t *cut = q->cut;
+    if (cut && c == SQ_CLASS_FOREGROUND && sq_class_of(cut) == SQ_CLASS_BACKGROUND) {
+        sq_remove(q, cut);              /* clears q->cut */
+        sq_add(q, cut);
+    }
+
     p->next = NULL;
     p->prev = q->tail[c];
     if (q->tail[c]) {
@@ -47,9 +53,33 @@ int sq_add(sched_queues_t *q, process_t *p) {
     return 1;
 }
 
+int sq_add_cut(sched_queues_t *q, process_t *p) {
+    if (!q || !p) return 0;
+    if (sq_contains(q, p)) return 0;
+    sq_class_t c = sq_class_of(p);
+    if (c == SQ_CLASS_SYSTEM) return sq_add(q, p);
+
+    p->prev = NULL;
+    p->next = q->head[c];
+    if (q->head[c]) {
+        q->head[c]->prev = p;
+    } else {
+        q->tail[c] = p;
+    }
+    q->head[c] = p;
+    q->cut = p;
+    return 1;
+}
+
+int sq_is_cut(const sched_queues_t *q, const process_t *p) {
+    return q && p && q->cut == p;
+}
+
 void sq_remove(sched_queues_t *q, process_t *p) {
     if (!q || !p || !sq_contains(q, p)) return;
     sq_class_t c = sq_class_of(p);
+
+    if (q->cut == p) q->cut = NULL;
 
     if (p->prev) {
         p->prev->next = p->next;
@@ -104,5 +134,12 @@ process_t *sq_pick(sched_queues_t *q) {
         return sys;
     }
     q->system_streak = 0;
+    if (q->cut) {
+        process_t *p = q->cut;
+        /* SYSTEM still has work and used up its turns: this is the full
+         * turn apps are guaranteed, not just the rest of one. */
+        if (sys) q->cut = NULL;
+        return p;
+    }
     return sq_pick_app(q);
 }

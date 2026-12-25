@@ -43,7 +43,7 @@ Rules:
 - When both queues have work, SYSTEM gets 3 turns in a row, then NORMAL gets 1. Neither class can starve the other.
 - Each class is round robin.
 - The streak resets when no NORMAL work is waiting, so a desktop that ran alone owes nothing later.
-- **Wake-up preemption.** When a SYSTEM process becomes ready while a NORMAL process runs in ring 3, the next timer tick (≤ 1 ms) switches to it, instead of waiting for the end of the 10 ms slice.
+- **Wake-up preemption.** When a SYSTEM process becomes ready while a NORMAL process runs in ring 3, the next timer tick (≤ 1 ms) switches to it, instead of waiting for the end of the 10 ms slice. The process it interrupts gets the rest of its slice afterwards (`app-classes-and-memory-pressure.md`, "Turns cut short").
 - `process_t.priority` now reflects the class: 64 for SYSTEM, 128 for NORMAL.
 
 Unchanged:

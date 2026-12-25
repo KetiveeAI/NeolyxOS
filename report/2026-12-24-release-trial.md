@@ -57,7 +57,7 @@ passed, and run D.
 power cuts on NXFS; virtio-gpu; real hardware.
 
 **Known to fail at random:** `classtest` at 1 CPU, about 1 round in 6, because of
-ops #742. It passed in these runs.
+ops #742. It passed in these runs. Fixed on 2026-12-25.
 
 **Changed in the script because of this:** it waits up to 90 minutes before each
 step for other VMs, for memory and for ports 8080 and 8443, and
