@@ -325,18 +325,6 @@ int32_t session_start_desktop(void) {
     return session_id;
 }
 
-int session_restart_desktop(void) {
-    if (g_desktop_session < 0) {
-        serial_puts("[SESSION] No desktop session to restart\n");
-        return session_start_desktop() >= 0 ? 0 : -1;
-    }
-    
-    serial_puts("[SESSION] Restarting desktop GUI...\n");
-    serial_puts("[SESSION] Games and kernel will continue running.\n");
-    
-    return session_restart(g_desktop_session);
-}
-
 session_state_t session_get_desktop_state(void) {
     if (g_desktop_session < 0) {
         return SESSION_STATE_INACTIVE;

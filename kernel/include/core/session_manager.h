@@ -136,16 +136,6 @@ void session_notify_exit(int32_t pid, int exit_code);
 int32_t session_start_desktop(void);
 
 /*
- * session_restart_desktop - Restart the desktop GUI
- * 
- * Called when desktop crashes or needs refresh.
- * Games and kernel keep running.
- * 
- * Returns: 0 on success, -1 on error
- */
-int session_restart_desktop(void);
-
-/*
  * session_get_desktop_state - Get desktop session state
  * 
  * Returns: Current state of desktop session

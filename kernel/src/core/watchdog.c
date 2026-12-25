@@ -121,7 +121,12 @@ void watchdog_scheduler_tick(void) {
     g_scheduler_ticks++;
 }
 
-/* Check for stalled services (called periodically from timer) */
+/*
+ * Check for stalled services. Nothing calls this and nothing is registered.
+ * Do not connect it to the timer as it is: fault_route() takes the code
+ * segment 0 below for a fault in the kernel and halts the whole computer.
+ * A hang of the desktop is handled by desktop_supervisor.c.
+ */
 void watchdog_check(void) {
     if (!g_watchdog_enabled) return;
     

@@ -1,10 +1,10 @@
 # Proposal: getting the desktop back after it crashes or hangs
 
 Status: **approved by the project owner on 2026-12-24, all nine decisions as
-recommended. Steps 1 to 6 are implemented: the desktop is started again,
+recommended, and implemented in seven steps.** The desktop is started again,
 locked, at most 3 times in 5 minutes; then the stop screen offers R and Rescue.
-A hang is only logged. The clean-up (step 7) is not done.** Each step
-in "Steps" is its own pull request. A throwaway prototype
+A hang is only logged. "The problem today" describes the state before that, and
+line numbers are of that time. A throwaway prototype
 was built to test the approach and is not in the repository; "What the
 prototype showed" lists its results.
 Weak point 4 in `docs/security/weak-points-2026-11-30.md`, ops #184.
@@ -209,7 +209,8 @@ it as an endless loop, because the kernel waits for the disk by polling.
 The spin loops in `main.c` and `desktop_shell.c` should become a plain exit, so that a
 desktop that cannot start is treated as a crash.
 
-The existing watchdog should not be connected; see "The problem today".
+The existing watchdog is not connected and no longer lists the desktop; see "The
+problem today" and the warning in `watchdog.c`.
 
 ## What is logged
 

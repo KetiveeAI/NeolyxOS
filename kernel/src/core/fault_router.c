@@ -28,8 +28,8 @@ typedef enum {
 /* Fault action */
 typedef enum {
     FAULT_ACTION_KILL,      /* Kill faulting process */
-    FAULT_ACTION_ZOMBIE,    /* Mark service as zombie, request recovery */
-    FAULT_ACTION_UNBIND,    /* Unbind driver, request reload */
+    FAULT_ACTION_ZOMBIE,    /* Mark service as zombie */
+    FAULT_ACTION_UNBIND,    /* Unbind driver */
     FAULT_ACTION_SAFE_HALT  /* Enter safe halt mode */
 } fault_action_t;
 
@@ -171,25 +171,6 @@ static void enter_safe_halt(uint64_t rip, uint64_t error, const char *fault_name
     }
 }
 
-/* Request recovery from userspace daemon (via syscall flag) */
-static volatile int g_recovery_pending = 0;
-static char g_recovery_service[32];
-
-static void request_recovery(const char *service_name) {
-    /* Copy service name */
-    int i = 0;
-    while (service_name[i] && i < 31) {
-        g_recovery_service[i] = service_name[i];
-        i++;
-    }
-    g_recovery_service[i] = '\0';
-    g_recovery_pending = 1;
-    
-    serial_puts("[FAULT] Recovery requested for: ");
-    serial_puts(g_recovery_service);
-    serial_puts("\n");
-}
-
 /* Main fault handler entry point */
 void fault_route(uint64_t vector, uint64_t error_code, uint64_t rip, uint64_t cs) {
     static const char *fault_names[] = {
@@ -238,15 +219,13 @@ void fault_route(uint64_t vector, uint64_t error_code, uint64_t rip, uint64_t cs
                 process_t *proc = process_current();
                 if (proc) {
                     mark_service_zombie(proc->name);
-                    request_recovery(proc->name);
                 }
             }
             break;
             
         case FAULT_ACTION_UNBIND:
-            serial_puts("[FAULT] Action: Unbind driver, request reload\n");
+            serial_puts("[FAULT] Action: Unbind driver\n");
             /* TODO: Driver unbind logic */
-            request_recovery("driver");
             break;
             
         case FAULT_ACTION_SAFE_HALT:
@@ -313,21 +292,6 @@ void svc_set_recovered(int id) {
     serial_puts("\n");
 }
 
-/* Check if recovery is pending */
-int svc_recovery_pending(char *out_name, int max_len) {
-    if (!g_recovery_pending) return 0;
-    
-    int i = 0;
-    while (g_recovery_service[i] && i < max_len - 1) {
-        out_name[i] = g_recovery_service[i];
-        i++;
-    }
-    out_name[i] = '\0';
-    
-    g_recovery_pending = 0;
-    return 1;
-}
-
 /* Get service state */
 svc_state_t svc_get_state(int id) {
     if (id < 0 || id >= g_service_count) return SVC_STATE_UNLOADED;
@@ -343,7 +307,6 @@ int is_safe_halt_mode(void) {
 void fault_router_init(void) {
     serial_puts("[FAULT_ROUTER] Initializing...\n");
     g_service_count = 0;
-    g_recovery_pending = 0;
     g_safe_halt_mode = 0;
     serial_puts("[FAULT_ROUTER] Ready - kernel never panics, never reboots\n");
 }
