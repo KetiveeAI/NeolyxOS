@@ -10,7 +10,7 @@ yet (ops #753).
 
 | | FAT32 | NXFS (format 2) |
 |---|---|---|
-| Letter case | `Case.txt` and `case.TXT` are one file | two files; a name is found only as it is spelled |
+| Letter case | `Case.txt` and `case.TXT` are one file | the same |
 | Names | no control characters, no `\ : * ? " < > \|`, no space or dot at the end, plain ASCII only | everything but `/` and control characters |
 | File times | none: a fixed date | none: 0 |
 | Owner and permissions | none | stored, not checked by the kernel |
@@ -20,13 +20,15 @@ yet (ops #753).
 | Free space | per volume: `/` and `/EFI` are two volumes, and nothing moves between them | the same |
 | Power cut | can leave lost clusters; only Erase and Start Over collects them | can leave lost blocks and file entries; the same |
 
-**Letter case.** Every path in the source was compared with the names on the image:
-no program that runs spells one differently, so nothing breaks. People will notice
-it: two files whose names differ only in case cannot both be copied to a FAT disk,
-and a typed name must match exactly. System Integrity Protection ignores case on
-both, so on NXFS it protects more spellings than there are files, never fewer. If
-NXFS should ignore case as FAT does is an open question for the owner. It is easy
-to change only while no disk holds two such names.
+**Letter case.** Decided by the owner on 2026-12-25: NXFS ignores it as FAT does,
+and keeps a name as it was typed. Before, `Case.txt` and `case.TXT` were two files.
+- Only A to Z count as letters with a case, the same rule as FAT and System Integrity
+  Protection. `É` and `é` are different names.
+- Renaming `notes` to `Notes` is one disk write.
+- A path into a mounted volume follows the same rule: `/efi` is `/EFI`.
+- The disk format did not change. A volume written before can hold two names that
+  differ in case only. Each file is found by its exact name, and the first one by any
+  other spelling. `tools/nxfs check` lists such names, and `fill` refuses to make them.
 
 ## Tools and tests
 
@@ -82,7 +84,6 @@ was in its cache is simulated on the build machine only (`nxfs_test`, `*_nxfs_te
   are not noticed.
 - **No file times**, so nothing can be sorted by date or synchronised. FAT has none
   here either.
-- **Letter case** is not decided (above).
 
 **Is it ready to hold people's files?** Good enough for the public beta when people are
 told to keep a copy elsewhere, once it has run on real disks. Not

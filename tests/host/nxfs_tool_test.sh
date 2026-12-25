@@ -49,6 +49,9 @@ want "no such file" 1 "" "$NXFS" get v.img /none -
 want "not a volume" 1 "" "$NXFS" check in/a/hello.txt
 truncate -s 1M small.img
 "$NXFS" format small.img > out.txt 2>&1
+mkdir -p twins; echo 1 > twins/Case; echo 2 > twins/case
+truncate -s 8M twins.img; "$NXFS" format twins.img
+want "names that differ in letter case only are refused" 1 "differ in letter case only" "$NXFS" fill twins.img twins
 want "a full volume is an error" 1 "" "$NXFS" fill small.img in
 
 # In a partition: nothing outside it changes
@@ -119,6 +122,7 @@ elif kind == "outside": wr(ino(x[0]) + 64, struct.pack("<Q", total + 5))
 elif kind == "tables": wr(ino(x[0]) + 64, struct.pack("<Q", table))
 elif kind == "names": wr(x[1] + 8, struct.pack("<H", 3))
 elif kind == "same-name": wr(y[1] + 12, b"x")
+elif kind == "other-case": wr(y[1] + 12, b"X")
 elif kind == "slash": wr(y[1] + 12, b"/")
 elif kind == "count": wr(ino(x[0]) + 24, struct.pack("<Q", 9))
 elif kind == "tail": wr(ino(x[0]) + 16, struct.pack("<Q", 0))
@@ -155,6 +159,7 @@ broken outside     1 "outside the volume"
 broken tables      1 "outside the data area"
 broken names       1 "list of names"
 broken same-name   1 "has the name x twice"
+broken other-case  0 "x and X differ in letter case only"
 broken slash       1 "no path can reach"
 broken count       1 "and says 9"
 broken tail        1 "behind its end"

@@ -368,6 +368,8 @@ static void c_efi_folder(void) {
     vfs_dirent_t e[16];
     uint32_t n = 0;
     CHECK(vfs_readdir("/EFI", e, 16, &n) == VFS_OK && n == 1 && strcasecmp(e[0].name, "BOOT") == 0, "/EFI lists %u entries, first %s", n, e[0].name);
+    CHECK(has("/efi/boot/KERNEL.BIN", "kernel"), "/efi is not /EFI");
+    CHECK(vfs_unlink("/efi") != VFS_OK && vfs_rename("/efi", "/gone") != VFS_OK, "a mounted folder was deleted or moved");
     CHECK(vfs_rename("/EFI/BOOT/kernel.bin", "/kernel.bin") != VFS_OK, "moved from one volume to another");
     CHECK(has("/EFI/BOOT/kernel.bin", "kernel"), "the file is gone");
 }

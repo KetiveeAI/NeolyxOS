@@ -2005,6 +2005,118 @@ static void t_shorten_full_two(void) {
     SOUND("after the refusal");
 }
 
+/* ============ Letter case ============ */
+
+/* The name of the only file in @dir, as it is listed */
+static const char *listed(const char *dir) {
+    static vfs_dirent_t e[8];
+    uint32_t n = names(dir, e, 8);
+    const char *only = NULL;
+    for (uint32_t i = 0; i < n; i++) {
+        if (e[i].name[0] == '.') continue;
+        if (only) return "more than one";
+        only = e[i].name;
+    }
+    return only ? only : "none";
+}
+
+static void t_case(void) {
+    volume();
+    STORE("/a/Case.txt", 1, 9000);
+    HOLDS("/a/case.TXT", 1, 9000, "in other letters");
+    HOLDS("/A/CASE.TXT", 1, 9000, "through a folder in other letters");
+    CHECK(strcmp(listed("/a"), "Case.txt") == 0, "listed as %s", listed("/a"));
+    CHECK(vfs_create("/a/cASE.txt", VFS_FILE, 0644) == VFS_ERR_EXIST, "a second file");
+    CHECK(vfs_create("/a/cASE.txt", VFS_DIRECTORY, 0755) == VFS_ERR_EXIST, "a folder of that name");
+    STORE("/b/g", 2, 100);
+    CHECK(vfs_rename("/b/g", "/a/CASE.txt") == VFS_ERR_EXIST, "a move onto it");
+    CHECK(vfs_unlink("/b/G") == VFS_OK, "delete in other letters");
+
+    /* Only A to Z have a case */
+    static const char *const apart[] = { "/b/[", "/b/{", "/b/@", "/b/`", "/b/\xC3\x89", "/b/\xC3\xA9" };
+    for (unsigned i = 0; i < 6; i++) CHECK(vfs_create(apart[i], VFS_FILE, 0644) == VFS_OK, "create %s", apart[i]);
+    SOUND("used");
+    remount();
+    HOLDS("/a/case.txt", 1, 9000, "after a restart");
+}
+
+/* A rename that changes the letters' case only: one write, so no power cut can
+ * leave the file with two names or none */
+static void t_case_rename(void) {
+    volume();
+    STORE("/a/f1", 3, 10);
+    STORE("/a/name", 1, 9000);
+    static const char *const to[] = { "Name", "NAME", "NAME", "name" };
+    char p[64];
+    for (int i = 0; i < 4; i++) {
+        uint32_t before = writes_done;
+        snprintf(p, sizeof(p), "/a/%s", to[i]);
+        CHECK(vfs_rename(i % 2 ? "/a/nAmE" : "/a/name", p) == VFS_OK, "rename to %s", to[i]);
+        CHECK(writes_done == before + 1, "%u writes", writes_done - before);
+        HOLDS(p, 1, 9000, "renamed");
+        remount();
+        CHECK(vfs_unlink("/a/f1") == (i ? VFS_ERR_NOT_FOUND : VFS_OK), "the other file");
+        CHECK(strcmp(listed("/a"), to[i]) == 0, "listed as %s, not %s", listed("/a"), to[i]);
+        SOUND("renamed");
+    }
+    /* A folder, and what is in it */
+    CHECK(vfs_rename("/a", "/A") == VFS_OK && vfs_rename("/B", "/A/b") == VFS_OK, "folders");
+    CHECK(vfs_rename("/A", "/a/B/a") == VFS_ERR_INVALID, "into itself");
+    HOLDS("/a/NAME", 1, 9000, "in the folder");
+    /* When the write fails the file keeps its name */
+    fail_write_at = writes_done + 1;
+    fail_how = ONLY_THIS;
+    CHECK(vfs_rename("/a/name", "/a/NAME") != VFS_OK, "a failed write was not reported");
+    fail_write_at = 0;
+    HOLDS("/a/name", 1, 9000, "after the failure");
+    SOUND("after the failure");
+}
+
+/* In a folder of many blocks, where the other spelling is not in the first */
+static void t_case_many(void) {
+    make_volume(2048, 512);
+    remount();
+    char p[128], q[128];
+    for (int i = 0; i < 300; i++) {
+        snprintf(p, sizeof(p), "/a/A Name That Takes Some Room %03d", i);
+        CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "create %d", i);
+    }
+    CHECK(ino(2)->blocks > 2, "test: the folder is too small");
+    for (int i = 299; i >= 0; i -= 13) {
+        snprintf(p, sizeof(p), "/a/a name that takes some room %03d", i);
+        snprintf(q, sizeof(q), "/a/A NAME that takes some room %03d", i);
+        CHECK(path_exists(p) && vfs_create(p, VFS_FILE, 0644) == VFS_ERR_EXIST, "find %d", i);
+        CHECK(vfs_rename(p, q) == VFS_OK && inode_of(p) == inode_of(q), "rename %d", i);
+        if (i % 2) CHECK(vfs_unlink(p) == VFS_OK && !path_exists(q), "delete %d", i);
+    }
+    SOUND("used");
+}
+
+/* A volume from before letter case was ignored can hold both spellings. Each
+ * file is found, changed and deleted by its own */
+static void t_case_twins(void) {
+    volume();
+    STORE("/a/twin", 1, 5000);
+    STORE("/a/Xwin", 2, 6000);
+    uint8_t *names_of_a = disk + ino(2)->extents[0].start_block * BS, *x = memmem(names_of_a, BS, "Xwin", 4);
+    CHECK(x != NULL, "test: no such name");
+    *x = 'T';
+    remount();
+    HOLDS("/a/twin", 1, 5000, "the first");
+    HOLDS("/a/Twin", 2, 6000, "the second");
+    HOLDS("/a/TWIN", 1, 5000, "neither spelling: the first counts");
+    CHECK(vfs_rename("/a/twin", "/a/Twin") == VFS_ERR_EXIST, "one onto the other");
+    CHECK(vfs_rename("/a/Twin", "/a/twin") == VFS_ERR_EXIST, "the other onto the one");
+    CHECK(vfs_create("/a/TWIN", VFS_FILE, 0644) == VFS_ERR_EXIST, "a third");
+    SOUND("both there");
+    CHECK(vfs_rename("/a/Twin", "/a/second") == VFS_OK, "rename the second");
+    HOLDS("/a/second", 2, 6000, "renamed");
+    HOLDS("/a/Twin", 1, 5000, "the first, in any letters now");
+    CHECK(vfs_unlink("/a/TWIN") == VFS_OK && !path_exists("/a/twin"), "delete");
+    HOLDS("/a/second", 2, 6000, "after the delete");
+    SOUND("sorted out");
+}
+
 /* A rename whose new name goes to an earlier block than the old one */
 static void t_rename_back(void) {
     volume();
@@ -2209,6 +2321,10 @@ static const case_t cases[] = {
     { T(no_memory_scattered), NULL },
     { T(shorten_full_two), NULL },
     { T(rename_back), NULL },
+    { T(case), NULL },
+    { T(case_rename), NULL },
+    { T(case_many), NULL },
+    { T(case_twins), NULL },
     { T(scattered_root), NULL },
     { T(move_unreadable_dir), NULL },
     { T(unmount), NULL },

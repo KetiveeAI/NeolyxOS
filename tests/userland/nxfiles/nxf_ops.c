@@ -146,7 +146,7 @@ int nxf_holds_cwd(const char *abs) {
     long r = nxsys_getcwd(cwd, sizeof(cwd));
     if (r < 0) return 1;                /* unknown: refuse rather than guess */
     cwd[sizeof(cwd) - 1] = '\0';
-    size_t i = 0;                       /* FAT names ignore case */
+    size_t i = 0;                       /* names ignore case, on FAT and NXFS */
     while (abs[i] && lower(abs[i]) == lower(cwd[i])) i++;
     return abs[i] == '\0' && (cwd[i] == '\0' || cwd[i] == '/');
 }
