@@ -81,6 +81,7 @@ echo "[HOST-TESTS] building and running tests/host (${EXTRA[*]:-default flags})"
 run_test acpi_power_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \
     tests/host/acpi_power_test.c kernel/src/core/acpi_tables.c
 run_test ahci_cmd_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/ahci_cmd_test.c
+run_test kernel_clock_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include tests/host/kernel_clock_test.c
 run_test bootlog_test -- -std=gnu11 -Wall -Wextra -iquote kernel/include -iquote kernel/src/video \
     tests/host/bootlog_test.c kernel/src/video/bootlog.c
 run_test cursor_image_test -- -std=c11 -O1 -Wall -Wextra -Ikernel/include \

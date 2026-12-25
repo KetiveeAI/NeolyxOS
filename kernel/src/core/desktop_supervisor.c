@@ -56,7 +56,7 @@ static volatile int g_down;
 static int g_exit_code;
 static uint64_t g_down_at;
 static restart_limit_t g_restarts;
-static uint64_t g_asked_at;             /* last input.poll, or the start (clock_ms) */
+static uint64_t g_asked_at;             /* last input.poll, or the start */
 static int g_hang_logged;
 
 static void put_dec(uint64_t v) {
@@ -75,30 +75,16 @@ static void log_num(const char *before, uint64_t v, const char *after) {
     serial_puts("\n");
 }
 
-/*
- * Milliseconds from the CPU's cycle counter. The timer tick is no use for
- * measuring a hang: system calls run with interrupts off, so it falls behind
- * during a long disk write, by many seconds, and catches up later. Without a
- * calibrated counter it is all there is.
- */
-static uint64_t clock_ms(void) {
-    uint64_t per_ms = pit_tsc_per_ms();
-    if (per_ms == 0) return pit_get_ticks();
-    uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-    return (((uint64_t)hi << 32) | lo) / per_ms;
-}
-
 /* How long the desktop has not asked for input */
 static uint64_t gap_ms(void) {
-    uint64_t now = clock_ms();
+    uint64_t now = pit_get_ticks();
     return now > g_asked_at ? now - g_asked_at : 0;
 }
 
 /* The desktop is @desktop from now on; it has not run yet */
 static void watch(const process_t *desktop) {
     g_desktop = desktop;
-    g_asked_at = clock_ms();
+    g_asked_at = pit_get_ticks();
     g_hang_logged = 0;
 }
 
@@ -108,7 +94,7 @@ void desktop_supervisor_input_asked(const process_t *proc) {
     /* Also when look_for_hang() had no chance to run: a kernel call is never
      * interrupted, so a long one is only known afterwards */
     if (gap >= HANG_MS) log_num("the desktop asks for input again after ", gap, " ms");
-    g_asked_at = clock_ms();
+    g_asked_at = pit_get_ticks();
     g_hang_logged = 0;
 }
 

@@ -2,18 +2,18 @@
  * NeolyxOS PIT Timer Implementation
  * 
  * 8253/8254 programmable interval timer driver.
- * Provides system tick counter and sleep functionality.
+ * Provides the kernel's millisecond clock and sleep functionality.
  * 
  * Copyright (c) 2025 KetiveeAI
  * SPDX-License-Identifier: MIT
  */
 
 #include "drivers/pit.h"
+#include "drivers/pit_clock.h"
 
 /* ============ External Dependencies ============ */
 
 extern void serial_puts(const char *s);
-extern void serial_putc(char c);
 
 /* I/O port access */
 static inline void outb(uint16_t port, uint8_t val) {
@@ -28,8 +28,7 @@ static inline uint8_t inb(uint16_t port) {
 
 /* ============ PIT State ============ */
 
-static volatile uint64_t pit_ticks = 0;
-static uint64_t tsc_per_ms = 0;         /* 0 = not known */
+static pit_clock_t pit_clock;           /* starts at 0, counting interrupts */
 
 /* ============ PIT Implementation ============ */
 
@@ -42,6 +41,17 @@ static inline uint64_t pit_rdtsc(void) {
     uint32_t lo, hi;
     __asm__ volatile("lfence; rdtsc" : "=a"(lo), "=d"(hi) :: "memory");
     return ((uint64_t)hi << 32) | lo;
+}
+
+/* The clock is also moved by a timer interrupt */
+static inline uint64_t pit_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static inline void pit_irq_restore(uint64_t flags) {
+    if (flags & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
 /*
@@ -72,16 +82,21 @@ static void pit_calibrate_tsc(void) {
         if (best == 0 || c < best) best = c;
     }
     best /= PIT_CAL_MS;
+#ifdef PIT_TEST_NO_COUNTER      /* test builds only: make KCFLAGS=-DPIT_TEST_NO_COUNTER */
+    best = 0;
+#endif
     if (best < 100000ull || best > 10000000ull) {   /* outside 100 MHz..10 GHz */
-        serial_puts("[PIT] WARNING: cycle counter not calibrated, time slices count ticks\n");
+        serial_puts("[PIT] WARNING: cycle counter not calibrated, the clock counts timer interrupts\n");
         return;
     }
-    tsc_per_ms = best;
+    uint64_t flags = pit_irq_save();
+    pit_clock_calibrated(&pit_clock, best, pit_rdtsc());
+    pit_irq_restore(flags);
     serial_puts("[PIT] Cycle counter calibrated\n");
 }
 
 uint64_t pit_tsc_per_ms(void) {
-    return tsc_per_ms;
+    return pit_clock.per_ms;
 }
 
 void pit_init(void) {
@@ -101,47 +116,30 @@ void pit_init(void) {
     pit_calibrate_tsc();
 }
 
-static void pit_serial_dec(uint64_t val) {
-    char buf[21];
-    int i = 20;
-    buf[i--] = '\0';
-    if (val == 0) { serial_putc('0'); return; }
-    while (val > 0 && i >= 0) { buf[i--] = '0' + (val % 10); val /= 10; }
-    serial_puts(&buf[i + 1]);
-}
-
 void pit_tick(void) {
-    pit_ticks++;
-    /* NOTE: Debug prints removed - corrupted stack in hot path */
-    
-    /* TODO: Re-enable when desktop has proper process structure
-     * The desktop was started with IRETQ directly, not via process_create(),
-     * so the scheduler has no valid context to switch.
-     */
-    #if 0
-    /* Call scheduler tick every 10ms (every 10 ticks at 1000Hz) */
-    extern void scheduler_tick(void);
-    if ((pit_ticks % 10) == 0) {
-        scheduler_tick();
-    }
-    #endif
+    uint64_t flags = pit_irq_save();
+    pit_clock_tick(&pit_clock, pit_rdtsc());
+    pit_irq_restore(flags);
 }
 
 uint64_t pit_get_ticks(void) {
-    return pit_ticks;
+    uint64_t flags = pit_irq_save();
+    uint64_t ms = pit_clock_now(&pit_clock, pit_rdtsc());
+    pit_irq_restore(flags);
+    return ms;
 }
 
 uint64_t pit_get_uptime_ms(void) {
-    return pit_ticks;  /* Each tick is ~1ms */
+    return pit_get_ticks();
 }
 
 uint64_t pit_get_uptime_sec(void) {
-    return pit_ticks / 1000;
+    return pit_get_ticks() / 1000;
 }
 
 void pit_sleep_ms(uint32_t ms) {
-    uint64_t end = pit_ticks + ms;
-    while (pit_ticks < end) {
+    uint64_t end = pit_get_ticks() + ms;
+    while (pit_get_ticks() < end) {
         __asm__ volatile("hlt");  /* Wait for interrupt */
     }
 }

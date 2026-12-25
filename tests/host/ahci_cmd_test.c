@@ -5,8 +5,8 @@
  * Checks report 2026-12-02 item 1: a command whose slot bit never clears
  * must end in AHCI_ERR_TIMEOUT, never AHCI_OK; error interrupts and the
  * drive's ERR/DF status bits fail the command; the wait is bounded both by
- * PIT time and, when the clock does not move (interrupts off in system
- * calls), by the poll limit; transfers one PRD cannot carry are refused.
+ * time and, when the clock does not move (no cycle counter and interrupts
+ * off), by the poll limit; transfers one PRD cannot carry are refused.
  *
  * Build and run from the repository root:
  *   gcc -std=c11 -O1 -Wall -Wextra -Ikernel/include -o /tmp/ahci_cmd_test \
@@ -44,11 +44,13 @@ typedef struct {
 
 /*
  * Same loop as ahci_run_slot0() in the driver: poll, decide with
- * ahci_cmd_poll, bound with ahci_deadline_expired. Returns the result
+ * ahci_cmd_poll, bound with ahci_wait_expired. Returns the result
  * code and the number of polls through *polls.
  */
 static int sim_run(const sim_t *s, uint32_t timeout_ms, uint64_t spin_cap, uint64_t *polls) {
-    uint64_t now = 1000, start = now, spins = 0;
+    uint64_t now = 1000;
+    ahci_wait_t wait;
+    ahci_wait_begin(&wait, now);
     uint32_t n = 0;
     int rc;
     for (;;) {
@@ -59,7 +61,7 @@ static int sim_run(const sim_t *s, uint32_t timeout_ms, uint64_t spin_cap, uint6
         rc = ahci_cmd_poll(ci, is, tfd, SLOT0);
         if (rc != AHCI_POLL_PENDING) break;
         if (!(s->clock_stops_after && n >= s->clock_stops_after)) now += s->ms_per_poll;
-        if (ahci_deadline_expired(start, now, ++spins, timeout_ms, spin_cap)) {
+        if (ahci_wait_expired(&wait, now, timeout_ms, spin_cap)) {
             rc = AHCI_ERR_TIMEOUT;
             break;
         }
@@ -89,15 +91,30 @@ static void test_poll_rules(void) {
     CHECK(!ahci_port_ready(0x58), "DRQ: not ready");
 }
 
+/* The answer of a poll at @now of a wait that began at @start, after @still
+ * polls without the clock moving */
+static int expired(uint64_t start, uint64_t now, uint64_t still, uint32_t timeout_ms, uint64_t cap) {
+    ahci_wait_t w = { start, now, still };
+    return ahci_wait_expired(&w, now, timeout_ms, cap);
+}
+
 static void test_deadline(void) {
-    printf("[ahci_deadline_expired]\n");
-    CHECK(!ahci_deadline_expired(100, 100, 1, 5000, 1000), "no time, few polls");
-    CHECK(!ahci_deadline_expired(100, 5099, 1, 5000, 1000), "4999 ms: not yet");
-    CHECK(ahci_deadline_expired(100, 5100, 1, 5000, 1000), "5000 ms: expired");
-    CHECK(ahci_deadline_expired(100, 100, 1000, 5000, 1000), "clock stopped: poll limit ends it");
-    CHECK(!ahci_deadline_expired(100, 100, 999, 5000, 1000), "one poll short of the limit");
-    CHECK(!ahci_deadline_expired(100, 50, 1, 5000, 1000), "clock going back: not a huge interval");
-    CHECK(ahci_deadline_expired(0, 0xFFFFFFFFFFFFFFFFull, 0, 1, 1000), "far future: expired");
+    printf("[ahci_wait_expired]\n");
+    CHECK(!expired(100, 100, 0, 5000, 1000), "no time, few polls");
+    CHECK(!expired(100, 5099, 0, 5000, 1000), "4999 ms: not yet");
+    CHECK(expired(100, 5100, 0, 5000, 1000), "5000 ms: expired");
+    CHECK(expired(100, 100, 999, 5000, 1000), "clock stopped: poll limit ends it");
+    CHECK(!expired(100, 100, 998, 5000, 1000), "one poll short of the limit");
+    CHECK(!expired(100, 50, 0, 5000, 1000), "clock going back: not a huge interval");
+    CHECK(expired(0, 0xFFFFFFFFFFFFFFFFull, 0, 1, 1000), "far future: expired");
+    CHECK(AHCI_CMD_TIMEOUT_MS == 15000u, "a command may take 15 s");
+
+    /* A computer with fast registers: many polls in every millisecond */
+    ahci_wait_t w;
+    uint64_t polls = 0;
+    ahci_wait_begin(&w, 0);
+    while (!ahci_wait_expired(&w, polls / 100, 5000, 1000)) polls++;
+    CHECK(polls == 500000, "clock running: only time ends the wait, however many polls");
 }
 
 static void test_simulated_commands(void) {
@@ -115,22 +132,23 @@ static void test_simulated_commands(void) {
           "never completes, interrupts off (clock stopped): timeout");
     CHECK(polls == 5000, "clock stopped: exactly the poll limit");
 
+    /* The clock moves in polls 1 to 9; poll 9 is the first one that counts */
     sim_t clock_stops = { 0, 0, 0x50, 1, 10 };
     CHECK(sim_run(&clock_stops, AHCI_CMD_TIMEOUT_MS, 20000, &polls) == AHCI_ERR_TIMEOUT,
           "clock stops part way: still bounded");
-    CHECK(polls == 20000, "clock stops part way: poll limit ends it");
+    CHECK(polls == 20008, "clock stops part way: poll limit ends it");
 
     sim_t fast = { 3, 0, 0x50, 1, 0 };
     CHECK(sim_run(&fast, AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP, &polls) == AHCI_OK, "completes: ok");
     CHECK(polls == 3, "completes on the third poll");
 
-    sim_t slow = { 4000, 0, 0x50, 1, 0 };
+    sim_t slow = { 14000, 0, 0x50, 1, 0 };
     CHECK(sim_run(&slow, AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP, NULL) == AHCI_OK,
-          "slow drive (4 s) within the 5 s limit: ok");
+          "slow drive (14 s) within the 15 s limit: ok");
 
-    sim_t too_slow = { 6000, 0, 0x50, 1, 0 };
+    sim_t too_slow = { 16000, 0, 0x50, 1, 0 };
     CHECK(sim_run(&too_slow, AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP, NULL) == AHCI_ERR_TIMEOUT,
-          "drive slower than 5 s: timeout");
+          "drive slower than 15 s: timeout");
 
     sim_t tfes = { 0, 7, 0x51, 1, 0 };
     CHECK(sim_run(&tfes, AHCI_CMD_TIMEOUT_MS, AHCI_SPIN_CAP, &polls) == AHCI_ERR_DEVICE,

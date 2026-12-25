@@ -23,6 +23,8 @@ Ends the desktop on purpose, in several ways, and checks what the kernel does
            ended; none while the desktop is only idle, and again after a restart
   slow     an app update that takes longer than that: logged when it starts
            and stops being slow, and the update is completed
+  lost     the same while missed timer interrupts are lost for good: the
+           kernel's clock must still measure the right time
   image    the copy of the desktop in memory was changed: it is not started
 
 Needs an image with a desktop that has the crash keys:
@@ -58,6 +60,7 @@ import qemu_boot_menu_test as m         # noqa: E402
 import qemu_browser_app_test as b       # noqa: E402
 import qemu_install_powercut_test as q  # noqa: E402
 
+LOST = ("-global", "kvm-pit.lost_tick_policy=discard")  # KVM repeats missed timer interrupts, computers do not
 VIRTIO = ("-vga", "none", "-device", "virtio-vga")
 NOTE = "crash test note"
 PASSWORD, WRONG = "Neolyx-Beta7", "neolyx-Beta7"    # of qemu_setup_test.sh's throwaway account
@@ -522,12 +525,12 @@ def image(vm, out, check):
 
 TESTS = (("lock", lock, ()), ("virtio", virtio, VIRTIO), ("busy", busy, ()), ("exit", leaves, ()),
          ("install", install, ()), ("rescue", rescue, ()), ("stop", stop_to_rescue, ()),
-         ("hang", hang, ()), ("slow", slow, ()), ("image", image, ()))
+         ("hang", hang, ()), ("slow", slow, ()), ("lost", slow, LOST), ("image", image, ()))
 
 
 def disk_for(name, a, work):
     """A private disk for one test"""
-    if name in ("install", "slow"):
+    if name in ("install", "slow", "lost"):
         return q.make_image(a.image, work)
     if name == "rescue":
         return b.make_image(a.image, work, "disk.img", "/apps/personaltest")
@@ -590,7 +593,7 @@ def main():
                 check(vm.wait(b"[DESKTOPD] watching the desktop", 1), "it is watched")
                 time.sleep(1.5)
             test(vm, out, check)
-            if name not in ("hang", "slow"):
+            if name not in ("hang", "slow", "lost"):
                 check(HUNG not in vm.text() and AGAIN not in vm.text(), "no hang is reported")
             check(b"KERNEL EXCEPTION" not in vm.text() and b"KERNEL PANIC" not in vm.text(), "the kernel is fine")
         except Exception as e:          # report it and go on with the next one
