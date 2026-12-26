@@ -22,6 +22,10 @@ of two passes, the same number in each kind of step, and each disk is checked as
 blocks in the cache every choice of lost blocks is tried. Some of the disks
 (--boots) start again and are checked once more. The passes: a drive that writes
 blocks of 4 KB whole or not at all, and one that does so with 512 bytes only.
+On the second, NXFS can leave the entry of the very file that was being written
+half old and half new (docs/filesystem/nxfs-as-root.md); that is counted, and
+anything else is a failure. NXFS only: after a cut FAT may hold both names of a
+renamed file, which fsck.fat calls damage; fat_powercut_test covers it.
 As a control the same is done with single flushes left out: the test must
 notice that in every kind of step, or it fails.
 
@@ -297,14 +301,26 @@ STEPS = ("write", "set", "move", "delete", "between steps")
 JOB = {}            # what the workers need, passed on by fork
 
 
-def look(image, work, text, out):
+TORN = "the entry of the file being written half old, half new"
+
+
+def look(image, work, text, out, block=4096):
     """(problems, notes, state of the volume) of a disk after a cut at @text"""
     damaged, state = volume_state(image, out)
     with open(out) as f:
-        moving = "NOTE: a move was cut off" in f.read()
+        said = f.read()
+    moving = "NOTE: a move was cut off" in said
     expected = Expected(cache=True)
     expected.read(text)
     bad, notes = expected.check(image, work)
+    if damaged and block < 4096 and expected.open and expected.open[0] in ("write", "set"):
+        what, number, _ = expected.open
+        own = [DIR[2:] + x for x in (["/a/%d" % number, "/b/%d" % number] if what == "write" else ["/set.new"])]
+        lines = [l for l in said.splitlines() if l.startswith("DAMAGE: ")]
+        if lines and all(any(l.startswith("DAMAGE: %s: " % x) for x in own) for l in lines):
+            damaged = False
+            notes.append(TORN)
+            bad = [x for x in bad if x != "the half-written file %d has bytes that were never written to it" % number]
     return (["the volume is damaged: " + state] if damaged else []) + bad, notes + ["a move for the next start to finish"] * moving, state
 
 
@@ -313,7 +329,7 @@ def cache_worker(job):
     cuts, block = job
     work = tempfile.mkdtemp(prefix="w-", dir=JOB["work"])
     try:
-        return [(cut,) + look(image, work, JOB["text"][:JOB["log"][cut[0]][3]], os.path.join(work, "check.txt"))
+        return [(cut,) + look(image, work, JOB["text"][:JOB["log"][cut[0]][3]], os.path.join(work, "check.txt"), block)
                 for cut, image in cache_disk.states(JOB["first"], JOB["log"], JOB["record"], cuts, work, block)]
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -383,7 +399,7 @@ def cache_test(a, work):
     cache_disk.copy(image, first)
     serial = os.path.join(a.out, "work.log")
     open(serial, "wb").close()
-    result = ["%s, %s" % (os.path.basename(a.image), "NXFS" if q.partitioned(a.image) else "FAT")]
+    result = [os.path.basename(a.image) + ", NXFS"]
     failures, vm = [], None
     disk = cache_disk.CacheDisk(image, serial, record)
     try:
@@ -447,7 +463,7 @@ def cache_test(a, work):
                 notes[t] = notes.get(t, 0) + 1
         good_cuts += [(block, x) for x in found if not x[1]]
     result += ["%d times with %s" % (c, t) for t, c in sorted(notes.items())]
-    if q.partitioned(a.image) and not any("a move for" in t for t in notes):
+    if not any("a move for" in t for t in notes):
         failures.append("no cut left a move for the next start to finish")
 
     control = cache_cuts([c for s in STEPS for c in pick_cuts([k for k in step if step[k] == s], log, 4096, max(20, share // 2), rng, flushes)], 4096)
@@ -457,10 +473,11 @@ def cache_test(a, work):
         if not any(step[x[0][0]] == s for x in noticed):
             failures.append("the control found nothing in %s: this test would not notice a missing flush there" % s)
 
-    # Start some of them: with a move to finish, with lost space, any
+    # Start some of them: with a move to finish, with a torn entry, with lost space, any
     groups = [[x for x in good_cuts if any("a move for" in t for t in x[1][2])],
+              [x for x in good_cuts if TORN in x[1][2]],
               [x for x in good_cuts if x[1][3].upper().startswith("LOST")], good_cuts]
-    pick = [rng.choice(groups[i % 3] or good_cuts) for i in range(a.boots)] if good_cuts else []
+    pick = [rng.choice(groups[i % 4] or good_cuts) for i in range(a.boots)] if good_cuts else []
     good = 0
     for i, (block, (cut, _, _, _)) in enumerate(pick):
         for _, path in cache_disk.states(first, log, record, [cut], work, block):
@@ -474,7 +491,7 @@ def cache_test(a, work):
                 time.sleep(2)
             finally:
                 vm.kill()
-            problems, left, state = look(path, work, text[:log[cut[0]][3]], os.path.join(a.out, "again-%02d.txt" % i))
+            problems, left, state = look(path, work, text[:log[cut[0]][3]], os.path.join(a.out, "again-%02d.txt" % i), block)
             problems += [t for t in left if "a move for" in t or "both names" in t]     # the start should have finished it
             problems += ["it said " + m.decode("latin1") for m in re.findall(rb"KERNEL EXCEPTION|\[NXFS\] ERROR[^\r\n]*", vm.text())[:3]]
             q.log("start %d, %s: %.1f s, volume %s%s" % (i, name, took, state, "".join("; FAIL " + p for p in problems)))
@@ -593,6 +610,8 @@ def main():
         q.stop("--cuts must be 1 to 70")
     if (a.cache and not 200 <= a.cache <= 20000) or not 0 <= a.boots <= 50 or not 5 <= a.work <= 120 or (a.cache and a.speed):
         q.stop("--cache is 200 to 20000, --boots up to 50, --work 5 to 120, and --cache and --speed are two tests")
+    if a.cache and not q.partitioned(a.image):
+        q.stop("--cache needs an NXFS disk, from scripts/make_gpt_image.sh")
     os.environ["NEOLYX_VMS"] = "1"
     a.out = os.path.abspath(a.out)
     os.makedirs(a.out, exist_ok=True)
