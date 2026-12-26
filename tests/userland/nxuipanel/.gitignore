@@ -1,0 +1,4 @@
+nxuipanel
+nxuipanel.c
+*.o
+build/

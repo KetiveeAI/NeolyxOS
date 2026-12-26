@@ -77,6 +77,7 @@ extern fn nxui_remove(container: int, child: int) -> int;
 extern fn nxui_widget_destroy(widget: int) -> int;
 extern fn nxui_on_update(handler: fn(int), token: int) -> int;
 extern fn nxui_window_on_resize(window: int, handler: fn(int, int, int), token: int) -> int;
+extern fn nxui_widget_on_pointer(widget: int, handler: fn(int, int, int, int, int, int), token: int) -> int;
 extern fn nxui_window_width(window: int) -> int;
 extern fn nxui_window_height(window: int) -> int;
 // REOX runtime: true when a `@Bind` field was written since the last call.
@@ -91,7 +92,64 @@ ref struct ActionTable {
     // Click tokens whose button was destroyed, for the next button to use:
     // the first `free_count` entries of `free`.
     free: [int],
-    free_count: int
+    free_count: int,
+    // Pointer actions and their free tokens, kept the same way.
+    pointers: [fn(PointerEvent)],
+    pointer_free: [int],
+    pointer_free_count: int
+}
+
+// What happened to a pointer (PointerEvent.kind).
+pub const UI_POINTER_DOWN: int = 0;
+pub const UI_POINTER_MOVE: int = 1;
+pub const UI_POINTER_UP: int = 2;
+pub const UI_POINTER_CANCEL: int = 3;
+// What kind of device it is (PointerEvent.source).
+pub const UI_POINTER_MOUSE: int = 0;
+pub const UI_POINTER_TOUCH: int = 1;
+pub const UI_POINTER_PEN: int = 2;
+
+// One pointer event: a mouse button, a finger or a pen went down on a
+// widget, moved while down, or came up.  `x` and `y` are pixels from the
+// widget's top left corner; while the pointer is down they keep coming even
+// outside the widget, so they may be negative or past its size.
+// `pointer_id` tells fingers apart (0 for the mouse).  A press ends with
+// UI_POINTER_UP, or with UI_POINTER_CANCEL when it ended some other way
+// (the widget was taken off the screen while pressed).
+pub struct PointerEvent {
+    kind: int,
+    x: int,
+    y: int,
+    pointer_id: int,
+    source: int
+}
+
+extension PointerEvent {
+    // The pointer went down on the widget: a press starts.
+    pub fn is_down() -> bool {
+        return self.kind == UI_POINTER_DOWN;
+    }
+    // The pointer moved while down.
+    pub fn is_move() -> bool {
+        return self.kind == UI_POINTER_MOVE;
+    }
+    // The pointer came up: the press ended normally.
+    pub fn is_up() -> bool {
+        return self.kind == UI_POINTER_UP;
+    }
+    // The press ended without the pointer coming up.
+    pub fn is_cancel() -> bool {
+        return self.kind == UI_POINTER_CANCEL;
+    }
+    pub fn is_mouse() -> bool {
+        return self.source == UI_POINTER_MOUSE;
+    }
+    pub fn is_touch() -> bool {
+        return self.source == UI_POINTER_TOUCH;
+    }
+    pub fn is_pen() -> bool {
+        return self.source == UI_POINTER_PEN;
+    }
 }
 
 // Made on first use: a global cannot be initialised with an object.
@@ -101,7 +159,15 @@ fn ui_actions() -> ActionTable {
     if let found = g_actions {
         return found;
     }
-    let made = ActionTable { clicks: [], keys: [], free: [], free_count: 0 };
+    let made = ActionTable {
+        clicks: [],
+        keys: [],
+        free: [],
+        free_count: 0,
+        pointers: [],
+        pointer_free: [],
+        pointer_free_count: 0,
+    };
     g_actions = made;
     return made;
 }
@@ -116,6 +182,17 @@ fn ui_click_arrived(token: int) -> void {
     }
     let handler = table.clicks[token];
     handler();
+}
+
+// NxUI calls this for a pointer event on a widget that has a pointer action.
+fn ui_pointer_arrived(token: int, kind: int, x: int, y: int, pointer_id: int, source: int) -> void {
+    let table = ui_actions();
+    if token < 0 || token >= table.pointers.len() {
+        nxui_log("[NXUI.RX] pointer event with a token that names no action\n");
+        return;
+    }
+    let handler = table.pointers[token];
+    handler(PointerEvent { kind: kind, x: x, y: y, pointer_id: pointer_id, source: source });
 }
 
 // NxUI calls this for a key pressed in a window that has a key action.
@@ -376,9 +453,11 @@ pub ref struct View {
     align: int,
     children: [View],
     click: fn()?,
+    pointer: (fn(PointerEvent))?,
     // Set while the view is on screen: its NxUI handle and click token.
     handle: int,
-    token: int
+    token: int,
+    pointer_token: int
 }
 
 fn uiv_make(kind: int, text: string, children: [View]) -> View {
@@ -396,8 +475,10 @@ fn uiv_make(kind: int, text: string, children: [View]) -> View {
         align: -1,
         children: children,
         click: nil,
+        pointer: nil,
         handle: 0,
         token: -1,
+        pointer_token: -1,
     };
 }
 
@@ -475,6 +556,15 @@ extension View {
         me.cell_h = cell_h;
         return me;
     }
+    // Run `handler` for presses on this view: a mouse button, a finger or a
+    // pen going down on it, moving while down, and coming up (see
+    // PointerEvent).  A press goes to the innermost view under the pointer
+    // that has a handler.  A button in the view still gets its click.
+    pub fn on_pointer(handler: fn(PointerEvent)) -> View {
+        let mut me = self;
+        me.pointer = handler;
+        return me;
+    }
     // A name that tells this view apart from its neighbours.  Two views are
     // taken for the same widget when they are at the same place, are of the
     // same kind and have the same key; give views of one kind that come and
@@ -548,6 +638,64 @@ fn uiv_give_token(token: int) -> void {
         table.free.push(token);
     }
     table.free_count = table.free_count + 1;
+}
+
+// The action of a view that asks for no pointer events any more.
+fn uiv_no_pointer(event: PointerEvent) -> void {
+    if event.is_cancel() {
+        return;
+    }
+}
+
+// A pointer token for `handler`, and giving one back: as for clicks.
+fn uiv_take_pointer_token(handler: fn(PointerEvent)) -> int {
+    let mut table = ui_actions();
+    if table.pointer_free_count > 0 {
+        table.pointer_free_count = table.pointer_free_count - 1;
+        let token: int = table.pointer_free[table.pointer_free_count];
+        table.pointers[token] = handler;
+        return token;
+    }
+    let token: int = table.pointers.len();
+    table.pointers.push(handler);
+    return token;
+}
+
+fn uiv_give_pointer_token(token: int) -> void {
+    let mut table = ui_actions();
+    if token < 0 || token >= table.pointers.len() {
+        return;
+    }
+    table.pointers[token] = uiv_no_pointer;
+    if table.pointer_free_count < table.pointer_free.len() {
+        table.pointer_free[table.pointer_free_count] = token;
+    } else {
+        table.pointer_free.push(token);
+    }
+    table.pointer_free_count = table.pointer_free_count + 1;
+}
+
+// Give the widget of `v` the pointer action `v` asks for.  A widget that
+// already has a token keeps it; a view that asks for none any more gets an
+// action that does nothing, because NxUI cannot take a handler away.
+fn uiv_apply_pointer(v: View) -> void {
+    let mut me = v;
+    if let handler = me.pointer {
+        if me.pointer_token >= 0 {
+            let mut table = ui_actions();
+            table.pointers[me.pointer_token] = handler;
+            return;
+        }
+        me.pointer_token = uiv_take_pointer_token(handler);
+        if nxui_widget_on_pointer(me.handle, ui_pointer_arrived, me.pointer_token) != 0 {
+            uiv_failed("pointer handler refused");
+        }
+        return;
+    }
+    if me.pointer_token >= 0 {
+        let mut table = ui_actions();
+        table.pointers[me.pointer_token] = uiv_no_pointer;
+    }
 }
 
 // Set what `v` asks for and `old` does not already show.  `old` is nil for
@@ -649,6 +797,7 @@ fn uiv_create(v: View) -> bool {
             }
         }
     }
+    uiv_apply_pointer(me);
     uiv_apply(me, nil);
     let mut i = 0;
     while i < me.children.len() {
@@ -672,6 +821,10 @@ fn uiv_forget(v: View) -> void {
     if me.token >= 0 {
         uiv_give_token(me.token);
         me.token = -1;
+    }
+    if me.pointer_token >= 0 {
+        uiv_give_pointer_token(me.pointer_token);
+        me.pointer_token = -1;
     }
     me.handle = 0;
     let mut i = 0;
@@ -713,6 +866,7 @@ fn uiv_patch(old: View, new: View) -> void {
     let mut me = new;
     me.handle = old.handle;
     me.token = old.token;
+    me.pointer_token = old.pointer_token;
     let h: int = me.handle;
     if me.kind == UIV_BUTTON {
         // The label of a button is fixed when it is made (uiv_same_widget
@@ -729,6 +883,7 @@ fn uiv_patch(old: View, new: View) -> void {
             }
         }
     }
+    uiv_apply_pointer(me);
     uiv_apply(me, old);
     let mut i = 0;
     while i < me.children.len() {
@@ -965,6 +1120,70 @@ pub fn ui_view_failures() -> int {
     return 0;
 }
 
+// ---------------------------------------------------------------- Panels
+
+// For tests on a host with no window server: when on, ui_run_panel returns 0
+// once the window is open and mounted instead of handling events.
+let mut g_run_returns_after_open: bool = false;
+
+pub fn ui_run_returns_after_open(on: bool) -> void {
+    g_run_returns_after_open = on;
+}
+
+// What a REOX `panel` calls from its generated `run()`:
+//
+//     panel Main {
+//         title: "Counter",
+//         size: (240, 160),
+//         @Bind let n: int = 0;
+//         fn root() -> View { ... }
+//     }
+//     fn main() -> int { return Main.run(); }
+//
+// Opens a resizable window of that title and size, mounts `build` (the
+// panel's `root`) in it and handles events until the window closes.
+// Returns the number of errors NxUI and the view code saw (0 is a clean
+// run), or -1 (logged) when the window could not be opened or mounted.
+pub fn ui_run_panel(title: string, width: int, height: int, build: fn() -> View) -> int {
+    if width <= 0 || height <= 0 {
+        nxui_log("[NXUI.RX] ui_run_panel: the size must be positive\n");
+        return -1;
+    }
+    if ui_window_handle() != 0 {
+        nxui_log("[NXUI.RX] ui_run_panel: a window is already mounted\n");
+        return -1;
+    }
+    let window = Window.create(title, width, height);
+    if !window.is_valid() {
+        nxui_log("[NXUI.RX] ui_run_panel: NxUI refused the window\n");
+        return -1;
+    }
+    if !window.set_resizable(true) {
+        nxui_log("[NXUI.RX] ui_run_panel: the window cannot be made resizable\n");
+        return -1;
+    }
+    if !ui_mount(window, build) {
+        nxui_log("[NXUI.RX] ui_run_panel: the view could not be mounted\n");
+        return -1;
+    }
+    if g_run_returns_after_open {
+        return 0;
+    }
+    let run_errors: int = window.run();
+    if run_errors < 0 {
+        return -1;
+    }
+    return run_errors + ui_view_failures();
+}
+
+// The NxUI handle of the mounted window (0 when nothing is mounted).
+pub fn ui_window_handle() -> int {
+    if let found = g_mount {
+        return found.window;
+    }
+    return 0;
+}
+
 // The NxUI handle of the mounted view's top widget (0 when nothing is
 // mounted), and the number of click actions the table holds.  For tests.
 pub fn ui_root_handle() -> int {
@@ -978,4 +1197,8 @@ pub fn ui_root_handle() -> int {
 
 pub fn ui_click_action_count() -> int {
     return ui_actions().clicks.len();
+}
+
+pub fn ui_pointer_action_count() -> int {
+    return ui_actions().pointers.len();
 }

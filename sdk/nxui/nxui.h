@@ -46,6 +46,8 @@ typedef void (*nxui_click_handler_t)(int64_t token);
 typedef void (*nxui_key_handler_t)(int64_t token, int64_t key);
 typedef void (*nxui_resize_handler_t)(int64_t token, int64_t width, int64_t height);
 typedef void (*nxui_update_handler_t)(int64_t token);
+typedef void (*nxui_pointer_handler_t)(int64_t token, int64_t kind, int64_t x, int64_t y,
+                                       int64_t pointer_id, int64_t source);
 
 /* Diagnostics */
 void nxui_log(const char* message);
@@ -104,6 +106,38 @@ int64_t nxui_button_set_action(nxui_handle_t button, int64_t action_id);
 int64_t nxui_button_on_click(nxui_handle_t button, nxui_click_handler_t handler, int64_t token);
 int64_t nxui_button_set_colors(nxui_handle_t button, int64_t bg_rgb, int64_t fg_rgb);
 int64_t nxui_button_set_font_size(nxui_handle_t button, int64_t size);
+
+/* Pointer events: one shape for mouse, touch and pen
+ *
+ * nxui_widget_on_pointer(widget, handler, token): call
+ * handler(token, kind, x, y, pointer_id, source) for presses on `widget`
+ * (a label, a button, a stack or a grid).
+ *   kind        NXUI_POINTER_DOWN, _MOVE, _UP or _CANCEL
+ *   x, y        position relative to the widget's top left corner, in pixels
+ *   pointer_id  tells fingers apart; 0 for the mouse
+ *   source      NXUI_POINTER_MOUSE, _TOUCH or _PEN
+ *
+ * A press goes to the innermost widget under the pointer that has a handler.
+ * That widget then gets every move and the release of that pointer, also
+ * outside its bounds (x, y may be negative or past its size). A press ends
+ * with UP, or with CANCEL when the widget is taken out of its container
+ * while pressed. Moves without a press are not reported. Handlers only
+ * observe: a button under the pointer still gets its click.
+ *
+ * The handler runs during event dispatch, like a click handler: the widget
+ * tree must not be changed in it. One handler per widget; a second call
+ * replaces the first. The handler goes away when the widget is destroyed.
+ * Today the mouse is the only source NeolyxOS delivers.
+ * 0, or -1 (logged) for a bad handle, a window, a NULL handler or a
+ * negative token. */
+#define NXUI_POINTER_DOWN   0
+#define NXUI_POINTER_MOVE   1
+#define NXUI_POINTER_UP     2
+#define NXUI_POINTER_CANCEL 3
+#define NXUI_POINTER_MOUSE  0
+#define NXUI_POINTER_TOUCH  1
+#define NXUI_POINTER_PEN    2
+int64_t nxui_widget_on_pointer(nxui_handle_t widget, nxui_pointer_handler_t handler, int64_t token);
 
 /* Changing the widget tree while the application runs
  *
