@@ -42,7 +42,10 @@ and keeps a name as it was typed. Before, `Case.txt` and `case.TXT` were two fil
   in `PATH`. The test scripts need no second version.
 - `scripts/qemu_fs_cut_test.py`: files are written, replaced, moved and deleted on the
   running system, and QEMU is killed at random moments, again and again on one disk.
-  With `--speed` it measures times and how far the pointer falls behind.
+  With `--speed` it measures times and how far the pointer falls behind. With
+  `--cache N` the machine runs on a simulated drive with a write cache
+  (`scripts/lib/cache_disk.py`), and thousands of power cuts are made from one
+  recording of its writes and flushes.
 - Host tests: `fs_parity_test`, `nxfs_tool_test`, and the install, removal and Store list
   tests with the power cut after every block write (`*_nxfs_test`).
 
@@ -70,11 +73,41 @@ repeated.
 | Pointer behind during the copy, at worst | 0.03 s | 6.6 s (ops #764) |
 
 Killing QEMU stops the disk between two writes. A drive that loses or reorders what
-was in its cache is simulated on the build machine only (`nxfs_test`, `*_nxfs_test`).
+was in its cache is simulated by `nxfs_test` and `*_nxfs_test` on the build machine,
+and since 2026-12-26 by `qemu_fs_cut_test.py --cache` with the running system.
+
+## Power cuts on a drive with a cache, 2026-12-26
+
+`main` at 84fab6b, QEMU, 1 GB, two recordings of 30 s and 60 s of file work. The cuts
+are spread evenly over writing, replacing, moving and deleting files and the time
+between.
+
+| | Cuts | Saved files lost or damaged | Volume |
+|---|---|---|---|
+| Drive that writes 4 KB whole or not at all | 4,030 | none | no damage; lost space in 7 of 10 |
+| Drive that writes 512 bytes whole or not at all | 4,028 | none | 13 with a torn file entry, see below |
+| Control: one flush left out | 2,024 | damage found in 1,182, in every kind of step | |
+
+16 of the disks were started again. All reached the desktop, all saved files were
+whole, and no interrupted move was left. 4 of them had a torn entry; it stays.
+40 more cuts between two writes, one after the other on one disk, and an app update
+with the power cut also passed.
+
+**A torn file entry.** An inode is 272 bytes, 15 to a block, and 7 of the 15 lie across
+a 512-byte boundary. A drive that does not write 4 KB whole can leave such an inode half
+old and half new. In every case seen it belonged to a new file that was still being
+written, and `tools/nxfs check` calls the volume damaged. An older file that is being
+changed could be hit in the same way; the runs did not show it. NeolyxOS has no tool that
+repairs it (ops #812).
+
+**The end of a file that was not reported as saved** can have its new length and zeros or
+old bytes, when the last append stayed inside a block and the power went before `fsync`.
 
 ## Not good enough yet
 
 - **Not tested on a real disk.** Everything above is QEMU and a disk in memory.
+- **File entries can be torn** on a drive that does not write 4 KB whole (above, ops
+  #812).
 - **Lost space is not collected in daily use**, a few KB per cut. Erase and Start Over
   frees and overwrites it on NXFS and FAT (`docs/kernel/proposals/fs-reclaim.md`, #166,
   merged after these results).
