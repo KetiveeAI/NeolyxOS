@@ -665,6 +665,8 @@ void reox_container_add(reox_widget_t container, reox_widget_t child) {
 
 /* Whether `w` is one of the widget kinds this bridge creates and knows how
  * to free: vstack, hstack, grid, label, button. */
+static void reox_pointer_tree_gone(const nx_widget_t* top, bool cancel);
+
 static bool reox_known_widget(const nx_widget_t* w) {
     if (!w || !w->vtable) return false;
     return w->vtable == &GRID_VTABLE ||
@@ -713,11 +715,179 @@ int reox_container_remove(reox_widget_t container, reox_widget_t child) {
     if (c->parent != p) { reox_ffi_fail("reox_container_remove", "widget is not a child of this container"); return -1; }
     nx_widget_remove_child(p, c);
     if (c->parent != NULL) { reox_ffi_fail("reox_container_remove", "child was not in the container's list"); return -1; }
+    reox_pointer_tree_gone(c, true);
     return 0;
 }
 
 /* Deepest widget tree reox_widget_destroy walks (it recurses once per level) */
 #define REOX_MAX_TREE_DEPTH 64
+
+/* ============ Pointer events ============ */
+
+#define REOX_MAX_POINTER_HANDLERS 256
+#define REOX_MAX_POINTER_CAPTURES 16
+
+typedef struct {
+    nx_widget_t* widget;      /* NULL: free entry */
+    reox_pointer_fn handler;
+    void* ctx;
+} reox_pointer_handler_t;
+
+/* A press that has not ended: its events go to `widget` */
+typedef struct {
+    nx_widget_t* widget;      /* NULL: free entry */
+    nx_window_t* window;
+    uint32_t pointer_id;
+    uint32_t source;
+} reox_pointer_capture_t;
+
+static reox_pointer_handler_t g_pointer_handlers[REOX_MAX_POINTER_HANDLERS];
+static reox_pointer_capture_t g_pointer_captures[REOX_MAX_POINTER_CAPTURES];
+
+static reox_pointer_handler_t* reox_pointer_handler_of(const nx_widget_t* w) {
+    for (size_t i = 0; i < REOX_MAX_POINTER_HANDLERS; i++) {
+        if (g_pointer_handlers[i].widget == w) return &g_pointer_handlers[i];
+    }
+    return NULL;
+}
+
+static reox_pointer_capture_t* reox_pointer_capture_of(uint32_t pointer_id, uint32_t source) {
+    for (size_t i = 0; i < REOX_MAX_POINTER_CAPTURES; i++) {
+        reox_pointer_capture_t* cap = &g_pointer_captures[i];
+        if (cap->widget && cap->pointer_id == pointer_id && cap->source == source) return cap;
+    }
+    return NULL;
+}
+
+/* Call the handler of `w`, if it still has one. (x, y): content position. */
+static bool reox_pointer_deliver(nx_widget_t* w, uint32_t kind, int32_t x, int32_t y,
+                                 uint32_t pointer_id, uint32_t source) {
+    reox_pointer_handler_t* h = reox_pointer_handler_of(w);
+    if (!h || !h->handler) return false;
+    reox_pointer_event_t ev;
+    ev.kind = kind;
+    ev.source = source;
+    ev.pointer_id = pointer_id;
+    ev.x = x - w->bounds.x;
+    ev.y = y - w->bounds.y;
+    /* Copied first: the handler may replace or remove itself */
+    reox_pointer_fn fn = h->handler;
+    void* ctx = h->ctx;
+    fn(ctx, &ev);
+    return true;
+}
+
+static bool reox_widget_in_tree(const nx_widget_t* w, const nx_widget_t* top) {
+    for (int depth = 0; w && depth <= REOX_MAX_TREE_DEPTH; depth++, w = w->parent) {
+        if (w == top) return true;
+    }
+    return false;
+}
+
+/* `top` and everything in it leave the tree (cancel = true: the widgets
+ * stay alive, so a press on them ends with a cancel) or are about to be
+ * freed (cancel = false: forget them, their handlers are going away). */
+static void reox_pointer_tree_gone(const nx_widget_t* top, bool cancel) {
+    for (size_t i = 0; i < REOX_MAX_POINTER_CAPTURES; i++) {
+        reox_pointer_capture_t* cap = &g_pointer_captures[i];
+        if (!cap->widget || !reox_widget_in_tree(cap->widget, top)) continue;
+        nx_widget_t* w = cap->widget;
+        uint32_t id = cap->pointer_id, source = cap->source;
+        cap->widget = NULL;
+        cap->window = NULL;
+        if (cancel) reox_pointer_deliver(w, REOX_POINTER_CANCEL, w->bounds.x, w->bounds.y, id, source);
+    }
+}
+
+/* The innermost widget under (x, y) that has a pointer handler. Follows the
+ * same path a mouse event takes: at each level the topmost child that
+ * contains the point. */
+static nx_widget_t* reox_pointer_target(nx_widget_t* root, int32_t x, int32_t y) {
+    nx_widget_t* found = NULL;
+    nx_widget_t* w = root;
+    nx_point_t p = nx_point(x, y);
+    for (int depth = 0; w && depth <= REOX_MAX_TREE_DEPTH; depth++) {
+        if (!w->visible || !w->enabled) break;
+        if (reox_pointer_handler_of(w)) found = w;
+        nx_widget_t* next = NULL;
+        for (size_t i = w->child_count; i > 0 && w->children; i--) {
+            nx_widget_t* child = w->children[i - 1];
+            if (child && nx_rect_contains(child->bounds, p)) { next = child; break; }
+        }
+        w = next;
+    }
+    return found;
+}
+
+int reox_widget_set_pointer_handler(reox_widget_t widget, reox_pointer_fn handler, void* ctx) {
+    if (!widget) { reox_ffi_fail("reox_widget_set_pointer_handler", "widget is NULL"); return -1; }
+    nx_widget_t* w = (nx_widget_t*)widget;
+    if (!reox_known_widget(w)) {
+        reox_ffi_fail("reox_widget_set_pointer_handler", "not a widget this bridge created");
+        return -1;
+    }
+    reox_pointer_handler_t* h = reox_pointer_handler_of(w);
+    if (!handler) {
+        if (h) { h->widget = NULL; h->handler = NULL; h->ctx = NULL; }
+        return 0;
+    }
+    if (!h) h = reox_pointer_handler_of(NULL);
+    if (!h) {
+        reox_ffi_fail("reox_widget_set_pointer_handler", "pointer handler table full (REOX_MAX_POINTER_HANDLERS)");
+        return -1;
+    }
+    h->widget = w;
+    h->handler = handler;
+    h->ctx = ctx;
+    return 0;
+}
+
+int reox_window_pointer_event(reox_window_t win, uint32_t kind, int32_t x, int32_t y,
+                              uint32_t pointer_id, uint32_t source) {
+    if (!win) { reox_ffi_fail("reox_window_pointer_event", "window is NULL"); return -1; }
+    if (kind > REOX_POINTER_CANCEL) { reox_ffi_fail("reox_window_pointer_event", "unknown kind"); return -1; }
+    if (source > REOX_POINTER_SOURCE_PEN) { reox_ffi_fail("reox_window_pointer_event", "unknown source"); return -1; }
+    if (x < -REOX_MAX_DIMENSION || x > REOX_MAX_DIMENSION || y < -REOX_MAX_DIMENSION || y > REOX_MAX_DIMENSION) {
+        reox_ffi_fail("reox_window_pointer_event", "position out of range");
+        return -1;
+    }
+    nx_window_t* w = (nx_window_t*)win;
+    reox_pointer_capture_t* cap = reox_pointer_capture_of(pointer_id, source);
+
+    if (kind == REOX_POINTER_DOWN) {
+        if (cap) {
+            /* A second press without a release: the first one is over */
+            nx_widget_t* old = cap->widget;
+            cap->widget = NULL;
+            cap->window = NULL;
+            reox_pointer_deliver(old, REOX_POINTER_CANCEL, old->bounds.x, old->bounds.y, pointer_id, source);
+        }
+        nx_widget_t* target = reox_pointer_target(w->root_widget, x, y);
+        if (!target) return 0;
+        reox_pointer_capture_t* slot = NULL;
+        for (size_t i = 0; i < REOX_MAX_POINTER_CAPTURES && !slot; i++) {
+            if (!g_pointer_captures[i].widget) slot = &g_pointer_captures[i];
+        }
+        if (!slot) {
+            reox_ffi_fail("reox_window_pointer_event", "too many pointers pressed at once (REOX_MAX_POINTER_CAPTURES)");
+            return -1;
+        }
+        slot->widget = target;
+        slot->window = w;
+        slot->pointer_id = pointer_id;
+        slot->source = source;
+        return reox_pointer_deliver(target, REOX_POINTER_DOWN, x, y, pointer_id, source) ? 1 : 0;
+    }
+
+    /* Move, release, cancel: only for a press that is being followed */
+    if (!cap || cap->window != w) return 0;
+    nx_widget_t* target = cap->widget;
+    if (kind != REOX_POINTER_MOVE) {
+        cap->widget = NULL;
+        cap->window = NULL;
+    }
+    return reox_pointer_deliver(target, kind, x, y, pointer_id, source) ? 1 : 0;
+}
 
 /* Check a whole tree before any of it is freed, so that a refused destroy
  * leaves the tree exactly as it was. */
@@ -745,6 +915,8 @@ static void reox_tree_free(nx_widget_t* w, void (*on_free)(reox_widget_t, void*)
     w->child_count = 0;
     w->child_capacity = 0;
     w->parent = NULL;
+    reox_pointer_handler_t* ph = reox_pointer_handler_of(w);
+    if (ph) { ph->widget = NULL; ph->handler = NULL; ph->ctx = NULL; }
     if (on_free) on_free((reox_widget_t)w, ctx);
     w->vtable->destroy(w);
 }
@@ -754,6 +926,7 @@ int reox_widget_destroy(reox_widget_t widget, void (*on_free)(reox_widget_t, voi
     nx_widget_t* w = (nx_widget_t*)widget;
     if (w->parent) { reox_ffi_fail("reox_widget_destroy", "widget is still in a container; remove it first"); return -1; }
     if (!reox_tree_destroyable(w, 0)) return -1;
+    reox_pointer_tree_gone(w, false);
     reox_tree_free(w, on_free, ctx);
     return 0;
 }
@@ -827,6 +1000,20 @@ static void dispatch_to_focused(nx_event_t* ev) {
     nx_widget_handle_event(win->root_widget, &local);
 }
 
+/* The mouse as a pointer (id 0). `win`: the window pressed on, NULL for a
+ * move or release, which go to the window the press is captured in.
+ * `pos` is a screen position; widgets get it relative to the content, as
+ * for mouse events. */
+static void mouse_pointer_event(nx_window_t* win, uint32_t kind, nx_point_t pos) {
+    if (!win) {
+        reox_pointer_capture_t* cap = reox_pointer_capture_of(0, REOX_POINTER_SOURCE_MOUSE);
+        if (!cap) return;
+        win = cap->window;
+    }
+    (void)reox_window_pointer_event((reox_window_t)win, kind, pos.x - win->content_rect.x,
+                                    pos.y - win->content_rect.y, 0, REOX_POINTER_SOURCE_MOUSE);
+}
+
 static void handle_host_event(const reox_ffi_input_event_t* in, reox_pointer_t* ptr) {
     nx_event_t ev;
     memset(&ev, 0, sizeof ev);
@@ -863,6 +1050,7 @@ static void handle_host_event(const reox_ffi_input_event_t* in, reox_pointer_t* 
         if (moved) {
             ev.type = NX_EVENT_MOUSE_MOVE;
             if (!nx_wm_handle_event(g_wm, &ev)) dispatch_to_focused(&ev);
+            mouse_pointer_event(NULL, REOX_POINTER_MOVE, ev.pos);
         }
 
         uint32_t was = ptr->buttons & 1u;
@@ -875,12 +1063,15 @@ static void handle_host_event(const reox_ffi_input_event_t* in, reox_pointer_t* 
             } else {
                 ev.type = NX_EVENT_MOUSE_DOWN;
                 ev.button = NX_MOUSE_LEFT;
-                nx_wm_handle_event(g_wm, &ev);
+                bool taken = nx_wm_handle_event(g_wm, &ev);
+                /* Not for a press that started a title bar drag */
+                if (hit && !(taken && g_wm->dragging)) mouse_pointer_event(hit, REOX_POINTER_DOWN, ev.pos);
             }
         } else if (!now && was) {
             ev.type = NX_EVENT_MOUSE_UP;
             ev.button = NX_MOUSE_LEFT;
             if (!nx_wm_handle_event(g_wm, &ev)) dispatch_to_focused(&ev);
+            mouse_pointer_event(NULL, REOX_POINTER_UP, ev.pos);
         }
         ptr->buttons = in->buttons;
         break;

@@ -221,6 +221,71 @@ Needs a reoxc that counts `@Bind` writes inside actions (KetiveeAI/Reox#17,
 merged).
 Example with a host test: `tests/userland/nxuiview`.
 
+#### Panels: the whole app as one declaration
+
+A REOX `panel` is a layer that also names its window.  The compiler gives it
+`run()`, which calls this module's `ui_run_panel`: it opens a resizable
+window of that title and size, mounts `root()` and handles events until the
+window closes.
+
+```reox
+import nxui;
+
+panel Main {
+    title: "Counter",
+    size: (240, 160),
+
+    @Bind let n: int = 0;
+
+    fn root() -> View {
+        return ui_vstack(8, [
+            ui_label(str(self.n)).font_size(32),
+            ui_button("+", action() { self.n = self.n + 1; })
+        ]);
+    }
+}
+
+fn main() -> int {
+    return Main.run();
+}
+```
+
+`run()` returns the number of errors NxUI and the view code saw (0 is a
+clean run), or -1 when the window could not be opened.  One panel per
+application can run.  Needs a reoxc with panels (KetiveeAI/Reox#21, merged).
+Example with a host test: `tests/userland/nxuipanel`.
+
+#### Pointer events: mouse, touch and pen in one shape
+
+`.on_pointer(handler)` on any view reports presses on it:
+
+```reox
+ui_label(self.text()).on_pointer(action(e: PointerEvent) {
+    if e.is_down() || e.is_move() {
+        self.x = e.x;
+        self.y = e.y;
+    }
+})
+```
+
+- A `PointerEvent` has `kind` (`is_down()`, `is_move()`, `is_up()`,
+  `is_cancel()`), `x` and `y` in pixels from the view's top left corner,
+  `pointer_id` (tells fingers apart; 0 for the mouse) and `source`
+  (`is_mouse()`, `is_touch()`, `is_pen()`).
+- A press goes to the innermost view under the pointer that has a handler.
+  That view then gets every move and the release, also outside its bounds:
+  a drag does not end when the pointer leaves the view.
+- A press ends with up, or with cancel when the view is taken off the
+  screen while pressed.  Moves without a press are not reported.
+- Handlers only observe: a button under the pointer still gets its click.
+- The handler runs during event dispatch; change `@Bind` state in it and
+  the view is built again afterwards.
+
+In C this is `nxui_widget_on_pointer(widget, handler, token)` (see
+`nxui.h`).  NeolyxOS delivers the mouse today; the renderer bridge takes
+touch and pen through the same call (`reox_window_pointer_event`) once the
+window server reports them.  Host test: `tests/userland/nxuipointer`.
+
 ### NxUI (`nxui/nxui.h`)
 
 `extern fn` parameters can be `int`, `float`, `bool` and `string` (passed

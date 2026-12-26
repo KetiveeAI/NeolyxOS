@@ -123,6 +123,57 @@ int reox_container_remove(reox_widget_t container, reox_widget_t child);
 int reox_widget_destroy(reox_widget_t widget, void (*on_free)(reox_widget_t widget, void* ctx), void* ctx);
 void reox_widget_set_background(reox_widget_t widget, reox_color_t color);
 
+/* ============ Pointer events (mouse, touch, pen) ============ */
+
+/* What happened to a pointer */
+enum {
+    REOX_POINTER_DOWN = 0,    /* pressed on the widget */
+    REOX_POINTER_MOVE = 1,    /* moved while pressed; may be outside the widget */
+    REOX_POINTER_UP = 2,      /* released */
+    REOX_POINTER_CANCEL = 3   /* the press ended without a release (the widget
+                                 left the tree, or the host took the pointer) */
+};
+
+/* What kind of device the pointer is */
+enum {
+    REOX_POINTER_SOURCE_MOUSE = 0,
+    REOX_POINTER_SOURCE_TOUCH = 1,
+    REOX_POINTER_SOURCE_PEN = 2
+};
+
+typedef struct reox_pointer_event {
+    uint32_t kind;        /* REOX_POINTER_* */
+    uint32_t source;      /* REOX_POINTER_SOURCE_* */
+    uint32_t pointer_id;  /* tells fingers apart; 0 for the mouse */
+    int32_t  x, y;        /* relative to the widget's top left corner */
+} reox_pointer_event_t;
+
+typedef void (*reox_pointer_fn)(void* ctx, const reox_pointer_event_t* event);
+
+/*
+ * Call `handler` for pointer events on `widget` (any widget this bridge
+ * made). One handler per widget: a second call replaces the first, NULL
+ * removes it. The handler goes away with the widget.
+ *
+ * A press goes to the innermost widget under the pointer that has a
+ * handler. That widget then gets every move and the release (or a cancel)
+ * of that pointer, wherever the pointer goes: the press is captured. Moves
+ * without a press are not reported. Handlers only observe: buttons under
+ * the pointer still get their clicks.
+ * Returns 0, or -1 (logged).
+ */
+int reox_widget_set_pointer_handler(reox_widget_t widget, reox_pointer_fn handler, void* ctx);
+
+/*
+ * Give the bridge one pointer event for `win`. (x, y) is relative to the
+ * window's content, the same position the bridge gives widgets for mouse
+ * events. The run loop calls this for the mouse; a host with touch or pen
+ * input calls it for those. Returns 1 when a handler was called, 0 when
+ * nothing was listening, -1 (logged) for bad arguments.
+ */
+int reox_window_pointer_event(reox_window_t win, uint32_t kind, int32_t x, int32_t y,
+                              uint32_t pointer_id, uint32_t source);
+
 /* Application lifecycle */
 void reox_app_run(reox_window_t main_window);
 void reox_app_quit(void);

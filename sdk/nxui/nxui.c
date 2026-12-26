@@ -83,6 +83,9 @@ typedef struct {
     /* windows: resize handler and its token (nxui_window_on_resize) */
     nxui_resize_handler_t on_resize;
     int64_t resize_token;
+    /* widgets: pointer handler and its token (nxui_widget_on_pointer) */
+    nxui_pointer_handler_t on_pointer;
+    int64_t pointer_token;
     /* widgets: slot number (index + 1) of the container this widget is in,
      * and of the window it is the root of; 0 = none.
      * windows: slot number of the root widget; 0 = none. */
@@ -112,6 +115,8 @@ static void slot_reset(nxui_slot_t* s) {
     s->token = -1;
     s->on_resize = NULL;
     s->resize_token = -1;
+    s->on_pointer = NULL;
+    s->pointer_token = -1;
     s->parent = 0;
     s->root_of = 0;
     s->root = 0;
@@ -515,6 +520,37 @@ int64_t nxui_button_on_click(nxui_handle_t button, nxui_click_handler_t handler,
     return 0;
 }
 
+/* ============ Pointer events ============ */
+
+static void nxui_pointer_trampoline(void* data, const reox_pointer_event_t* ev) {
+    nxui_slot_t* s = (nxui_slot_t*)data;
+    if (!s || !ev || s < g_slots || s >= g_slots + NXUI_MAX_HANDLES ||
+        s->kind == NXUI_KIND_NONE || s->kind == NXUI_KIND_WINDOW) {
+        nxui_fail("nxui_pointer_trampoline", "callback data does not name a live widget");
+        return;
+    }
+    if (!s->on_pointer) return;
+    g_dispatch_depth++;
+    s->on_pointer(s->pointer_token, (int64_t)ev->kind, (int64_t)ev->x, (int64_t)ev->y,
+                  (int64_t)ev->pointer_id, (int64_t)ev->source);
+    g_dispatch_depth--;
+}
+
+int64_t nxui_widget_on_pointer(nxui_handle_t widget, nxui_pointer_handler_t handler, int64_t token) {
+    nxui_slot_t* k = resolve(widget, NXUI_KIND_NONE, "nxui_widget_on_pointer");
+    if (!k) return -1;
+    if (k->kind == NXUI_KIND_WINDOW) { nxui_fail("nxui_widget_on_pointer", "a window has no pointer handler; give its root one"); return -1; }
+    if (!handler) { nxui_fail("nxui_widget_on_pointer", "handler is NULL"); return -1; }
+    if (token < 0) { nxui_fail("nxui_widget_on_pointer", "token must be >= 0"); return -1; }
+    if (reox_widget_set_pointer_handler(k->ptr, nxui_pointer_trampoline, k) != 0) {
+        nxui_fail("nxui_widget_on_pointer", "the renderer refused the handler");
+        return -1;
+    }
+    k->on_pointer = handler;
+    k->pointer_token = token;
+    return 0;
+}
+
 #if defined(NXUI_HOST_TEST) && defined(__NEOLYXOS__)
 #error "NXUI_HOST_TEST is for host test builds only"
 #endif
@@ -577,6 +613,44 @@ int64_t nxui_host_test_resize(nxui_handle_t window, int64_t width, int64_t heigh
     if (!check_int_range(height, 1, 16384, "nxui_host_test_resize", "height out of range")) return -1;
     reox_window_set_size(w->ptr, (int)width, (int)height);
     if (w->on_resize) w->on_resize(w->resize_token, width, height);
+    return 0;
+}
+
+/* Lay the window's widgets out, as the run loop does before a frame, so
+ * that they have positions a pointer can be tested against. */
+int64_t nxui_host_test_layout(nxui_handle_t window) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_host_test_layout");
+    if (!w) return -1;
+    reox_window_relayout(w->ptr);
+    return 0;
+}
+
+/* One pointer event at (x, y) of the window's content, as the run loop
+ * gives the renderer for the mouse. 1 when a handler ran, 0 when nothing
+ * was listening there, -1 (logged) for bad arguments. */
+int64_t nxui_host_test_pointer(nxui_handle_t window, int64_t kind, int64_t x, int64_t y,
+                               int64_t pointer_id, int64_t source) {
+    nxui_slot_t* w = resolve(window, NXUI_KIND_WINDOW, "nxui_host_test_pointer");
+    if (!w) return -1;
+    if (!check_int_range(kind, 0, 3, "nxui_host_test_pointer", "unknown kind")) return -1;
+    if (!check_int_range(source, 0, 2, "nxui_host_test_pointer", "unknown source")) return -1;
+    if (!check_int_range(x, -16384, 16384, "nxui_host_test_pointer", "x out of range")) return -1;
+    if (!check_int_range(y, -16384, 16384, "nxui_host_test_pointer", "y out of range")) return -1;
+    if (!check_int_range(pointer_id, 0, 0xFFFF, "nxui_host_test_pointer", "pointer id out of range")) return -1;
+    return reox_window_pointer_event(w->ptr, (uint32_t)kind, (int32_t)x, (int32_t)y,
+                                     (uint32_t)pointer_id, (uint32_t)source);
+}
+
+/* Position and size of a widget in the window's content, after layout. */
+int64_t nxui_host_test_bounds(nxui_handle_t widget, int64_t* x, int64_t* y, int64_t* width, int64_t* height) {
+    nxui_slot_t* k = resolve(widget, NXUI_KIND_NONE, "nxui_host_test_bounds");
+    if (!k || !x || !y || !width || !height) return -1;
+    if (k->kind == NXUI_KIND_WINDOW) { nxui_fail("nxui_host_test_bounds", "not a widget"); return -1; }
+    const nx_widget_t* w = (const nx_widget_t*)k->ptr;
+    *x = w->bounds.x;
+    *y = w->bounds.y;
+    *width = (int64_t)w->bounds.width;
+    *height = (int64_t)w->bounds.height;
     return 0;
 }
 #endif
