@@ -224,6 +224,13 @@ class Vm:
                  "-m", "1G", "-smp", "2", "-display", "none", "-serial", "file:" + serial,
                  "-monitor", "unix:%s,server,nowait" % mon, "-no-reboot"] + list(extra),
                 stdout=subprocess.DEVNULL, stderr=err)
+        try:
+            self.connect(mon, errors)
+        except BaseException:           # nobody else knows of the machine yet
+            self.kill()
+            raise
+
+    def connect(self, mon, errors):
         end = time.time() + 10
         self.mon = socket.socket(socket.AF_UNIX)
         while True:
