@@ -8,9 +8,10 @@ checked. Whoever finishes an item updates its row in the same pull request.
 
 **Today: RC1 is not ready.** Everything the owner asked for is on `main`: the
 store client, Settings as its own process, RAM above 4 GB, the loader without
-gnu-efi, and since 2026-12-24 the installer. What is left: tests of a system
-that runs from NXFS (items 30 and 31), owner decisions (items 17 and 18, section 2), the
-freeze, and the release steps themselves (items 19 and 20).
+gnu-efi, and since 2026-12-24 the installer. A system that runs from NXFS passed
+its tests on 2026-12-26 (items 30 and 31). What is left: owner decisions (items
+17 and 18, section 2), the freeze, and the release steps themselves (items 19
+and 20).
 
 States: **Met**, **Open** (work left), **Owner** (waits for an owner
 decision), **Unknown** (not verified).
@@ -48,8 +49,8 @@ decision), **Unknown** (not verified).
 | 27 | Nothing behind the boot menu shows or changes personal files without the password | Met in QEMU on 12c6829 | #132, #133, #135. Run D: `scripts/qemu_boot_menu_test.py` and `scripts/qemu_rescue_test.py` passed | S9 |
 | 28 | An installed app can be removed | Met in QEMU on bf9427c | #127. Runs A to C: `scripts/qemu_uninstall_test.py` passed | S7 |
 | 29 | NeolyxOS installs to an empty disk and starts from it | Met in QEMU on 12c6829 | #152, #153, #157. Run D: `scripts/qemu_install_test.py` passed: installs, starts from the new disk alone, on another port and beside the install disk; a power cut during the installation leaves a disk that does not start. Not tried on real hardware | S9 |
-| 30 | The regression passes with NXFS as the system disk | **Open** | An installed system runs from NXFS, the ready-made image from FAT. The regression ran on FAT only. `scripts/qemu_install_test.py` starts, signs in and saves a file on NXFS | S9, S10 |
-| 31 | A power cut on an NXFS system disk damages no file | **Open** | The driver has host tests that cut the power at every write (`tests/host/nxfs_test.c`, #144, #150). The tests on a running system, like those of items 9 and 15, are not done on NXFS. `qemu_install_test.py` cuts the power only during the installation | S9 |
+| 30 | The regression passes with NXFS as the system disk | Met in QEMU on 84fab6b | 2026-12-25: `scripts/regression.sh --fs nxfs --normal-mem 2G` passed as a whole at 1 CPU and 1 GiB and at 2 CPUs and 2 GiB, and the volume was clean afterwards; the FAT run of the same commit passed too. Not run with 4 GiB on this commit, nor on real hardware. Repeat it on the RC1 commit | S9, S10 |
+| 31 | A power cut on an NXFS system disk damages no file | Met in QEMU on 84fab6b for drives that write 4 KB whole | 2026-12-26, `scripts/qemu_fs_cut_test.py`: 40 cuts between two writes on one disk, and with `--cache` 4,030 cuts on a simulated drive that loses or reorders what is in its cache: no saved file lost or damaged. `scripts/qemu_install_powercut_test.py` passed on NXFS. **Limit:** on a drive that only guarantees 512 bytes, 13 of 4,028 cuts left the entry of the file being written half old and half new; no saved file was lost (ops #812, `docs/filesystem/nxfs-as-root.md`). Not tried on real hardware | S9 |
 | 32 | The desktop comes back after a crash, locked | Met in QEMU on bf9427c | #149, #155, #156, #159. Run C: `scripts/qemu_desktop_crash_test.py` passed. A hang is only logged | S9 |
 
 ## 2. Owner decisions still open

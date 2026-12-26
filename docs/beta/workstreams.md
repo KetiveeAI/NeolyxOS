@@ -51,7 +51,7 @@ one of: Not started, In progress, Waiting on owner, Paused, Done.
 | First-run Setup cannot create the account (report 2026-12-02, item 3) | S2 | Done (#91): with PBKDF2 hashes in `/System/Security`, SIP SECRET rule, Try Again on failure; QEMU-verified 2026-12-07 |
 | The lock screen and sign-in check the password | Accounts | Done (#97, `docs/desktop/lock-screen.md`). A damaged account file is recovered (#113) from a backup copy that still needs the password; with both copies bad it stays locked |
 | A way out for a forgotten password | S9 | Done (#138): Erase and Start Over in NeolyxOS Rescue |
-| Installing to another disk, with NXFS as the system disk | S9 | Merged (#151, #152, #153, #157); in the beta by the owner's decision of 2026-12-24. Left: the regression and the power-cut tests on NXFS (items 30 and 31 of `docs/beta/rc1-checklist.md`) |
+| Installing to another disk, with NXFS as the system disk | S9 | Merged (#151, #152, #153, #157); in the beta by the owner's decision of 2026-12-24. The regression and the power-cut tests on NXFS pass in QEMU (items 30 and 31 of `docs/beta/rc1-checklist.md`). Left: torn file entries on drives without whole 4 KB writes (ops #812), real hardware |
 | The desktop comes back after a crash | S9 | Done (#149, #155, #156, #159), locked and with all apps closed. A hang is not noticed yet |
 | Memory protection (NX, SMEP, SMAP, stack guards) | S9 | Plan (#154) and step 1 (#160) merged; nothing is turned on yet |
 | Fair CPU shares at 1 CPU | S3 | Done (ops #742): an app keeps the rest of a turn that the desktop or the network thread cuts short; 3.5 to 3.9 to 1 in 48 rounds, before 2.9 to 7.6 |
