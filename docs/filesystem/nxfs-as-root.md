@@ -93,12 +93,39 @@ whole, and no interrupted move was left. 4 of them had a torn entry; it stays.
 40 more cuts between two writes, one after the other on one disk, and an app update
 with the power cut also passed.
 
-**A torn file entry.** An inode is 272 bytes, 15 to a block, and 7 of the 15 lie across
-a 512-byte boundary. A drive that does not write 4 KB whole can leave such an inode half
-old and half new. In every case seen it belonged to a new file that was still being
-written, and `tools/nxfs check` calls the volume damaged. An older file that is being
-changed could be hit in the same way; the runs did not show it. NeolyxOS has no tool that
-repairs it (ops #812).
+**A torn file entry (fixed for new files).** An inode is 272 bytes, 15 to a block, and 7
+of the 15 lie across a 512-byte boundary. A drive that does not write 4 KB whole can leave
+such an inode half old and half new, and `tools/nxfs check` then calls the volume damaged.
+Since ops #812 a new file or folder gets one of the 8 inodes that lie in one sector while
+there is one. The disk format is the same. The two recordings again with that change, on
+2026-12-31 (716ea01 and the change):
+
+| | Cuts | Saved files lost or damaged | Volume |
+|---|---|---|---|
+| Drive that writes 4 KB whole or not at all | 4,028 | none | no damage |
+| Drive that writes 512 bytes whole or not at all | 4,029 | none | no damage, no torn file entry |
+| Control: one flush left out | 2,017 | damage found in 1,116 | |
+
+All 16 disks that were started again had every saved file whole. The app update with the
+power cut and the whole regression on NXFS passed too. What can still be torn:
+
+- the root folder's inode, which is always number 1 and lies across a boundary. In a test
+  in memory, names in it were lost when it grew past 12 pieces;
+- files and folders that got such an inode before, and new ones on a volume that has none
+  of the others left.
+
+**Torn folder blocks (open, ops #815).** The names in a folder also cross sectors. On a
+drive that does not write 4 KB whole, a power cut in the one write that changes the folder
+can do this:
+
+- renaming a file within its folder: the file's name is gone, and so is the way to it.
+  **This can hit a file that was saved long ago**;
+- adding a name in the place of deleted ones: a deleted name is back and leads to nothing;
+- adding a name that crosses a boundary: part of the name is left. Nothing can open or
+  delete it, so the folder cannot be deleted either.
+
+The folders of the test above are too small to show it. `tests/host/nxfs_test.c` does, as
+three known faults (`torn_new_name`, `torn_new_name_between`, `torn_rename`).
 
 **The end of a file that was not reported as saved** can have its new length and zeros or
 old bytes, when the last append stayed inside a block and the power went before `fsync`.
@@ -106,8 +133,8 @@ old bytes, when the last append stayed inside a block and the power went before 
 ## Not good enough yet
 
 - **Not tested on a real disk.** Everything above is QEMU and a disk in memory.
-- **File entries can be torn** on a drive that does not write 4 KB whole (above, ops
-  #812).
+- **A power cut can lose the name of a file that is being renamed** on a drive that does
+  not write 4 KB whole, and leave wrong names in a folder (above, ops #815).
 - **Lost space is not collected in daily use**, a few KB per cut. Erase and Start Over
   frees and overwrites it on NXFS and FAT (`docs/kernel/proposals/fs-reclaim.md`, #166,
   merged after these results).
