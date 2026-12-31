@@ -953,8 +953,14 @@ static void scatter(void) {
 
 /* /a/d, /a/keep and, when wanted, /b/f with 3 blocks. Returns a copy of the disk */
 enum { NO_FILE, A_FILE, A_DIR, FULL_DIR, PIECES };
+static int files_first;                 /* so many inodes are taken before */
 static uint8_t *prepare(int with_file) {
     volume();
+    for (int i = 0; i < files_first; i++) {
+        char p[16];
+        snprintf(p, sizeof(p), "/a/%d", i);
+        CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "setup");
+    }
     CHECK(vfs_create("/a/d", VFS_DIRECTORY, 0755) == VFS_OK, "setup");
     STORE("/a/keep", 3, KEEP);
     if (with_file == PIECES) {
@@ -1154,6 +1160,146 @@ static void t_cut_rename(void) { cuts(op_rename, 1, 0); }
 static void t_cache_shorten(void) { cuts(op_shorten, 1, 1); }
 static void t_cache_rename(void) { cuts(op_rename, 1, 1); }
 static void t_cache_mkdir(void) { cuts(op_mkdir, 0, 1); }
+
+/* A drive that writes 512 bytes whole, but not 4 KB: each write of @op is torn
+ * in every way its changed sectors allow. The disk is @image before @op.
+ * @check: what must hold after the next mount, "" when it does. */
+enum { TORN_INODES = 1, TORN_OTHER = 2 };
+static uint32_t torn_writes, torn_states;       /* writes looked at, ways they were torn */
+static void tear(const uint8_t *image, int (*op)(void), const char *(*check)(void), int kinds) {
+    uint8_t *before = malloc(disk_blocks * BS);
+    uint32_t n;
+    memcpy(disk, image, disk_blocks * BS);
+    remount();
+    wr_t *log = record(op, &n);
+    for (uint32_t k = 0; k < n; k++) {
+        uint64_t b = log[k].block, table = sb()->inode_table_block;
+        if (b == FLUSH_MARK) continue;
+        int kind = b >= table && b < table + (sb()->total_inodes + IPB - 1) / IPB ? TORN_INODES : TORN_OTHER;
+        if (!(kinds & kind)) continue;
+        torn_writes++;
+        cut_at(image, log, k, -1);
+        memcpy(before, disk, disk_blocks * BS);
+        int changed[8], c = 0;
+        for (int s = 0; s < 8; s++) if (memcmp(before + b * BS + s * 512, log[k].data + s * 512, 512)) changed[c++] = s;
+        for (uint32_t mask = 1; mask + 1 < 1u << c; mask++) {
+            memcpy(disk, before, disk_blocks * BS);
+            for (int i = 0; i < c; i++) if (mask >> i & 1) memcpy(disk + b * BS + changed[i] * 512, log[k].data + changed[i] * 512, 512);
+            remount();
+            const char *w = sound();
+            if (!*w) w = check();
+            CHECK(!*w, "write %u of %u torn (block %llu, %u of %d sectors): %s", k + 1, n, (unsigned long long)b,
+                  (unsigned)__builtin_popcount(mask), c, w);
+            torn_states++;
+        }
+    }
+    free(log);
+    free(before);
+}
+
+static int (*torn_op)(void);
+static const char *torn_check(void) { return old_or_new(torn_op); }
+
+/* Files get an inode in one sector while there is one, so these cannot be torn */
+static void t_torn_inodes(void) {
+    static int (*const ops_of[])(void) = { op_write, op_append, op_shorten, op_delete, op_more, op_fewer, op_none };
+    static const int with[] = { NO_FILE, A_FILE, A_FILE, A_FILE, PIECES, PIECES, PIECES };
+    for (int i = 0; i < 7 * 4; i++) {
+        files_first = i / 7;
+        uint8_t *image = prepare(with[i % 7]);
+        torn_op = ops_of[i % 7];
+        tear(image, torn_op, torn_check, TORN_INODES);
+        free(image);
+    }
+    CHECK(torn_writes >= 7 * 4 && torn_states == 0, "%u inode writes, torn in %u ways", torn_writes, torn_states);
+}
+
+/* The inodes in one sector come first, then all the others, and a freed one
+ * in one sector is the next to be used */
+static void t_inodes_in_one_sector(void) {
+    make_volume(512, 60);
+    remount();
+    char p[16];
+    int whole = 1;
+    uint64_t taken[60] = { 0 }, first = 0;
+    for (int i = 0; i < 56; i++) {              /* 0 is reserved, 1 to 3 are the folders */
+        snprintf(p, sizeof(p), "/b/%d", i);
+        CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "file %d", i);
+        uint64_t n = inode_of(p), at = n % IPB * sizeof(nxfs_inode_t);
+        CHECK(n > 3 && n < 60 && !taken[n], "inode %llu", (unsigned long long)n);
+        taken[n] = 1;
+        int fits = at / 512 == (at + sizeof(nxfs_inode_t) - 1) / 512;
+        if (i == 0) first = n;
+        CHECK(!fits || whole, "file %d: an inode in one sector after others", i);
+        whole = fits;
+        CHECK(fits == (i < 4 * 8 - 2), "file %d has inode %llu", i, (unsigned long long)n);
+    }
+    CHECK(vfs_create("/b/more", VFS_FILE, 0644) == VFS_ERR_NO_SPACE, "one file too many");
+    CHECK(vfs_unlink("/b/40") == VFS_OK && vfs_unlink("/b/0") == VFS_OK, "delete");
+    CHECK(vfs_create("/b/again", VFS_FILE, 0644) == VFS_OK && inode_of("/b/again") == first, "the freed one in one sector");
+    CHECK(vfs_create("/b/last", VFS_FILE, 0644) == VFS_OK, "the other freed one");
+    remount();
+    SOUND("all inodes used");
+}
+
+static int op_new_name(void) { return vfs_create("/b/a new name", VFS_FILE, 0644); }
+static int op_change_name(void) { return vfs_rename("/b/n030", "/b/a longer name"); }
+static int op_remove_name(void) { return vfs_unlink("/b/n030"); }
+
+/* A folder with @torn_names files whose list of names is longer than a sector.
+ * With @torn_gap some names before the end were deleted, so a new one goes
+ * between others. */
+static int torn_names, torn_gap;
+static int in_gap(int i) { return torn_gap && i >= 30 && i < 35; }   /* the first of them starts a sector */
+static const char *names_there(void) {
+    char p[32];
+    for (int i = 0; i < torn_names; i++) {
+        if (in_gap(i)) continue;
+        snprintf(p, sizeof(p), "/b/n%03d", i);
+        if (i == 30 && torn_op != op_new_name && !path_exists(p) && (torn_op == op_remove_name || path_exists("/b/a longer name"))) continue;
+        if (!path_exists(p)) return "a file of the folder is gone";
+    }
+    /* Every name in the list must lead to its file */
+    static vfs_dirent_t list[200];
+    uint32_t got = 0;
+    if (vfs_readdir("/b", list, 200, &got) != VFS_OK) return "the folder cannot be listed";
+    for (uint32_t i = 0; i < got; i++) {
+        char at[300];
+        if (!strcmp(list[i].name, ".") || !strcmp(list[i].name, "..")) continue;
+        snprintf(at, sizeof(at), "/b/%s", list[i].name);
+        if (!path_exists(at)) return "a name in the list cannot be opened";
+    }
+    return "";
+}
+static void torn_folder(int (*op)(void)) {
+    torn_op = op;
+    for (torn_names = 40; torn_names < 80; torn_names++) {
+        make_volume(512, 400);
+        remount();
+        char p[32];
+        for (int i = 0; i < torn_names; i++) {
+            snprintf(p, sizeof(p), "/b/n%03d", i);
+            CHECK(vfs_create(p, VFS_FILE, 0644) == VFS_OK, "file %d", i);
+        }
+        for (int i = 0; i < torn_names; i++) {
+            snprintf(p, sizeof(p), "/b/n%03d", i);
+            CHECK(!in_gap(i) || vfs_unlink(p) == VFS_OK, "delete %d", i);
+        }
+        vfs_sync_all(NULL);
+        uint8_t *image = malloc(disk_blocks * BS);
+        memcpy(image, disk, disk_blocks * BS);
+        tear(image, op, names_there, TORN_OTHER);
+        free(image);
+    }
+}
+static void t_torn_new_name(void) { torn_folder(op_new_name); CHECK(torn_states > 0, "test: nothing was torn"); }
+static void t_torn_new_name_between(void) { torn_gap = 1; torn_folder(op_new_name); }
+static void t_torn_rename(void) { torn_folder(op_change_name); }
+/* Taking a name out changes one sector */
+static void t_torn_remove(void) {
+    torn_folder(op_remove_name);
+    CHECK(torn_writes >= 40 && torn_states == 0, "%u writes, torn in %u ways", torn_writes, torn_states);
+}
 
 /* The same for a directory that needs a second block for the new name */
 static void t_cut_grow_dir(void) {
@@ -2224,6 +2370,7 @@ static const case_t cases[] = {
     { T(format_write_error), NULL },
     { T(format_many_files), NULL },
     { T(reuse_inode), NULL },
+    { T(inodes_in_one_sector), NULL },
     { T(mount_refuses), NULL },
     { T(mount_damaged), NULL },
     { T(mount_version), NULL },
@@ -2275,6 +2422,11 @@ static const case_t cases[] = {
     { T(err_gap), NULL },
     { T(cut_rename), NULL },
     { T(cut_grow_dir), NULL },
+    { T(torn_inodes), NULL },
+    { T(torn_new_name), "ops #815: a torn write can leave part of a new name, which nothing can open or delete" },
+    { T(torn_new_name_between), "ops #815: a torn write can bring a deleted name back" },
+    { T(torn_rename), "ops #815: a torn write can lose the name of the renamed file" },
+    { T(torn_remove), NULL },
     { T(cache_shorten), NULL },
     { T(cache_rename), NULL },
     { T(cache_mkdir), NULL },

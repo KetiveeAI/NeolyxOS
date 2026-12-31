@@ -472,30 +472,49 @@ static int nxfs_free_blocks(nxfs_mount_t *nxfs, uint64_t start, uint64_t count) 
 
 /* ============ Inodes ============ */
 
-static int nxfs_alloc_inode(nxfs_mount_t *nxfs, uint64_t *out) {
+/* Whether inode @n lies in one 512-byte sector: 8 of the 15 in a block do. A
+ * power cut leaves such an inode old or new, on every drive. The others can be
+ * left half written by a drive that does not write 4 KB whole: the root folder
+ * (inode 1) is one of them. */
+static int nxfs_inode_whole(uint64_t n) {
+    uint32_t at = (uint32_t)(n % NXFS_INODES_PER_BLOCK * sizeof(nxfs_inode_t));
+    return at / 512 == (at + sizeof(nxfs_inode_t) - 1) / 512;
+}
+
+/* Take a free inode that lies in one sector (@whole), or any */
+static int nxfs_take_inode(nxfs_mount_t *nxfs, int whole, uint64_t *out) {
     uint8_t *buf = nxfs_buffer();
     if (!buf) return VFS_ERR_NO_MEM;
     
     int rc = VFS_ERR_NO_SPACE;
     uint64_t total = nxfs->superblock.total_inodes;
-    uint64_t first = nxfs->first_free_inode;
+    uint64_t *hint = whole ? &nxfs->first_whole_inode : &nxfs->first_free_inode;
+    uint64_t first = *hint;
     for (uint64_t n = first; n < total; n++) {
         uint32_t bit = (uint32_t)(n % NXFS_BITS);
         uint64_t at = nxfs->superblock.inode_bitmap_block + n / NXFS_BITS;
         if ((bit == 0 || n == first) && nxfs_read_block(nxfs->device, at, buf) != 0) { rc = VFS_ERR_IO; break; }
         if (bit % 8 == 0 && buf[bit / 8] == 0xFF) { n += 7; continue; }
         if (n == 0 || (buf[bit / 8] & (1u << (bit % 8)))) continue;     /* inode 0 is reserved */
+        if (whole && !nxfs_inode_whole(n)) continue;
         buf[bit / 8] |= (uint8_t)(1u << (bit % 8));
         if (nxfs_write_block(nxfs->device, at, buf) != 0) { rc = VFS_ERR_IO; break; }
         if (nxfs->superblock.free_inodes > 0) nxfs->superblock.free_inodes--;
-        nxfs->first_free_inode = n + 1;
+        *hint = n + 1;
         *out = n;
         rc = VFS_OK;
         break;
     }
+    if (rc == VFS_ERR_NO_SPACE) *hint = total;      /* until one is freed */
     kfree(buf);
     if (rc == VFS_ERR_IO) serial_puts("[NXFS] ERROR: cannot read or write the inode bitmap\n");
     return rc;
+}
+
+/* The others are used only when no inode in one sector is left */
+static int nxfs_alloc_inode(nxfs_mount_t *nxfs, uint64_t *out) {
+    int rc = nxfs_take_inode(nxfs, 1, out);
+    return rc == VFS_ERR_NO_SPACE ? nxfs_take_inode(nxfs, 0, out) : rc;
 }
 
 /* As nxfs_free_blocks: no name may refer to the inode any more */
@@ -512,6 +531,7 @@ static int nxfs_free_inode(nxfs_mount_t *nxfs, uint64_t n) {
     if (ok) {
         nxfs->superblock.free_inodes++;
         if (n < nxfs->first_free_inode) nxfs->first_free_inode = n;
+        if (nxfs_inode_whole(n) && n < nxfs->first_whole_inode) nxfs->first_whole_inode = n;
     } else serial_puts("[NXFS] ERROR: cannot free an inode; it is lost\n");
     kfree(buf);
     return ok ? VFS_OK : VFS_ERR_IO;
@@ -2250,6 +2270,7 @@ static int nxfs_reclaim(vfs_mount_t *mount, uint64_t from, vfs_reclaim_t *out) {
         rc = nxfs_barrier(nxfs);
         nxfs->first_free = nxfs->data_start;
         nxfs->first_free_inode = 0;
+        nxfs->first_whole_inode = 0;
         if (rc == VFS_OK) {
             rc = nxfs_sweep(&w, nxfs->superblock.inode_bitmap_block, inodes, w.named, 1, &files);
             nxfs->superblock.free_inodes += files;
